@@ -204,6 +204,8 @@ fi
 
 # ---- 开关 ----
 # 新名 METAX_GPU_ENABLED 优先; 旧名 GPU_OPERATOR_ENABLED 兼容存量 cluster.conf。
+# load_config 已把两个开关归一为同一生效值(新名优先, true/1/yes/on→true), 保证这里与
+# 调度判定(module_default_on 的 OR)结论一致 —— 不会出现"被排进计划却自我跳过 + 记 done"。
 [ "${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-false}}" = "true" ] \
     || { say "METAX_GPU_ENABLED=false(旧名 GPU_OPERATOR_ENABLED), 跳过沐曦 GPU Operator"; exit 0; }
 

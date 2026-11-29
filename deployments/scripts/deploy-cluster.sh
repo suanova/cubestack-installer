@@ -202,6 +202,7 @@ EOF
 FRESH=0; LIST=0; LIST_STEPS=0; LIST_VERBOSE=0; ASSUME_YES=0
 STEPS_ARG=""; SKIP_ARG=""; ENABLE_ARG=""; PHASE_ARG=""; ENABLE_PERSIST_ARG=""
 SCALE_ONLY=0
+WITH_K8S=0
 ONLY_HOSTS=""
 RELEASE_ARG=""
 VERIFY_OFFLINE_ARG=""
@@ -217,8 +218,11 @@ while [ $# -gt 0 ]; do
         --list-steps) LIST_STEPS=1; shift ;;
         # --verbose 仅配合 --list-steps/--list: 显示完整 DESC/文件/依赖(默认紧凑)
         --verbose|-v) LIST_VERBOSE=1; shift ;;
-        # --with-k8s: 仅 kubespray 基座(k8s + metallb/local-path/registry), 不含任何 operator
-        --with-k8s) ENABLE_ARG="${ENABLE_ARG},k8s"; SKIP_ARG="${SKIP_ARG},metax_gpu,ceph,ceph_csi,keycloak,kueue,kubevirt,lustre_csi"; shift ;;
+        # --with-k8s: 仅 kubespray 基座(k8s + metallb/local-path/registry), 不含任何 operator。
+        #   排除名单在 load_config/discover_modules 之后按**自动派生**生成(见下方 WITH_K8S 段):
+        #   硬编码列表曾漏掉后加的组件(如 nvidia_gpu), --with-k8s --enable nvidia_gpu 会把
+        #   operator 一起部署, 越过"仅基座"边界(PR#223 CodeRabbit)。
+        --with-k8s) ENABLE_ARG="${ENABLE_ARG},k8s"; WITH_K8S=1; shift ;;
         # --with-scale: 仅扩容模块(k8s_scale), 不连带 operator/外层重复模块 —— 见下方 SCALE_ONLY 过滤
         --with-scale) ENABLE_ARG="${ENABLE_ARG},scale"; SCALE_ONLY=1; shift ;;
         # --with-cubestack = 基座 + cluster.conf 中 XXX_ENABLED=true 的 operator(以 cluster.conf 为主, 不强制启用)
@@ -287,6 +291,22 @@ if [ -n "${CUBESTACK_EXTRA_MODULES_DIRS:-}" ]; then
     discover_modules || exit 1
 fi
 
+# --with-k8s = 仅基座: 排除**全部 addon 阶段 operator**(自动派生, 新增 operator 无需改列表,
+# 也不会再漏掉后加组件)。env/k8s 阶段的开关模块(kube_vip 等基座、HARBOR_ENABLED 等环境准备)
+# 保持原行为 —— README 记载 "--with-k8s 配合 HARBOR_ENABLED=true 直接部署 Harbor"。
+if [ "${WITH_K8S}" = "1" ]; then
+    _with_k8s_skip=""
+    for _i in "${!MODULE_KEY[@]}"; do
+        [ -n "${MODULE_TOGGLE[$_i]:-}" ] || continue
+        case " ${BASE_MODULES[*]} " in *" ${MODULE_KEY[$_i]} "*) continue ;; esac
+        case "${MODULE_PHASE[$_i]:-}" in
+            addon) _with_k8s_skip="${_with_k8s_skip}${MODULE_KEY[$_i]}," ;;
+        esac
+    done
+    [ -n "${_with_k8s_skip}" ] && SKIP_ARG="${SKIP_ARG},${_with_k8s_skip%,}"
+    unset _with_k8s_skip _i
+fi
+
 # ---------------- 离线文件完整性门禁(2026-10-28) ----------------
 # 默认 quick: 结构/覆盖率校验(不算 sha256/镜像层); 需要强校验设 auto 或 full
 # (auto = release/sealed 首次 full, 之后走校验戳; 未 seal 开发树自动降级 quick)。
@@ -299,7 +319,7 @@ fi
 if [ -n "${ENABLE_PERSIST_ARG}" ] && [ -z "${STEPS_ARG}" ] && [ -z "${ENABLE_ARG}" ] \
    && [ -z "${SKIP_ARG}" ] && [ -z "${PHASE_ARG}" ] && [ -z "${ONLY_HOSTS}" ]; then
     _enable_any_deploy=0
-    for _es in ${ENABLE_PERSIST_ARG//,/}; do
+    for _es in ${ENABLE_PERSIST_ARG//,/ }; do
         [ -z "${_es}" ] && continue
         _ei="$(module_index "$(normalize_key "${_es}")" 2>/dev/null || true)"
         { [ -n "${_ei}" ] && [ "${_ei}" -ge 0 ]; } 2>/dev/null || continue
@@ -459,7 +479,7 @@ fi
 
 # --enable 与排除条件冲突可见化: --skip / --phase / --with-k8s / --with-scale 优先。
 if [ -n "${_ENABLE_DEPLOY_KEYS}" ]; then
-    for _ek in ${_ENABLE_DEPLOY_KEYS//,/}; do
+    for _ek in ${_ENABLE_DEPLOY_KEYS//,/ }; do
         [ -z "${_ek}" ] && continue
         case " ${RUN_STEPS[*]:-} " in
             *" ${_ek} "*) ;;

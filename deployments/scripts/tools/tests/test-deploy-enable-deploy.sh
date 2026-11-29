@@ -116,4 +116,43 @@ out="$(
 chk_contains "旧 gpu_operator 状态可读" "metax_gpu=done" "${out}"
 chk_contains "旧 nvidia_gpu_operator 状态可读" "nvidia_gpu=done" "${out}"
 
+echo "== ⑨ 新旧开关冲突: 新名 METAX_GPU_ENABLED 优先(调度与模块自检同一口径) =="
+# 背景(PR#223 CodeRabbit): GPU_OPERATOR_ENABLED=true 且 METAX_GPU_ENABLED=false 时,
+# 旧逻辑按 TOGGLE OR 仍调度 metax_gpu, 模块自检却按新名跳过并记 done → 之后被断点续跑跳过。
+CONF_GPU="${TMP}/cluster-gpu.conf"
+cat > "${CONF_GPU}" <<'EOF'
+NODES=("master,m1,10.0.0.1,root,-")
+SSH_DEFAULT_PASSWORD="dummy"
+CLUSTER_NAME="unit-test"
+CEPH_MODE=none
+METAX_GPU_ENABLED=false
+GPU_OPERATOR_ENABLED=true
+NVIDIA_GPU_OPERATOR_ENABLED=false
+MULTUS_ENABLED=false
+NETSHOOT_ENABLED=false
+EOF
+out="$(CLUSTER_CONF="${CONF_GPU}" bash "${DEPLOY}" --list 2>&1)"
+chk_plan_module "冲突时新名 false 生效 → 不调度 metax_gpu" "${out}" "metax_gpu" 0
+# 归一化后模块内自检看到的值也必须一致(否则会走"排进计划却自我跳过"的坏路径)
+out="$(
+    set +u
+    source "${REPO_ROOT}/deployments/scripts/lib-common.sh" >/dev/null 2>&1
+    source "${REPO_ROOT}/deployments/scripts/lib-module.sh" >/dev/null 2>&1
+    CLUSTER_CONF="${CONF_GPU}"; load_config >/dev/null 2>&1
+    printf 'METAX=%s GPU=%s\n' "${METAX_GPU_ENABLED:-<unset>}" "${GPU_OPERATOR_ENABLED:-<unset>}"
+)"
+chk "归一后两个开关同值(METAX 优先)" "${out}" "METAX=false GPU=false"
+# 仅写旧名的存量配置仍必须启用(兼容)
+CONF_LEGACY="${TMP}/cluster-legacy-gpu.conf"
+cp "${CONF}" "${CONF_LEGACY}"   # 该配置只写 GPU_OPERATOR_ENABLED=true
+out="$(CLUSTER_CONF="${CONF_LEGACY}" bash "${DEPLOY}" --list 2>&1)"
+chk_plan_module "仅旧名 GPU_OPERATOR_ENABLED=true 仍调度 metax_gpu" "${out}" "metax_gpu"
+
+echo "== ⑩ --with-k8s = 仅基座: 排除全部 addon operator(自动派生) =="
+out="$(CLUSTER_CONF="${CONF}" bash "${DEPLOY}" --with-k8s --enable nvidia_gpu --list 2>&1)"
+chk_plan_module "--with-k8s --enable nvidia_gpu 不含 nvidia_gpu" "${out}" "nvidia_gpu" 0
+chk_plan_module "--with-k8s 不含 cluster.conf 启用的 metax_gpu" "${out}" "metax_gpu" 0
+chk_plan_module "--with-k8s 保留 k8s_deploy 基座" "${out}" "k8s_deploy"
+chk_contains "被 --with-k8s 排除的 --enable 有告警" "排除" "${out}"
+
 [ "${fail}" = "0" ] && echo "✅ test-deploy-enable-deploy: 全部通过" || { echo "❌ 有失败项"; exit 1; }

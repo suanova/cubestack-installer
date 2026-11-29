@@ -1246,6 +1246,24 @@ load_config() {
     fi
     unset _ceph_pre_mon _ceph_pre_mgr _ceph_pre_rep _ceph_pre_min _ceph_pre_fd \
           _ceph_pre_mds _ceph_pre_std _ceph_pre_rgw
+    # ---- GPU operator 开关新旧名归一(2026-11-29, PR#223 CodeRabbit) ----
+    # metax_gpu 允许两个开关(TOGGLE: METAX_GPU_ENABLED GPU_OPERATOR_ENABLED, 多变量=OR 调度):
+    #   · 新名 METAX_GPU_ENABLED 优先; 只写旧名 GPU_OPERATOR_ENABLED 时回填新名(存量 cluster.conf 兼容);
+    #   · 两者**都显式写且冲突**时以新名为准 —— 否则调度(OR)与模块内自检(新名优先)结论相反:
+    #     模块被排进本次计划却自我跳过, run_module 仍记 done, 之后 --enable/--steps 都被
+    #     断点续跑跳过(只能 --fresh 重装)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭); 只在至少写了一个时归一。
+    if [ -n "${METAX_GPU_ENABLED:-}" ] || [ -n "${GPU_OPERATOR_ENABLED:-}" ]; then
+        _gpu_eff="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED}}"
+        _gpu_eff="${_gpu_eff//[[:space:]]/}"
+        case "${_gpu_eff,,}" in
+            true|1|yes|on) _gpu_eff="true" ;;
+            *)             _gpu_eff="false" ;;
+        esac
+        METAX_GPU_ENABLED="${_gpu_eff}"
+        GPU_OPERATOR_ENABLED="${_gpu_eff}"
+        unset _gpu_eff
+    fi
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);

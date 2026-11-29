@@ -504,7 +504,7 @@ resolve_run_steps() {
                         case "${MODULE_PHASE[$_d3i]:-}" in
                             env|k8s)
                                 _dep_explicit=0
-                                for _t3 in ${steps_arg//,/ } ${enable_arg//,/}; do
+                                for _t3 in ${steps_arg//,/ } ${enable_arg//,/ }; do
                                     [ "$(normalize_key "${_t3}")" = "${_d3}" ] && { _dep_explicit=1; break; }
                                 done
                                 [ "${_dep_explicit}" = "1" ] || continue
@@ -544,7 +544,7 @@ resolve_run_steps() {
         case " ${_keep_explicit} " in
             *" k8s_deploy "*) _keep_pre_install_check=1 ;;
         esac
-        for _s6 in ${skip_arg//,/}; do
+        for _s6 in ${skip_arg//,/ }; do
             [ "$(normalize_key "${_s6}")" = "pre_install_check" ] && _precheck_skipped=1
         done
         for _k5 in "${RUN_STEPS[@]}"; do
