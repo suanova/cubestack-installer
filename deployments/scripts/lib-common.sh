@@ -309,7 +309,7 @@ emit_ip() {
 # ---------------- skopeo 运行时最小 trust policy(/etc/containers/policy.json) ----------------
 # 本机(尤其 CLI 容器内)无容器运行时 daemon 配置目录时, skopeo copy/inspect 会因读不到
 # policy.json 而 fatal: "Error loading trust policy: open /etc/containers/policy.json: no such file or directory"。
-# 所有用 skopeo 的模块(tar 镜像推送: gpu_operator/ceph/... )source 本库后即自动就绪。
+# 所有用 skopeo 的模块(tar 镜像推送: metax_gpu/ceph/... )source 本库后即自动就绪。
 # 幂等: 已存在则不覆盖。insecureAcceptAnything 与本仓库离线内网 registry(--tls-verify=false)语义一致。
 ensure_skopeo_policy() {
     [ -f "/etc/containers/policy.json" ] && return 0
@@ -332,7 +332,7 @@ POLICY_EOF
 ensure_skopeo_policy
 
 # ---------------- 共享 skopeo 推送助手(tar → 集群内置 registry) ----------------
-# gpu_operator / metax-load 曾各自复制同一份 _push_skopeo/_reg_has_tag;
+# metax_gpu / metax-load 曾各自复制同一份 _push_skopeo/_reg_has_tag;
 # 集中到本库供新代码复用, 已有 metax/gpu 维持原状避免回归。
 # 全部为**新符号**, 不改任何现有调用方。
 
@@ -1246,6 +1246,24 @@ load_config() {
     fi
     unset _ceph_pre_mon _ceph_pre_mgr _ceph_pre_rep _ceph_pre_min _ceph_pre_fd \
           _ceph_pre_mds _ceph_pre_std _ceph_pre_rgw
+    # ---- GPU operator 开关新旧名归一(2026-11-29, PR#223 CodeRabbit) ----
+    # metax_gpu 允许两个开关(TOGGLE: METAX_GPU_ENABLED GPU_OPERATOR_ENABLED, 多变量=OR 调度):
+    #   · 新名 METAX_GPU_ENABLED 优先; 只写旧名 GPU_OPERATOR_ENABLED 时回填新名(存量 cluster.conf 兼容);
+    #   · 两者**都显式写且冲突**时以新名为准 —— 否则调度(OR)与模块内自检(新名优先)结论相反:
+    #     模块被排进本次计划却自我跳过, run_module 仍记 done, 之后 --enable/--steps 都被
+    #     断点续跑跳过(只能 --fresh 重装)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭); 只在至少写了一个时归一。
+    if [ -n "${METAX_GPU_ENABLED:-}" ] || [ -n "${GPU_OPERATOR_ENABLED:-}" ]; then
+        _gpu_eff="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED}}"
+        _gpu_eff="${_gpu_eff//[[:space:]]/}"
+        case "${_gpu_eff,,}" in
+            true|1|yes|on) _gpu_eff="true" ;;
+            *)             _gpu_eff="false" ;;
+        esac
+        METAX_GPU_ENABLED="${_gpu_eff}"
+        GPU_OPERATOR_ENABLED="${_gpu_eff}"
+        unset _gpu_eff
+    fi
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -3686,7 +3704,7 @@ EOS
 #      直连 master IP, 证书 SAN 常不含该 IP → 宿主机 kubectl 会 TLS x509 校验失败;
 #   ② 调用 tools/lb/setup-api-expose.sh 幂等配置宿主机 6443→first master 的 DNAT
 #      (PREROUTING + OUTPUT), 让 API_DOMAIN 从宿主机可访问。
-# 所有连 API 的模块(gpu_operator/ceph_*/...)统一复用本函数, 不各自复制。
+# 所有连 API 的模块(metax_gpu/ceph_*/...)统一复用本函数, 不各自复制。
 # 用法: sync_kubeconfig → 退出码 0=宿主机可访问集群
 sync_kubeconfig() {
     local tmp newctx
@@ -3718,7 +3736,7 @@ sync_kubeconfig() {
     [ -n "${newctx}" ] && KUBECONFIG="${HOME}/.kube/config" kubectl config use-context "${newctx}" >/dev/null 2>&1 || true
     # ★ 强制收敛: 合并可能保留旧集群残留(如 lb.k8s.local / 直连 master IP, 不在证书 SAN → TLS 失败)。
     #   只把当前 context 对应 cluster 的 server 改写为 SAN 内 API_DOMAIN(保留证书校验), 不动其它集群。
-    #   注意: K/_ctx/_cl 必须 local —— 各 addon 模块(gpu_operator/ceph_*)顶层也有同名
+    #   注意: K/_ctx/_cl 必须 local —— 各 addon 模块(metax_gpu/ceph_*)顶层也有同名
     #   全局 K(远端 kubectl), 若此处用全局并 unset 会把调用方的 K 冲掉 → set -u 报 unbound。
     local K _ctx _cl
     K="KUBECONFIG=${HOME}/.kube/config kubectl"
@@ -3737,7 +3755,7 @@ sync_kubeconfig() {
     #     以**后写者**为准, 故宿主机曾长期把 k8s-api.cubestack.io 解析到 192.0.2.28(单点)而不是
     #     已就绪的 VIP 192.0.2.240(2026-09-28 实机)。现两处同源。
     #   · REGISTRY_DOMAIN → REGISTRY_IP(MetalLB VIP; NodePort 模式为派生出的节点 IP)。
-    #     补在这里的原因: 本函数是宿主机侧 kubectl/helm 消费者的公共入口(gpu_operator/
+    #     补在这里的原因: 本函数是宿主机侧 kubectl/helm 消费者的公共入口(metax_gpu/
     #     multus/rdma/ceph + 接入引导都会走)⇒ 受管域名**每轮安装都收敛一次**, 不必等各自的 addon 模块。
     local _api_entry
     _api_entry="$(api_entry_ip 2>/dev/null)" || _api_entry="${API_IP}"
