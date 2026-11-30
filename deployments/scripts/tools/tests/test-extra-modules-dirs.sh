@@ -71,6 +71,17 @@ IFS=$'\t' read -r _midx _mpdir _mdeploy <<<"${plat2}"
 chk_not "mixed extra roots keep phase module" "-1" "${_midx}"
 chk "mixed extra roots record platform dir" "${TMP}/platform" "${_mpdir}"
 chk "mixed extra roots do not merge deploy.sh" "no" "${_mdeploy}"
+# 第二个自包含平台根必须显式失败: 只记录单个 CUBESTACK_PLATFORM_MODULES_DIR, 后一个会静默
+# 覆盖前一个, 适配模块于是永远不调用第一个安装器, 而部署仍报成功。
+mkdir -p "${TMP}/platform2"
+printf '#!/bin/bash\nexit 0\n' > "${TMP}/platform2/deploy.sh"
+chmod +x "${TMP}/platform2/deploy.sh"
+if bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1:$2"; source "$3" >/dev/null 2>&1; source "$4"' _ "${TMP}/platform" "${TMP}/platform2" "${LIB_COMMON}" "${LIB_MODULE}" >"${TMP}/twoplat.log" 2>&1; then
+    echo "  FAIL second standalone platform root should fail"; fail=1
+else
+    echo "  ok  second standalone platform root rejected"
+    chk_contains "second platform root message" "multiple standalone platform modules dirs" "${TMP}/twoplat.log"
+fi
 
 # 重复合并(load_config 之后路径才确定, 同一进程会合并两次): 幂等, 不自我嵌套。
 first="$(bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1"; source "$2" >/dev/null 2>&1; source "$3"; discover_modules; a=$(module_index test_extra); cs_merge_modules_dirs; discover_modules; b=$(module_index test_extra); printf "%s %s %s" "${a}" "${b}" "${#MODULE_KEY[@]}"' _ "${TMP}/extra" "${LIB_COMMON}" "${LIB_MODULE}")"
