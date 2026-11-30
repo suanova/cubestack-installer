@@ -19,7 +19,7 @@
 | dcgm-exporter | GPU 指标导出(Prometheus 格式) | ✅ |
 | mig-manager | MIG 几何管理(仅 MIG 能力卡上运行) | ✅ |
 | vfio-manager / driver-manager | 驱动根文件系统与设备准备 | ✅ |
-| NFD | 节点特征发现(预编译驱动**按内核选镜像**依赖它的标签) | ✅(集群已有 NFD 时让位) |
+| NFD | 节点特征发现(预编译驱动**按内核选镜像**依赖它的标签) | ✅(集群已有 NFD 时让位; 否则用自带 v0.19.0, 离线 tar 必须随包) |
 | vGPU / DRA / sandbox / GDS | 未纳入离线支持(默认关) | ❌ |
 
 与其他 GPU 模块的关系:**沐曦(06)与英伟达(08)相互独立**,同集群可各自开关,互不影响。
@@ -49,6 +49,12 @@ sudo ./deploy-cluster.sh --steps verify_nvidia_gpu
 部署链(模块内部): 渲染提取镜像集(与安装同参)→ tar 推入集群内置 registry 的
 `mirrors/nvcr.io/**` → 各组件 repository 覆盖为集群 registry(节点不访问外网)→ helm 安装
 → 活体 CR 自检/纠偏 → GPU 探测与 `nvidia.com/gpu` 可调度性检查。
+
+> **离线不回退上游**: `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR=false` 时镜像只从离线 tar / 本地 docker
+> 推入；缺任一组件 tar 会**硬失败**，不会访问 nvcr.io / registry.k8s.io。
+> operator 自带的 NFD v0.19.0 tar(`registry.k8s.io_nfd_node-feature-discovery_v0.19.0.tar`)
+> 必须随 `nvidia-gpu-operator/` 分发；若集群已启用 kubespray NFD(`NFD_ENABLED=true`)，
+> operator NFD 自动关闭，该 tar 可不使用。
 
 ## 4. 在线安装
 

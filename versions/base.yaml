@@ -396,6 +396,13 @@ images:
   version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04
   dest: offline-files/nvidia-gpu-operator
   tar: nvcr.io_nvidia_driver_${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04.tar
+# NVIDIA GPU Operator 自带 NFD(v0.19.0; 集群未启用 kubespray NFD 时使用)。
+# 离线部署必须随 nvidia-gpu-operator/ 分发该 tar: 模块离线时不回退上游, 缺料即硬失败。
+- key: nvidia-gpu-operator:registry.k8s.io/nfd/node-feature-discovery
+  catalog_id: kubernetes/node-feature-discovery
+  version: v0.19.0
+  dest: offline-files/nvidia-gpu-operator
+  tar: registry.k8s.io_nfd_node-feature-discovery_v0.19.0.tar
 - key: nvidia-gpu-operator:nvcr.io/nvidia/cloud-native/k8s-cc-manager
   catalog_id: gpu/cc-manager
   version: v0.4.4

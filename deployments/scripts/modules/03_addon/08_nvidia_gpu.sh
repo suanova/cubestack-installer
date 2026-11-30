@@ -28,7 +28,8 @@
 #   · chart: vendored 副本恒用(cubestack-addon/nvidia-gpu-operator/<tgz>+digest 边车);
 #     NVIDIA_GPU_OPERATOR_CHART_SYNC=auto 探测 nvcr.io 可达 → online 比对刷新 / offline 纯本地。
 #   · NFD: cluster.conf NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
-#     否则 operator 自带 NFD(v0.19.0, 镜像在本集内)。
+#     否则 operator 自带 NFD(v0.19.0, 离线 tar 必须随 nvidia-gpu-operator/ 分发;
+#     离线部署不回退上游, 缺料即硬失败)。
 #   · 验证: sudo ./deploy-cluster.sh --steps verify_nvidia_gpu。
 #   · 本次设计边界(如实标注): 无 NVIDIA 卡集群走"快路径"(组件级就绪); 端到端(cuda-vectoradd)需真卡环境;
 #     预编译不支持 vGPU/GDS; 同一集群可混合 22.04/24.04(逐节点推导 OS), 但每个节点的内核×OS
@@ -398,8 +399,11 @@ else
                 rm -f "${_tmp}"
             fi
         fi
-        if [ "${_pushed}" = "0" ] && [ "${_MODE}" = "online" ]; then
-            say "  推 ${_img} ← 上游直拉(chart-online)"
+        # ⚠ 离线部署(ONLINE_DEPLOY=false)绝不回退上游拉取: chart 同步模式 auto 在
+        #   网络可达时会变成 online, 但镜像部署模式必须独立。缺 tar/local docker 即硬失败,
+        #   避免"离线部署偷偷访问 nvcr.io"导致 air-gap 不可复现。
+        if [ "${_pushed}" = "0" ] && [ "${ONLINE_DEPLOY}" = "true" ]; then
+            say "  推 ${_img} ← 上游直拉(online deploy)"
             push_image_skopeo "docker://${_img}" "${_dst}" >/dev/null 2>&1 && _pushed=1 || true
         fi
         if [ "${_pushed}" = "1" ]; then
@@ -412,9 +416,10 @@ else
                 warn "    补料: 把镜像 tar 放入版本树的 ${OFFLINE_DIR}/"
             else
                 err "镜像推送失败: ${_img}"
-                err "  可用源都不成立(离线 tar 缺 + 本地 docker 无${_MODE:+ + 上游不可达})"
+                err "  可用源都不成立(离线 tar 缺 + 本地 docker 无; 离线部署不回退上游)"
                 err "  修法: ① 检查版本树 offline-files/nvidia-gpu-operator/ 是否完整"
                 err "        ② 或把 ${_img} 手工 pull/save 到 ${OFFLINE_DIR}/ 后重跑"
+                err "        ③ 仅在线部署可设 ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR=true"
                 exit 1
             fi
         fi
