@@ -2,8 +2,8 @@
 
 > 模块: `modules/03_addon/08_nvidia_gpu.sh` + `28_verify_nvidia_gpu.sh`(2026-10-14 新增)
 > 版本基线: GPU Operator **v26.7.2**(chart vendored:`deployments/cubestack-addon/nvidia-gpu-operator/`)、
-> 驱动分支 **595**、内核 **5.15.0-186-generic**(与金标镜像一致)。
-> 支持面: **Ubuntu 22.04 x86_64**(预编译驱动限制; 其它 OS 会被告警拦截, 见"驱动策略")。
+> 驱动分支 **595**、内核 **5.15.0-186-generic**(22.04)/ **6.8.0-136-generic**(24.04)。
+> 支持面: **Ubuntu 22.04 / 24.04 x86_64**(预编译驱动; 逐节点按 VERSION_ID 推导 OS 后缀, 其它 OS 会被告警拦截)。
 
 ---
 
@@ -26,8 +26,8 @@
 
 ## 2. 前置条件
 
-- 集群由本仓库部署完成(k8s_deploy + k8s_registry 可达); 节点 **Ubuntu 22.04 x86_64**;
-- GPU 节点内核必须在 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 白名单内(模块自动门禁, 不覆盖即报错);
+- 集群由本仓库部署完成(k8s_deploy + k8s_registry 可达); 节点 **Ubuntu 22.04 / 24.04 x86_64**;
+- GPU 节点内核×OS 必须在 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 白名单内(模块自动门禁, 不覆盖即报错);
 - 离线部署需先备料镜像(见 §3.1); 在线部署需节点可达 nvcr.io(或经 Harbor 镜像)。
 
 ## 3. 离线安装(默认, full air-gap)
@@ -38,9 +38,9 @@
 # ② 离线 tar 由版本树提供(约 3.4GB, 驱动占大头; 含内核覆盖预检):
 ls <root>/<version>/offline-files/nvidia-gpu-operator/*.tar
 
-# ③ 离线环境: 开启开关并部署
-sudo ./deploy-cluster.sh --enable nvidia_gpu    # 启用并立即部署(同时写 cluster.conf)
-sudo ./deploy-cluster.sh --steps nvidia_gpu     # 或立即单跑
+# ③ 默认随全量部署安装(NVIDIA_GPU_OPERATOR_ENABLED=true; 显式 false 才跳过)
+sudo ./deploy-cluster.sh --steps nvidia_gpu     # 单跑 NVIDIA operator
+sudo ./deploy-cluster.sh --skip nvidia_gpu      # 本次全量排除(或 cluster.conf 写 false)
 
 # ④ 端到端验证
 sudo ./deploy-cluster.sh --steps verify_nvidia_gpu
@@ -65,8 +65,9 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 
 ## 5. 驱动策略(核心)
 
-**预编译驱动容器**(`usePrecompiled=true`, 分支 595): 驱动镜像 = `driver:595-<内核>-ubuntu22.04`,
-内核模块已随镜像发布 → **驱动容器运行期不下载任何 OS 包、不需要本地包源** —— air-gap 官方推荐路径。
+**预编译驱动容器**(`usePrecompiled=true`, 分支 595): 驱动镜像 = `driver:595-<内核>-<OS>`(例:
+`595-5.15.0-186-generic-ubuntu22.04`、`595-6.8.0-136-generic-ubuntu24.04`), 内核模块已随镜像发布 →
+**驱动容器运行期不下载任何 OS 包、不需要本地包源** —— air-gap 官方推荐路径。
 
 > **宿主驱动优先(2026-10-22)**: 有卡节点若已装**可用宿主驱动**(`nvidia-smi -L` 成功), operator 会打
 > `nvidia.com/gpu.deploy.driver=pre-installed` 并跳过 driver DaemonSet。安装器据此**跳过预编译内核门禁**,
@@ -74,14 +75,14 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 
 三条纪律:
 
-1. **内核覆盖预检(仅无宿主驱动的节点)**: 这些节点的内核必须恰在 NGC 预编译列表(NGC 随 Ubuntu 内核更新陆续构建)。
+1. **内核×OS 覆盖预检(仅无宿主驱动的节点)**: 这些节点的内核×OS 必须恰在 NGC 预编译列表(NGC 随 Ubuntu 内核更新陆续构建)。
    备料侧: 外部打包流程在物化版本树前做存在性预检;
-   部署侧: 模块对**需要容器驱动**的有卡节点 `uname -r` 做白名单门禁(fail-fast + 补拉指令)。
+   部署侧: 模块对**需要容器驱动**的有卡节点 `uname -r` + VERSION_ID 做白名单门禁(fail-fast + 补拉指令)。
    速查: `skopeo list-tags docker://nvcr.io/nvidia/driver | grep '"595-'`。
-2. **内核升级 = 一次变更**: 升级节点内核前, 先确认新内核有对应预编译镜像 → 补拉 tar → 更新
+2. **内核升级 = 一次变更**: 升级节点内核前, 先确认新内核×OS 有对应预编译镜像 → 补拉 tar → 更新
    `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` → 重跑模块。**不允许**"先升内核、再碰运气"。
-3. **边界(如实标注)**: v26.7.2 将该特性标注为 **tech-preview(仅 ubuntu22.04)**; 不支持 vGPU/GDS;
-   混 OS 集群不支持(driver 容器要求同 OS)。
+3. **边界(如实标注)**: GPU Operator v26.7.x 支持 **Ubuntu 22.04/24.04**; 不支持 vGPU/GDS;
+   同一集群可混合 22.04/24.04(模块逐节点推导 OS 后缀), 但每个节点的内核×OS 必须有对应镜像。
 
 > **实测(2026-10-22)**: Ubuntu 22.04 的 `5.15.0-198-generic` 在 NGC `595` 分支**尚无**预编译镜像
 > (`skopeo list-tags docker://nvcr.io/nvidia/driver | grep '"595-'` 最新覆盖到 `5.15.0-187-generic`)。
@@ -91,6 +92,33 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 > ② 按下方"退路"自制带包驱动镜像。
 > **不要**把 `5.15.0-198-generic` 直接写进白名单 —— 镜像不存在, operator 会 `ImagePullBackOff`。
 
+### 5.1 Ubuntu 24.04 镜像(2026-11-30 实测)
+
+NGC `nvcr.io/nvidia/driver` 已发布 ubuntu24.04 预编译驱动(分支 595, 6.8.0-generic)。当前 24.04 节点
+(kernel `6.8.0-136-generic`)对应:
+
+| 镜像 | 说明 |
+|---|---|
+| `nvcr.io/nvidia/driver:595-6.8.0-136-generic-ubuntu24.04` | 当前节点精确匹配(推荐) |
+| `nvcr.io/nvidia/driver:580-6.8.0-136-generic-ubuntu24.04` | 580 分支备选 |
+
+NGC 还覆盖 `595-6.8.0-{124,134,136,137,147,149,151}-generic-ubuntu24.04`(截至 2026-11-30)。
+备料(联网机):
+
+```bash
+skopeo copy --override-arch amd64 --override-os linux \
+  docker://nvcr.io/nvidia/driver:595-6.8.0-136-generic-ubuntu24.04 \
+  docker-archive:deployments/offline-files/nvidia-gpu-operator/nvcr.io_nvidia_driver_595-6.8.0-136-generic-ubuntu24.04.tar
+```
+
+cluster.conf(24.04 节点):
+
+```bash
+NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS="6.8.0-136-generic"
+# 仅备料清单(NVIDIA_LIST_IMAGES=true)用; 部署时按节点 VERSION_ID 自动推导
+NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
+```
+
 **退路(内核不在覆盖表/需定制时)**: 自制"带包驱动镜像" —— 在联网机把该内核的
 `linux-headers/-image/-modules` deb 闭包烤入官方 driver 镜像(同名 tag, 容器内配 file:// 本地源),
 对本模块完全透明(仍走 tar→registry→覆盖 repository)。规程与脚本未随本版落地(按需实现)。
@@ -99,7 +127,7 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `NVIDIA_GPU_OPERATOR_ENABLED` | false | 总开关(--enable / --steps / true) |
+| `NVIDIA_GPU_OPERATOR_ENABLED` | true | 总开关(默认启用; 显式 false 关闭; `--steps nvidia_gpu` 单跑 / `--skip nvidia_gpu` 本次排除; 离线树需含 `nvidia-gpu-operator` 物料) |
 | `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR` | false | 在线/离线部署模式(2026-10-16 起在 cluster.conf 主文件"附加组件开关"区) |
 | `NVIDIA_GPU_OPERATOR_VERSION` | v26.7.2 | chart 版本(★ 升级只改这里) |
 | `NVIDIA_GPU_DRIVER_BRANCH` | 595 | 驱动**分支号**(预编译模式) |

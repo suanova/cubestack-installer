@@ -31,6 +31,7 @@ env:
   NFD_VERSION: 0.20.1
   NVIDIA_GPU_DRIVER_BRANCH: '595'
   NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL: 5.15.0-186-generic
+  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404: 6.8.0-136-generic
   NVIDIA_GPU_OPERATOR_VERSION: v26.7.2
   PAUSE_VERSION: 3.10.1
   RDMA_IMAGE_TAG: v1.5.4
@@ -388,6 +389,13 @@ images:
   version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL}-ubuntu22.04
   dest: offline-files/nvidia-gpu-operator
   tar: nvcr.io_nvidia_driver_${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL}-ubuntu22.04.tar
+# Ubuntu 24.04 预编译驱动(与 22.04 条目并存; 节点 OS 由模块按 VERSION_ID 推导)。
+# key 加 -ubuntu24.04 后缀保证唯一; catalog_id 仍指向同一个 mirror 仓库。
+- key: nvidia-gpu-operator:nvcr.io/nvidia/driver-ubuntu24.04
+  catalog_id: gpu/nvidia-driver
+  version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04
+  dest: offline-files/nvidia-gpu-operator
+  tar: nvcr.io_nvidia_driver_${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04.tar
 - key: nvidia-gpu-operator:nvcr.io/nvidia/cloud-native/k8s-cc-manager
   catalog_id: gpu/cc-manager
   version: v0.4.4

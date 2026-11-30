@@ -1264,6 +1264,18 @@ load_config() {
         GPU_OPERATOR_ENABLED="${_gpu_eff}"
         unset _gpu_eff
     fi
+    # NVIDIA GPU Operator 默认安装(2026-11-30 用户口径): 显式 false 才跳过;
+    # 存量 cluster.conf 未写该变量时也按 true 生效(cluster.conf 已先 source, false 优先)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭), 防止
+    # "调度按 1 启用、模块自检按 !=true 跳过"的分叉(与 METAX 归一同一类 bug)。
+    _nv_eff="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"
+    _nv_eff="${_nv_eff//[[:space:]]/}"
+    case "${_nv_eff,,}" in
+        true|1|yes|on) NVIDIA_GPU_OPERATOR_ENABLED="true" ;;
+        *)             NVIDIA_GPU_OPERATOR_ENABLED="false" ;;
+    esac
+    unset _nv_eff
+    export NVIDIA_GPU_OPERATOR_ENABLED
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);

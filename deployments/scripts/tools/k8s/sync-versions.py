@@ -179,8 +179,13 @@ def render_defaults(base: dict) -> str:
             lines.append(f'{key}="${{{key}:-}}"')
             continue
         lines.append(f'{key}="${{{key}:-{shell_value(str(value))}}}"')
-    if "NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL" in env:
-        value = shell_value(str(env["NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL"]))
+    kernels = []
+    for key in ("NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL",
+                "NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404"):
+        if key in env:
+            kernels.append(shell_value(str(env[key])))
+    if kernels:
+        value = ",".join(kernels)
         lines.append(
             'NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS='
             f'"${{NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-{value}}}"')

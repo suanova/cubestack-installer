@@ -78,6 +78,27 @@ chk_plan_module "旧开关 GPU_OPERATOR_ENABLED=true 仍调度 metax_gpu" "${out
 chk_plan_module "默认全量包含 platform_modules 适配层" "${out}" "platform_modules"
 out="$(run_deploy --steps platform_modules --list)"
 chk_plan_module "--steps platform_modules 可单独调度私有平台层" "${out}" "platform_modules"
+# NVIDIA GPU Operator 默认安装(2026-11-30 用户口径): 配置文件未写开关时按 true 生效,
+# 显式 false 才跳过(存量 cluster.conf 没写该变量也会装)。
+CONF_NO_NVIDIA="${TMP}/cluster-no-nvidia.conf"
+grep -v '^NVIDIA_GPU_OPERATOR_ENABLED=' "${CONF}" > "${CONF_NO_NVIDIA}"
+out="$(CLUSTER_CONF="${CONF_NO_NVIDIA}" bash "${DEPLOY}" --list 2>&1)"
+chk_plan_module "未写 NVIDIA 开关时默认调度 nvidia_gpu" "${out}" "nvidia_gpu"
+out="$(run_deploy --list)"
+chk_plan_module "显式 NVIDIA_GPU_OPERATOR_ENABLED=false 不调度" "${out}" "nvidia_gpu" 0
+# 取值口径与 module_default_on 一致(true/1/yes/on): 1 也必须调度且模块自检看到 true,
+# 否则会"排进计划却自我跳过"并记 done(与 METAX 归一同一类 bug)。
+CONF_NVIDIA_ONE="${TMP}/cluster-nvidia-one.conf"
+sed 's/^NVIDIA_GPU_OPERATOR_ENABLED=.*/NVIDIA_GPU_OPERATOR_ENABLED=1/' "${CONF}" > "${CONF_NVIDIA_ONE}"
+out="$(CLUSTER_CONF="${CONF_NVIDIA_ONE}" bash "${DEPLOY}" --list 2>&1)"
+chk_plan_module "NVIDIA 开关 1 也调度" "${out}" "nvidia_gpu"
+nv_norm="$(
+    set +u
+    source "${REPO_ROOT}/deployments/scripts/lib-common.sh" >/dev/null 2>&1
+    CLUSTER_CONF="${CONF_NVIDIA_ONE}"; load_config >/dev/null 2>&1
+    printf '%s' "${NVIDIA_GPU_OPERATOR_ENABLED:-<unset>}"
+)"
+chk "NVIDIA 开关 1 归一为 true" "true" "${nv_norm}"
 
 echo "== ⑤ 无开关模块不触发部署 =="
 out="$(run_deploy --enable verify_metallb)"

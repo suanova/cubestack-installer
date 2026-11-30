@@ -12,15 +12,16 @@
 # REQUIRES: k8s_deploy k8s_registry
 # 说明:
 #   · 版本/开关全部来自 cluster.conf(NVIDIA_GPU_OPERATOR_* / ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR /
-#     NVIDIA_GPU_DRIVER_BRANCH / NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS / REGISTRY_* / NODES), 无硬编码。
+#     NVIDIA_GPU_DRIVER_BRANCH / NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS / NVIDIA_GPU_DRIVER_OS /
+#     REGISTRY_* / NODES), 无硬编码。
 #   · 驱动策略 = **预编译驱动容器**(driver.usePrecompiled=true + driver.version=<分支>):
-#     operator 依 NFD 的**内核标签**在运行期组合实际镜像 driver:<分支>-<内核>-<OS>(内核必须恰在
-#     NGC 预编译覆盖列表; 本模块对有卡节点做**内核白名单门禁**, 不覆盖即 fail-fast 并给出补拉指令)。
-#     usePrecompiled 在 v26.7.2 标注 tech-preview(仅 ubuntu22.04) —— 真机验收必须确认
-#     driver DaemonSet Ready + nvidia-smi; 退路(自制带包驱动镜像)见 docs/nvidia-gpu-operator.md。
+#     operator 依 NFD 的**内核/OS 标签**在运行期组合实际镜像 driver:<分支>-<内核>-<OS>(内核×OS
+#     必须恰在 NGC 预编译覆盖列表; 本模块对有卡节点做**内核白名单门禁**, 不覆盖即 fail-fast
+#     并给出补拉指令)。支持 Ubuntu 22.04/24.04(逐节点从 /etc/os-release 推导 OS 后缀);
+#     真机验收必须确认 driver DaemonSet Ready + nvidia-smi; 退路见 docs/nvidia-gpu-operator.md。
 #   · 离线 / 在线模式(2026-10-14):
 #       false(默认/离线): 镜像集 = chart 渲染提取(tools/images/nvidia-chart-images.sh, 唯一来源)
-#             + 预编译驱动镜像(逐内核) → 从离线 tar 推入集群内置 registry 的 mirrors/nvcr.io/**
+#             + 预编译驱动镜像(逐内核×OS) → 从离线 tar 推入集群内置 registry 的 mirrors/nvcr.io/**
 #             → 各组件 repository 覆盖为集群 registry(节点只从 registry 拉);
 #       true(在线): 不推不搬, 镜像按 chart 定义(nvcr.io)直拉; 若集群只可达 Harbor 镜像,
 #             NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=<Harbor>/mirrors 一键切换取源前缀。
@@ -30,10 +31,11 @@
 #     否则 operator 自带 NFD(v0.19.0, 镜像在本集内)。
 #   · 验证: sudo ./deploy-cluster.sh --steps verify_nvidia_gpu。
 #   · 本次设计边界(如实标注): 无 NVIDIA 卡集群走"快路径"(组件级就绪); 端到端(cuda-vectoradd)需真卡环境;
-#     预编译不支持 vGPU/GDS、混 OS 不适用(门禁报错); 禁用组件(vGPU/DRA/sandbox 等)未纳入离线
+#     预编译不支持 vGPU/GDS; 同一集群可混合 22.04/24.04(逐节点推导 OS), 但每个节点的内核×OS
+#     必须有对应镜像; 禁用组件(vGPU/DRA/sandbox 等)未纳入离线
 #     支持(镜像虽在集内, repository 未覆盖, 启用需按文档补 --set 与备料)。
 # 数据源: cluster.conf (NVIDIA_GPU_OPERATOR_* / ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR / NFD_ENABLED /
-#         REGISTRY_* / NODES / SSH_KEY_NAME)
+#         NVIDIA_GPU_DRIVER_OS / REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --steps nvidia_gpu
 # ============================================================
 set -euo pipefail
@@ -91,6 +93,8 @@ SYNC_MODE="${NVIDIA_GPU_OPERATOR_CHART_SYNC:-auto}"
 ONLINE_DEPLOY="${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}"
 DRIVER_BRANCH="${NVIDIA_GPU_DRIVER_BRANCH:-595}"
 KERNELS="${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-5.15.0-186-generic}"
+# 备料清单模式用的 OS 后缀(逗号分隔; 部署时按每个节点的 VERSION_ID 自动推导)
+DRIVER_OSES="${NVIDIA_GPU_DRIVER_OS:-ubuntu22.04}"
 ONLINE_IMAGE_BASE="${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
 OFFLINE_DIR="${NVIDIA_GPU_OPERATOR_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/nvidia-gpu-operator}"
 IMG_SRC_MODE="${NVIDIA_GPU_OPERATOR_IMAGE_SOURCE:-auto}"
@@ -98,6 +102,16 @@ REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
 IMG_TOOL="${SCRIPT_DIR}/tools/images/nvidia-chart-images.sh"
 VERIFY_SAMPLE="nvcr.io/nvidia/k8s/cuda-sample:vectoradd-cuda12.5.0-ubuntu22.04"
+
+# 节点 /etc/os-release VERSION_ID → 预编译驱动镜像 OS 后缀。
+# NGC 的驱动 tag 形态: <分支>-<内核>-<OS>, 例如 595-6.8.0-136-generic-ubuntu24.04。
+_driver_os_suffix() {
+    case "$1" in
+        22.04) echo "ubuntu22.04" ;;
+        24.04) echo "ubuntu24.04" ;;
+        *) return 1 ;;
+    esac
+}
 
 # ---------------- 镜像列表模式(NVIDIA_LIST_IMAGES=true 仅打印备料清单, 不部署) ----------------
 if [ "${NVIDIA_LIST_IMAGES:-false}" = "true" ]; then
@@ -108,11 +122,20 @@ if [ "${NVIDIA_LIST_IMAGES:-false}" = "true" ]; then
     bash "${IMG_TOOL}" "${CHART_TGZ}" \
         --set "driver.usePrecompiled=true" --set "driver.version=${DRIVER_BRANCH}" \
         | grep -v '/driver:' | sed 's/^/    /'
-    echo "  预编译驱动镜像(逐内核; 内核升级/更换需补拉):"
+    echo "  预编译驱动镜像(逐内核×OS; 内核升级/更换需补拉):"
     IFS=',' read -r -a _ks <<< "${KERNELS}"
+    IFS=',' read -r -a _oses <<< "${DRIVER_OSES}"
     for _k in "${_ks[@]:-}"; do
         _k="$(printf '%s' "${_k}" | tr -d '[:space:]')"
-        [ -n "${_k}" ] && echo "    nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-ubuntu22.04"
+        [ -n "${_k}" ] || continue
+        for _os in "${_oses[@]:-}"; do
+            _os="$(printf '%s' "${_os}" | tr -d '[:space:]')"
+            case "${_os}" in
+                ubuntu22.04|ubuntu24.04) : ;;
+                *) warn "  跳过不支持的 OS 后缀: ${_os}(仅 ubuntu22.04/ubuntu24.04)"; continue ;;
+            esac
+            [ -n "${_os}" ] && echo "    nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}"
+        done
     done
     echo "  验证样例镜像(verify 模块用):"
     echo "    ${VERIFY_SAMPLE}"
@@ -123,7 +146,7 @@ if [ "${NVIDIA_LIST_IMAGES:-false}" = "true" ]; then
 fi
 
 # ---- 开关(置于 LIST 模式之后: 组件关着也能用 NVIDIA_LIST_IMAGES=true 查备料清单) ----
-[ "${NVIDIA_GPU_OPERATOR_ENABLED:-false}" = "true" ] || { say "NVIDIA_GPU_OPERATOR_ENABLED=false, 跳过 NVIDIA GPU Operator"; exit 0; }
+[ "${NVIDIA_GPU_OPERATOR_ENABLED:-true}" = "true" ] || { say "NVIDIA_GPU_OPERATOR_ENABLED=false, 跳过 NVIDIA GPU Operator"; exit 0; }
 
 init_remote_kubectl || exit 1
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
@@ -217,7 +240,7 @@ sync_kubeconfig >/dev/null 2>&1 \
 ok "  前置检查通过(registry=${REG_DIRECT}, API=${API_DOMAIN}→${API_ENTRY_IP})"
 
 # GPU 探测: 不依赖 nvidia-smi/lspci(驱动未装) —— 直接读 PCI vendor id(sysfs, 0x10de=NVIDIA)
-# 同时取内核与 OS(预编译驱动是按内核×OS 组合的镜像; 仅 ubuntu22.04 受支持)。
+# 同时取内核与 OS(预编译驱动是按内核×OS 组合的镜像; 支持 Ubuntu 22.04/24.04)。
 GPU_NODES=()          # "<hostname> <ip> <kernel>"
 declare -A GPU_HOST_DRIVER=()   # hostname -> yes/no/unknown(宿主驱动是否可用)
 HAS_METAX_GPU="0"; METAX_UNKNOWN="0"   # 用于"纯 CPU"判定: 只有 NVIDIA/沐曦都无才可称纯 CPU
@@ -235,14 +258,15 @@ for _line in "${NODES[@]:-}"; do
         # 宿主已有可用驱动 → operator 会走 pre-installed, 不需要预编译驱动镜像/内核门禁
         _hostdrv="$(node_host_nvidia_driver_works "${NODE_IP}")"
         GPU_HOST_DRIVER["${NODE_HOSTNAME}"]="${_hostdrv}"
+        _os_suffix="none"
         if [ "${_hostdrv}" = "yes" ]; then
             ok "  ${NODE_HOSTNAME} 宿主 NVIDIA 驱动可用 → operator 将使用 pre-installed(跳过预编译驱动门禁)"
         else
-            [ "${_osid}" = "22.04" ] \
-                || { err "  ${NODE_HOSTNAME} OS=${_osid} 非 22.04: 预编译驱动容器仅支持 ubuntu22.04; 见 docs/nvidia-gpu-operator.md 的退路"; exit 1; }
-            say "  ${NODE_HOSTNAME} 宿主驱动不可用(${_hostdrv}) → 需要预编译驱动容器(内核 ${_kern})"
+            _os_suffix="$(_driver_os_suffix "${_osid}")" \
+                || { err "  ${NODE_HOSTNAME} OS=${_osid} 不支持预编译驱动容器(支持 Ubuntu 22.04/24.04); 见 docs/nvidia-gpu-operator.md 的退路"; exit 1; }
+            say "  ${NODE_HOSTNAME} 宿主驱动不可用(${_hostdrv}) → 需要预编译驱动容器(内核 ${_kern}, OS ${_os_suffix})"
         fi
-        GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern}")
+        GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern} ${_os_suffix}")
     else
         # 无 NVIDIA: 再查沐曦, 避免把"只有沐曦 GPU"的节点误称为纯 CPU
         read -r _nv2 _mx <<< "$(node_gpu_probe "${NODE_IP}")"
@@ -267,8 +291,7 @@ KERNELS_NEEDED=()
 if [ "${#GPU_NODES[@]}" -gt 0 ]; then
     _n_host=0
     for _gn in "${GPU_NODES[@]}"; do
-        _ghost="${_gn%% *}"
-        _gk="${_gn##* }"
+        read -r _ghost _gip _gk _gos <<< "${_gn}"
         if [ "${GPU_HOST_DRIVER[$_ghost]:-no}" = "yes" ]; then
             _n_host=$((_n_host + 1))
             ok "  有卡节点 ${_ghost} 宿主驱动可用(pre-installed) → 跳过预编译内核门禁"
@@ -281,22 +304,29 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
         done
         [ "${_hit}" = "1" ] \
             || { err "  有卡节点 ${_ghost} 无可用宿主驱动, 且内核 ${_gk} 不在 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(${KERNELS}) 内"; \
-                 err "  → 先核实 NGC 是否**真的**发布了该内核的预编译驱动(很多新内核尚未覆盖):"; \
-                 err "      skopeo inspect docker://nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_gk}-ubuntu22.04"; \
-                 err "      skopeo list-tags docker://nvcr.io/nvidia/driver | grep '\"${DRIVER_BRANCH}-'   # 看已覆盖内核"; \
+                 err "  → 先核实 NGC 是否**真的**发布了该内核×OS 的预编译驱动(很多新内核尚未覆盖):"; \
+                 err "      skopeo inspect docker://nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_gk}-${_gos}"; \
+                 err "      skopeo list-tags docker://nvcr.io/nvidia/driver | grep '\"${DRIVER_BRANCH}-${_gk}-\"   # 看该内核的 22.04/24.04 tag"; \
                  err "  → 镜像存在: 版本树补入离线集后再重跑;"; \
                  err "  → 镜像不存在: 把节点启动到白名单内核(${KERNELS}), 或按 docs/nvidia-gpu-operator.md §5 自制带包驱动镜像;"; \
                  err "  → ⚠ 不要直接把未覆盖内核写进白名单 —— operator 运行期会拉不到驱动镜像(ImagePullBackOff)"; exit 1; }
+        _ko="${_gk}|${_gos}"
         case " ${KERNELS_NEEDED[*]:-} " in
-            *" ${_gk} "*) : ;;
-            *) KERNELS_NEEDED+=("${_gk}") ;;
+            *" ${_ko} "*) : ;;
+            *) KERNELS_NEEDED+=("${_ko}") ;;
         esac
     done
     if [ "${_n_host}" -eq "${#GPU_NODES[@]}" ]; then
         ok "  所有有卡节点宿主驱动可用(pre-installed), 无需预编译驱动镜像/内核门禁"
     else
         ok "  内核门禁通过(需要容器驱动的节点内核均在预编译覆盖列表内)"
-        say "  需要预编译驱动的内核: ${KERNELS_NEEDED[*]:-无}"
+        _need_desc=""
+        for _ko in "${KERNELS_NEEDED[@]:-}"; do
+            [ -n "${_ko}" ] || continue
+            _need_desc="${_need_desc} ${_ko%%|*}(${_ko#*|})"
+        done
+        say "  需要预编译驱动的内核:${_need_desc:-无}"
+        unset _need_desc
     fi
 else
     warn "  集群未检测到 NVIDIA 卡: 走快路径(仅验证组件级就绪; driver/toolkit 等 DS 不会落地)"
@@ -323,8 +353,9 @@ done < <( bash "${IMG_TOOL}" "${CHART_TGZ}" "${_SET_DRIVER[@]}" "${_SET_NFD[@]}"
 if [ "${#KERNELS_NEEDED[@]}" -eq 0 ]; then
     say "  所有有卡节点使用宿主驱动(pre-installed)或无 NVIDIA 卡 → 不准备/推送预编译驱动镜像"
 else
-    for _k in "${KERNELS_NEEDED[@]}"; do
-        SRC_IMAGES+=("nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-ubuntu22.04")
+    for _ko in "${KERNELS_NEEDED[@]}"; do
+        _k="${_ko%%|*}"; _os="${_ko#*|}"
+        SRC_IMAGES+=("nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}")
     done
 fi
 # 验证样例(verify 模块用; 归入本集, 备料/推送与组件一致)
@@ -556,7 +587,13 @@ if [ "${#GPU_NODES[@]}" -eq 0 ]; then
 elif [ "${#KERNELS_NEEDED[@]}" -eq 0 ]; then
     echo "  驱动:        宿主 pre-installed(所有有卡节点均检测到可用宿主驱动; 未使用容器驱动)"
 else
-    echo "  驱动:        宿主 pre-installed + 预编译容器(分支 ${DRIVER_BRANCH}; 需要的内核: ${KERNELS_NEEDED[*]})"
+    _driver_need=""
+    for _ko in "${KERNELS_NEEDED[@]:-}"; do
+        [ -n "${_ko}" ] || continue
+        _driver_need="${_driver_need} ${_ko%%|*}(${_ko#*|})"
+    done
+    echo "  驱动:        宿主 pre-installed + 预编译容器(分支 ${DRIVER_BRANCH}; 需要的内核/OS:${_driver_need})"
+    unset _driver_need
 fi
 echo "  资源查看:    kubectl get pods,ds -n ${NS}; kubectl get clusterpolicy ${_cp_name:-cluster-policy}"
 echo "  端到端验证:  sudo ./deploy-cluster.sh --steps verify_nvidia_gpu"
