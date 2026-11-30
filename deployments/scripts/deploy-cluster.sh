@@ -73,7 +73,6 @@ usage() {
   03_addon 依赖顺序: metallb ceph ceph_csi(存储底座, 供 registry 等用 ceph 后端)
           cephfs_mount(CephFS → 每台节点 /mnt/cephfs/models, 默认随 CEPHFS_ENABLED)
           local_path(可选) k8s_registry 组件(全部可单独部署的组件见下方"组件单独部署"清单)
-          model_images(模型推理镜像 sglang/vllm-metax, 排最后; 由版本树提供)
   验证(自动发现, 新增 verify step 后本段自动更新):
           --steps verify = 执行全部验证模块: $(_verify_meta_list)
           --steps verify_<组件> = 只验证指定组件(如 verify_metallb / verify_registry_storage)
@@ -170,7 +169,7 @@ $(_component_meta_list stub)
   sudo ./deploy-cluster.sh --with-k8s              # 仅部署 kubespray 基座(k8s+metallb+local-path+registry)
   sudo ./deploy-cluster.sh --skip metax_gpu --fresh   # 覆盖安装但排除沐曦 GPU operator(--fresh 清状态)
   sudo ./deploy-cluster.sh --enable ceph            # 启用 Ceph 并立即部署(同时写 CEPH_MODE=internal)
-  sudo ./deploy-cluster.sh --enable metax_gpu,nvidia_gpu --skip model_images   # 本次启用两台 GPU + 排除模型镜像
+  sudo ./deploy-cluster.sh --enable metax_gpu,nvidia_gpu   # 本次启用两台 GPU
   sudo ./deploy-cluster.sh --enable metax_gpu --list  # 只读预览计划(不写配置、不部署)
   sudo ./deploy-cluster.sh --steps ceph_single      # 等价 --steps ceph(按 CEPH_TOPOLOGY 自动分发单/多节点)
   sudo ./deploy-cluster.sh --steps ceph            # 单独装/重跑 Ceph(不动基座; 接入自动处理)
