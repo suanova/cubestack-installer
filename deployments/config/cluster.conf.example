@@ -72,6 +72,11 @@ CEPH_TOPOLOGY="${CEPH_TOPOLOGY:-auto}"
 CUBESTACK_OPERATOR_ENABLED="${CUBESTACK_OPERATOR_ENABLED:-true}"  # 默认启用(chart 随版本树分发)
 CUBESTACK_OPERATOR_HARBOR_USER="${CUBESTACK_OPERATOR_HARBOR_USER:-}"
 CUBESTACK_OPERATOR_HARBOR_PASSWORD="${CUBESTACK_OPERATOR_HARBOR_PASSWORD:-}"
+# 平台组件 master placement(版本树私有模块的声明式注入; 默认 true, 通常不用改):
+# CUBESTACK_PLACEMENT_ON_MASTER="${CUBESTACK_PLACEMENT_ON_MASTER:-true}"
+# CUBESTACK_PLACEMENT_NODE_LABEL="${CUBESTACK_PLACEMENT_NODE_LABEL:-node-role.kubernetes.io/control-plane}"
+# 组件启停/版本覆盖: helm -f 最后合并, 优先级最高(详见 release docs/operator-component-control.md):
+# CUBESTACK_OPERATOR_CR_VALUES_FILE="/path/to/cr-values.yaml"
 
 # ---- 发布版本(可选) ----
 # 推荐: 直接把版本树的 offline-files/ 挂到 deployments/offline-files;

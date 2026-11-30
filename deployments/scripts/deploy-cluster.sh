@@ -1123,8 +1123,11 @@ fi
 # 平台 operator 现由版本树 modules/deploy.sh 部署(platform_modules 适配层), RUN_STEPS
 # 不再包含 cubestack_operator。仅当私有平台安装器确实存在时才探测 UI, 避免公共发布树
 # (无 modules/)白白等待 30s 并打印误导性提示。
+# 版本树 operator 模块自 release 5e51861 起 DEFAULT:1 且内联默认 enabled=true(不再由
+# cubestack-operator.conf 提供默认), 因此这里缺省也按 true —— 只有显式 false 才跳过探测,
+# 与私有层的实际部署口径一致。
 _platform_deploy="${CUBESTACK_PLATFORM_MODULES_DIR:-${REPO_ROOT}/deployments/modules}/deploy.sh"
-if [ "${CUBESTACK_OPERATOR_ENABLED:-false}" = "true" ] \
+if [ "${CUBESTACK_OPERATOR_ENABLED:-true}" = "true" ] \
    && [[ " ${RUN_STEPS[*]:-} " == *" platform_modules "* ]] \
    && [ -f "${_platform_deploy}" ]; then
     _ui_out="$(KUBESPRAY_INV_DIR="${KUBESPRAY_INV_DIR:-}" bash "${SCRIPT_DIR}/tools/k8s/cubestack-ui-url.sh" --wait 30 2>/dev/null || true)"
