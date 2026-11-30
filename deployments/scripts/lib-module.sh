@@ -134,6 +134,17 @@ cs_merge_modules_dirs() {
             case "$(basename "${_cs_root}")" in
                 [0-9][0-9]_*) _cs_phase_dirs=("${_cs_root}") ;;
                 *)
+                    # 版本树私有模块自 2026-11-26 起采用**自包含安装器**布局: 扁平模块 +
+                    # 顶层 deploy.sh(执行顺序由模块头 # ORDER 决定), 不再软链进公共框架
+                    # (扁平目录没有 NN_* 阶段目录)。这里只记录位置, 由
+                    # modules/03_addon/54_platform_modules.sh 适配模块调用它的入口;
+                    # 公共框架其余行为不变。
+                    if [ -f "${_cs_root}/deploy.sh" ]; then
+                        CUBESTACK_PLATFORM_MODULES_DIR="${_cs_root}"
+                        export CUBESTACK_PLATFORM_MODULES_DIR
+                        echo "note: standalone platform modules detected: ${_cs_root} (deploy.sh; not merged)" >&2
+                        continue
+                    fi
                     echo "error: extra modules dir has no NN_* phase dir: ${_cs_root}" >&2
                     exit 1
                     ;;

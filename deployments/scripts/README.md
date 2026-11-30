@@ -164,7 +164,9 @@ deployments/scripts/
 
 **额外模块目录**:`CUBESTACK_EXTRA_MODULES_DIRS` 可指定冒号分隔的目录,每个目录结构同 `modules/`。设置后框架把内置模块和这些目录合并到临时模块根再发现/执行;未设置时行为与原来完全一致。重复的模块文件名或 `MODULE` key 会直接报错。
 
-`--release` 模式下**无需手工设置**:`load_config` 解析出发布树根之后,会自动把 `<版本树根>/modules/`(与 `offline-files/` 同级)交给该机制;目录不存在则什么都不发生。显式设置的环境变量优先。`--list-steps` 的「平台组件级更新」段只列真正来自这些目录的模块,因此开源版本不会出现任何私有组件名;`--help` 在版本树加载前打印,其中不含这类模块,以 `--list-steps` 为准。
+**自包含平台安装器(2026-11-26)**:版本树 `modules/` 采用**扁平布局 + 顶层 `deploy.sh`**(模块顺序由 `# ORDER` 决定,不再有 `NN_*` 阶段目录)。框架**不合并**它,而是记录 `CUBESTACK_PLATFORM_MODULES_DIR`;全量部署末尾由 `03_addon/54_platform_modules.sh` 调用该 `deploy.sh`。适配模块在调用前会 `source` 并 `export` `cluster.conf` / `release.env`(同时导出 `CLUSTER_CONF`、`CLUSTER_DEFAULTS_CONF`、`CUBESTACK_OFFLINE_ROOT` 等),私有安装器的 `lib-common` 再按同一份 `cluster.conf` 取值。私有 `modules/` 运行期只 source 自带的 `tools/lib/lib-common.sh`,**不依赖 installer 代码**。调用前还会 **find** 实际 `cubestack-operator.conf`(默认 `deployments/modules/config`,也支持版本树/其他挂载路径),把实际路径作为 `CUBESTACK_OPERATOR_CONF` 传给私有层;该文件保持随 `modules/config/` **独立分发,不建软链/副本**。公共发布树没有该目录时适配模块 no-op;`--with-k8s` 会跳过它(`--steps platform_modules` 可单独执行)。
+
+`--release` 模式下**无需手工设置**:`load_config` 解析出发布树根之后,会自动把 `<版本树根>/modules/`(与 `offline-files/` 同级)交给该机制;目录不存在则什么都不发生。旧 `NN_*` 阶段布局不再作为版本树 modules 模式支持。显式设置的环境变量优先。`--list-steps` 不展开私有模块,私有层统一以 `platform_modules` 出现在计划中;`--help` 在版本树加载前打印,其中不含这类模块,以 `--list-steps` 为准。
 
 项目根目录 `scripts/` 下仅保留 roadmap 生成脚本；部署脚本统一在 `deployments/scripts/`。
 
