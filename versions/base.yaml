@@ -31,10 +31,9 @@ env:
   NFD_VERSION: 0.20.1
   NVIDIA_GPU_DRIVER_BRANCH: '595'
   NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL: 5.15.0-186-generic
-  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404: 6.8.0-136-generic
-  # 第二个 Ubuntu 24.04 内核槽位(YAML 不能重复同名 key; _2404_2 与 _2404 同义,
-  # 只是多一个离线驱动条目)。按需可继续加 _2404_3...
-  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_2: 6.8.0-151-generic
+  # 本基线只支持 Ubuntu 24.04 内核 6.8.0-151-generic; base.yaml 的槽位机制
+  # (_2404 / _2404_2...) 仍可扩展, 但默认只钉这一个 24.04 内核。
+  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404: 6.8.0-151-generic
   NVIDIA_GPU_OPERATOR_VERSION: v26.7.2
   PAUSE_VERSION: 3.10.1
   RDMA_IMAGE_TAG: v1.5.4
@@ -399,12 +398,6 @@ images:
   version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04
   dest: offline-files/nvidia-gpu-operator
   tar: nvcr.io_nvidia_driver_${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404}-ubuntu24.04.tar
-# 第二个 Ubuntu 24.04 内核(与 _2404 条目并存; 同一 catalog_id, 不同 key/tar)。
-- key: nvidia-gpu-operator:nvcr.io/nvidia/driver-ubuntu24.04-2
-  catalog_id: gpu/nvidia-driver
-  version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_2}-ubuntu24.04
-  dest: offline-files/nvidia-gpu-operator
-  tar: nvcr.io_nvidia_driver_${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_2}-ubuntu24.04.tar
 # NVIDIA GPU Operator 自带 NFD(v0.19.0; 集群未启用 kubespray NFD 时使用)。
 # 离线部署必须随 nvidia-gpu-operator/ 分发该 tar: 模块离线时不回退上游, 缺料即硬失败。
 - key: nvidia-gpu-operator:registry.k8s.io/nfd/node-feature-discovery
