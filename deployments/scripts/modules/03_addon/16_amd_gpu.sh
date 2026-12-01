@@ -109,6 +109,27 @@ REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_POR
 IMG_TOOL="${SCRIPT_DIR}/tools/images/amd-chart-images.sh"
 VERIFY_SAMPLE="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
 
+# 离线 tar 查找: 版本树 tar 的 RepoTag 是上游全名(docker.io/rocm/...);
+# 本地 docker save 的 RepoTag 是短名(rocm/...、busybox:tag)。两种都接受。
+_find_amd_tar() {   # <img> <repo_name> <tag>
+    local _img="$1" _repo="$2" _tag="$3" _t=""
+    _t="$(find_offline_tar "${_img}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+    [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
+    case "${_img}" in
+        docker.io/*)
+            _t="$(find_offline_tar "${_img#docker.io/}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+            [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
+            ;;
+    esac
+    case "${_img}" in
+        docker.io/library/*)
+            _t="$(find_offline_tar "${_img#docker.io/library/}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+            [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
+            ;;
+    esac
+    return 1
+}
+
 # 固定版本 + 组件开关(--set 同时喂"渲染提取"与"helm 安装", 保证推送集/运行引用零漂移)。
 _SET_PIN=(
     --set "controllerManager.manager.image.tag=${CHART_VER}"
@@ -357,7 +378,7 @@ else
         if reg_has_tag "${_pr}" "${_repo_name}" "${_tag}"; then
             _N_SKIP=$((_N_SKIP+1)); continue
         fi
-        _tar="$(find_offline_tar "${_img}" "*${_repo_name}*${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+        _tar="$(_find_amd_tar "${_img}" "${_repo_name}" "${_tag}" || true)"
         _pushed=0
         if [ -n "${_tar}" ]; then
             say "  推 ${_img} ← $(basename "${_tar}")"
@@ -421,8 +442,10 @@ if [ -n "${_MIRROR}" ]; then
         _SET_MIRROR+=(
             --set "kmm.controller.manager.image.repository=${_MIRROR}/docker.io/rocm/kernel-module-management-operator"
             --set "kmm.controller.manager.image.tag=${CHART_VER}"
-            --set "kmm.webhookServer.image.repository=${_MIRROR}/docker.io/rocm/kernel-module-management-webhook-server"
-            --set "kmm.webhookServer.image.tag=${CHART_VER}"
+            --set "kmm.controller.manager.imagePullPolicy=IfNotPresent"
+            --set "kmm.webhookServer.webhookServer.image.repository=${_MIRROR}/docker.io/rocm/kernel-module-management-webhook-server"
+            --set "kmm.webhookServer.webhookServer.image.tag=${CHART_VER}"
+            --set "kmm.webhookServer.webhookServer.imagePullPolicy=IfNotPresent"
             --set "kmm.controller.manager.env.relatedImageWorker=${_MIRROR}/docker.io/rocm/kernel-module-management-worker:${CHART_VER}"
             --set "kmm.controller.manager.env.relatedImageSign=${_MIRROR}/docker.io/rocm/kernel-module-management-signimage:${CHART_VER}"
         )
@@ -501,29 +524,41 @@ for _i in $(seq 1 60); do
     sleep 5
 done
 _dc_state=""
+_dc_errmsg=""
 if [ -n "${_dc_json}" ]; then
-    _dc_state="$(printf '%s' "${_dc_json}" | python3 -c '
+    _dc_info="$(printf '%s' "${_dc_json}" | python3 -c '
 import json, sys
 try:
     d = json.load(sys.stdin)
 except Exception:
-    print(""); sys.exit(0)
+    print("unknown|none|"); sys.exit(0)
+ready = None; err = None
 for c in (d.get("status", {}) or {}).get("conditions", []) or []:
     if c.get("type") == "Ready":
-        print(str(c.get("status", "")) + " " + str(c.get("reason", "")))
-        break
+        ready = c
+    elif c.get("type") == "Error":
+        err = c
+if ready is None:
+    print("unknown|none|" + (str(err.get("message", "")) if err else ""))
+else:
+    print(str(ready.get("status", "")) + "|" + str(ready.get("reason", "")) + "|" +
+          (str(err.get("message", "")) if err and str(err.get("status", "")) == "True" else ""))
 ')"
+    IFS='|' read -r _dc_status _dc_reason _dc_errmsg <<< "${_dc_info}"
+else
+    _dc_status="unknown"; _dc_reason="none"
 fi
-if [ "${_dc_state%% *}" = "True" ]; then
+if [ "${_dc_status}" = "True" ]; then
     ok "  DeviceConfig ${_dc_name} 状态: Ready"
-elif [ "${_dc_state#* }" = "NoMatchingNodes" ]; then
+elif [ "${_dc_reason}" = "NoMatchingNodes" ]; then
     if [ "${#GPU_NODES[@]}" -gt 0 ]; then
         warn "  DeviceConfig ${_dc_name}: NoMatchingNodes(有 AMD 卡但标签未就绪; verify 会复核)"
     else
         ok "  DeviceConfig ${_dc_name}: NoMatchingNodes(集群无 AMD 卡, 预期)"
     fi
 else
-    warn "  DeviceConfig ${_dc_name} 状态: ${_dc_state:-未知}(未 Ready; 排查: kubectl -n ${NS} describe deviceconfig ${_dc_name})"
+    warn "  DeviceConfig ${_dc_name} 状态: ${_dc_status:-未知}/${_dc_reason:-未知}(未 Ready; 排查: kubectl -n ${NS} describe deviceconfig ${_dc_name})"
+    [ -n "${_dc_errmsg}" ] && warn "    operator Error: ${_dc_errmsg}"
 fi
 
 # 活体 CR 镜像前缀自检 + 纠偏(在线↔离线切换后 CR 可能残留旧前缀)
