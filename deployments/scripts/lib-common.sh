@@ -3989,6 +3989,11 @@ node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
 #     会保持加载到重启前, /proc 仍可读, 但宿主并没有可用的 pre-installed 驱动。这种假 yes
 #     会让安装器跳过预编译内核门禁/驱动镜像准备 → 重装时 driver DS ImagePullBackOff
 #     (2026-10-23 CodeRabbit)。
+#   ⚠ 旧版托管 shim(/usr/local/bin/nvidia-smi, 带 cubestack-nvidia-smi-shim 标记)位于默认 PATH,
+#     驱动根就绪时 `nvidia-smi -L` 会成功 → 被误判为宿主驱动: 节点既跳过预编译门禁/驱动准备,
+#     又因 shim 阶段按 GPU_HOST_DRIVER=yes 跳过而永远清理不掉。探测前先移除该托管文件;
+#     原生/自定义 nvidia-smi(无标记)保持不动; 移除失败时不能按 yes 判定
+#     (2026-12-01 CodeRabbit)。
 #   否则 → no; SSH 失败/不可达 → unknown
 # 用法: st="$(node_host_nvidia_driver_works <ip> [user])"
 # 前置: SSH_KEY 已设置
@@ -3997,6 +4002,16 @@ node_host_nvidia_driver_works() {
     _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
+        _shim=/usr/local/bin/nvidia-smi
+        if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
+            _sudo=""
+            [ "$(id -u)" -ne 0 ] && _sudo="sudo -n "
+            ${_sudo}rm -f "${_shim}" 2>/dev/null || true
+        fi
+        if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
+            echo no
+            exit 0
+        fi
         if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
             echo yes
         else

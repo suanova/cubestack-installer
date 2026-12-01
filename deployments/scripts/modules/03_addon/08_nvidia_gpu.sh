@@ -643,7 +643,8 @@ fi
 #     命中后把节点标成 nvidia.com/gpu.deploy.driver=pre-installed, driver DS 直接停摆
 #     (2026-12-01 实测: pod 重启后 desired=0, 节点重启即失去驱动)。
 #   · 节点已有原生 nvidia-smi(宿主驱动)或自定义同名文件 → 跳过, 绝不覆盖;
-#   · 旧版写到 /usr/local/bin 的带标记 shim → 自动清理;
+#   · 旧版写到 /usr/local/bin 的带标记 shim → 宿主驱动探测前已清理
+#     (node_host_nvidia_driver_works), 此处再兜底一次;
 #   · 驱动根未就绪时 shim 运行期给出明确报错(DS 起来后自动可用)。
 # 只写**容器化驱动**节点: 宿主驱动可用的节点 operator 不跑 driver DS, /run/nvidia/driver 不存在。
 if [ "${NVIDIA_HOST_SMI_SHIM_ENABLED:-true}" = "true" ] && [ "${#GPU_NODES[@]}" -gt 0 ]; then
