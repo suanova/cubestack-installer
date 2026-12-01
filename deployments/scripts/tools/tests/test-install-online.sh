@@ -18,9 +18,7 @@ pass() { echo "ok - $*"; }
 # Syntax gate for the new entry point and modules.
 for f in \
     "${SCRIPTS}/install-online.sh" \
-    "${SCRIPTS}/modules/02_k8s/15_k8s_asset_prefetch.sh" \
-    "${SCRIPTS}/modules/02_k8s/02_k8s_workerbm.sh" \
-    "${SCRIPTS}/modules/02_k8s/12_node_pkgs.sh"; do
+    "${SCRIPTS}/modules/02_k8s/15_k8s_asset_prefetch.sh"; do
     bash -n "${f}" || fail "syntax: ${f}"
 done
 pass "online entry point and modules parse"
@@ -31,29 +29,18 @@ out="$(CLUSTER_CONF="${CONF}" CUBESTACK_ONLINE=0 \
 grep -q "非在线模式" <<<"${out}" || fail "offline asset prefetch did not exit"
 pass "asset prefetch is a no-op offline"
 
-# OS package installation is opt-in: default off, no installer invoked.
-out="$(CLUSTER_CONF="${CONF}" bash "${SCRIPTS}/modules/02_k8s/12_node_pkgs.sh" 2>&1)"
-grep -q "NODE_PKGS_ENABLED=false" <<<"${out}" || fail "node_pkgs default-off guard missing"
-grep -qE 'reconcile-node-packages' <<<"${out}" && fail "node_pkgs ran the installer while disabled"
-pass "node package install is opt-in (default off)"
-
-out="$(CLUSTER_CONF="${CONF}" bash "${SCRIPTS}/modules/02_k8s/02_k8s_workerbm.sh" 2>&1)"
-grep -q "WORKER_PKGS_ENABLED=false" <<<"${out}" || fail "k8s_workerbm default-off guard missing"
-grep -qE 'install-worker-packages' <<<"${out}" && fail "k8s_workerbm ran the installer while disabled"
-pass "worker package install is opt-in (default off)"
-
-# The opt-in installers are restored and wired to their module switches.
+# OS package installation is manual-only: installers exist, auto-install modules removed.
 for f in "${SCRIPTS}/tools/node/install-worker-packages.sh" \
          "${SCRIPTS}/tools/node/reconcile-node-packages.sh"; do
     [ -x "${f}" ] || fail "missing OS package installer: ${f}"
 done
-grep -q 'TOGGLE: NODE_PKGS_ENABLED' "${SCRIPTS}/modules/02_k8s/12_node_pkgs.sh" \
-    || fail "node_pkgs TOGGLE missing"
-grep -q 'TOGGLE: WORKER_PKGS_ENABLED' "${SCRIPTS}/modules/02_k8s/02_k8s_workerbm.sh" \
-    || fail "k8s_workerbm TOGGLE missing"
+for m in 00_chrony_pkgs 02_k8s_workerbm 12_node_pkgs; do
+    [ ! -e "${SCRIPTS}/modules/02_k8s/${m}.sh" ] \
+        || fail "auto-install module should be removed: ${m}.sh"
+done
 grep -q 'CUBESTACK_OS_CHECK_DONE' "${SCRIPTS}/modules/02_k8s/14_pre_install_check.sh" \
     || fail "pre_install_check online pre-check guard missing"
-pass "OS package installers are opt-in and wired to their switches"
+pass "OS package installers are manual-only and wired to pre_install_check"
 
 # The online entry point must not install OS packages.
 if grep -nE '(^|[^#])\b(apt-get[[:space:]]+install|dpkg[[:space:]]+-i)\b' \

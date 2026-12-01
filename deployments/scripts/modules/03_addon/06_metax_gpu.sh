@@ -5,13 +5,13 @@
 # PHASE: addon
 # DEFAULT: 0
 # REPEAT: 0
-# TOGGLE: METAX_GPU_ENABLED GPU_OPERATOR_ENABLED
+# TOGGLE: METAX_GPU_ENABLED
 # ALIAS: gpu_operator
 # UNINSTALL: 1
 # REQUIRES: k8s_deploy k8s_registry
 # 命名(2026-11-27): GPU operator 统一 <vendor>_gpu(metax_gpu/nvidia_gpu/amd_gpu/t_head_gpu),
-#   避免 gpu_operator 只指沐曦造成歧义; 旧名 gpu_operator 保留为别名。
-#   开关新名 METAX_GPU_ENABLED; 旧名 GPU_OPERATOR_ENABLED 仍识别(兼容存量 cluster.conf)。
+#   避免 gpu_operator 只指沐曦造成歧义; 旧名 gpu_operator 保留为模块别名。
+#   配置开关: METAX_GPU_ENABLED(旧名 GPU_OPERATOR_ENABLED 已移除)。
 # 说明:
 #   · 断点续跑: REPEAT:0 → 安装成功写入状态, 重跑部署自动跳过(不重复重装); --fresh 清状态后重装。
 #     (幂等的就绪检查类模块(metallb/local_path/k8s_registry)用 REPEAT:1 每次执行)
@@ -45,7 +45,7 @@
 #     driver-manager → 旧行为下 metax-driver 必然 CrashLoop。无 GPU 的 master 的 mx-smi
 #     不可用不参与该判断; 有 PCI 但 mx-smi 不可用的节点才需要容器驱动(镜像须含对应内核模块)。
 #   · 参考: Kubernetes 沐曦GPU Operator部署文档(metax-gpu-k8s 0.15.3, MXMACA 3.7.0.7)  # secret-scan: allow(MXMACA 版本号)
-# 数据源: cluster.conf (METAX_GPU_ENABLED(旧名 GPU_OPERATOR_ENABLED) / METAX_* / METAX_DRIVER_DEPLOY / REGISTRY_* / NODES / SSH_KEY_NAME)
+# 数据源: cluster.conf (METAX_GPU_ENABLED / METAX_* / METAX_DRIVER_DEPLOY / REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --enable metax_gpu  或  METAX_GPU_ENABLED=true
 # ============================================================
 set -euo pipefail
@@ -153,7 +153,7 @@ _metax_cleanup_residual() {
 }
 
 # 卸载分支(优雅覆盖): 存在性检查 → helm uninstall(尽力) → 残留清理序列(与安装前清场同款)。
-# ⚠ 位于 TOGGLE 检查之前: METAX_GPU_ENABLED=false(旧名 GPU_OPERATOR_ENABLED)时旧 operator 也要能卸。
+# ⚠ 位于 TOGGLE 检查之前: METAX_GPU_ENABLED=false 时旧 operator 也要能卸。
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     init_remote_kubectl || exit 1
     _mns="${METAX_NAMESPACE:-metax-operator}"
@@ -203,11 +203,8 @@ if [ "${METAX_LIST_IMAGES:-false}" = "true" ]; then
 fi
 
 # ---- 开关 ----
-# 新名 METAX_GPU_ENABLED 优先; 旧名 GPU_OPERATOR_ENABLED 兼容存量 cluster.conf。
-# load_config 已把两个开关归一为同一生效值(新名优先, true/1/yes/on→true), 保证这里与
-# 调度判定(module_default_on 的 OR)结论一致 —— 不会出现"被排进计划却自我跳过 + 记 done"。
-[ "${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-false}}" = "true" ] \
-    || { say "METAX_GPU_ENABLED=false(旧名 GPU_OPERATOR_ENABLED), 跳过沐曦 GPU Operator"; exit 0; }
+[ "${METAX_GPU_ENABLED:-false}" = "true" ] \
+    || { say "METAX_GPU_ENABLED=false, 跳过沐曦 GPU Operator"; exit 0; }
 
 init_remote_kubectl || exit 1
 

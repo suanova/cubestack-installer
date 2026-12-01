@@ -24,7 +24,7 @@
 #         METRICS_SERVER/CPA/LOCAL_VOLUME_PROVISIONER/NFD + API_LB_NGINX_IMAGE_TAG 必须与
 #         vendored kubespray 的表一致
 #         (只判一致, 期望值现算不写死; 换树/换钉子即报)
-#      B) 两个无模块开关键(LOCAL_VOLUME_PROVISIONER_ENABLED / NFD_ENABLED)的 .example 默认声明
+#      B) 两个无模块开关键(LOCAL_VOLUME_PROVISIONER_ENABLED / NFD_ENABLED)的默认声明(两 conf 任一)
 #      C) **写入者闭环**: inventory 的 group_vars/all/k8s-versions.yml 里 10 个 kubespray 版本变量
 #         确实存在且 == cluster.conf 的钉子(写入者 = tools/k8s/sync-kubespray-config.sh 3.2 节)
 #      A 只证"钉子自洽"(== 表值), C 才证"部署真会用钉子"; 缺 C 时删掉写入节/改错值照样全绿。
@@ -744,7 +744,6 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-node-hosts-sync.sh test-k8s-hosts-deploy-node.sh \
            test-deploy-config-guard.sh test-k8s-ntp.sh test-cephfs-mount.sh \
            test-base-redeploy-guard.sh \
-           test-chrony-pkgs.sh \
            test-ceph-data-disks.sh \
            test-ceph-mode.sh \
            test-ceph-topology.sh \
@@ -967,16 +966,21 @@ else
     unset -f _ksd_cmp 2>/dev/null || true
     unset _cf
 
-    # ---- ⑯-B 两个开关键在 .example 的默认声明(⑦ 覆盖不到: 它们没有模块) ----
+    # ---- ⑯-B 两个开关键默认声明(⑦ 覆盖不到: 它们没有模块; 两个 conf 任一即可) ----
     for _k in LOCAL_VOLUME_PROVISIONER_ENABLED NFD_ENABLED; do
         _v="$(_ksd_conf_value "${CONF_EXAMPLE}" "${_k}")"
+        _src="$(basename "${CONF_EXAMPLE}")"
+        if [ -z "${_v}" ] && [ -f "${CONF_DEFAULTS}" ]; then
+            _v="$(_ksd_conf_value "${CONF_DEFAULTS}" "${_k}")"
+            _src="$(basename "${CONF_DEFAULTS}")"
+        fi
         if [ -z "${_v}" ]; then
-            ck_fail "⑯ $(basename "${CONF_EXAMPLE}") 缺 ${_k} 的默认声明" \
+            ck_fail "⑯ ${_k} 缺默认声明(cluster.conf.example 与 cluster.defaults.conf 均无)" \
                 "      → 它由 tools/k8s/sync-addons-config.sh 消费(无对应模块, ⑦ 照不到); 删了会让开关静默丢默认" \
-                "      → 修法: 组件开关区加 ${_k}=\"\${${_k}:-false}\", 真 cluster.conf 同步加一份"
+                "      → 修法: 在任一 conf 的组件开关区加 ${_k}=\"\${${_k}:-false}\""
             KSD_BAD=1
         else
-            say "  ⑯-B ${_k}=${_v}(.example 声明在位)"
+            say "  ⑯-B ${_k}=${_v}(${_src} 声明在位)"
         fi
     done
 

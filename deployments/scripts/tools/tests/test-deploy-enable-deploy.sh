@@ -31,14 +31,14 @@ chk_list_module() {  # chk_list_module <desc> <output> <key>
     if printf '%s\n' "$2" | grep -qE "^  $3([[:space:]]|$)"; then echo "  ok  $1"; else echo "  FAIL $1: 列表无模块行 ${3}"; fail=1; fi
 }
 
-# 最小配置: 旧开关名 GPU_OPERATOR_ENABLED=true(验证兼容映射), NVIDIA/MULTUS 关闭
+# 最小配置: METAX_GPU_ENABLED=true, NVIDIA/MULTUS 关闭
 CONF="${TMP}/cluster.conf"
 cat > "${CONF}" <<'EOF'
 NODES=("master,m1,10.0.0.1,root,-")
 SSH_DEFAULT_PASSWORD="dummy"
 CLUSTER_NAME="unit-test"
 CEPH_MODE=none
-GPU_OPERATOR_ENABLED=true
+METAX_GPU_ENABLED=true
 NVIDIA_GPU_OPERATOR_ENABLED=false
 MULTUS_ENABLED=false
 NETSHOOT_ENABLED=false
@@ -74,7 +74,6 @@ out="$(run_deploy --steps nvidia_gpu_operator --list)"
 chk_plan_module "旧别名 nvidia_gpu_operator → nvidia_gpu" "${out}" "nvidia_gpu"
 chk_plan_module "计划不再出现旧 key(nvidia)" "${out}" "nvidia_gpu_operator" 0
 out="$(run_deploy --list)"
-chk_plan_module "旧开关 GPU_OPERATOR_ENABLED=true 仍调度 metax_gpu" "${out}" "metax_gpu"
 chk_plan_module "默认全量包含 platform_modules 适配层" "${out}" "platform_modules"
 out="$(run_deploy --steps platform_modules --list)"
 chk_plan_module "--steps platform_modules 可单独调度私有平台层" "${out}" "platform_modules"
@@ -115,8 +114,7 @@ chk_contains "有可启用组件汇总段" "[可启用组件]" "${out}"
 chk_contains "汇总含运维类仅 --steps 组件" "ceph_backup" "${out}"
 if printf '%s\n' "${out}" | grep -qE '^  keycloak .*\*'; then echo "  ok  伪代码占位有标记"; else echo "  FAIL 伪代码占位有标记(keycloak 行无 *)"; fail=1; fi
 out="$(run_deploy --list-steps --verbose)"
-chk_contains "verbose 显示新开关名" "METAX_GPU_ENABLED" "${out}"
-chk_contains "verbose 显示旧开关名(兼容声明)" "GPU_OPERATOR_ENABLED" "${out}"
+chk_contains "verbose 显示开关名" "METAX_GPU_ENABLED" "${out}"
 
 echo "== ⑦ --skip 未知模块必须报错(防拼写错误静默不生效) =="
 out="$(run_deploy --skip no_such_component --list)"
@@ -140,39 +138,7 @@ out="$(
 chk_contains "旧 gpu_operator 状态可读" "metax_gpu=done" "${out}"
 chk_contains "旧 nvidia_gpu_operator 状态可读" "nvidia_gpu=done" "${out}"
 
-echo "== ⑨ 新旧开关冲突: 新名 METAX_GPU_ENABLED 优先(调度与模块自检同一口径) =="
-# 背景(PR#223 CodeRabbit): GPU_OPERATOR_ENABLED=true 且 METAX_GPU_ENABLED=false 时,
-# 旧逻辑按 TOGGLE OR 仍调度 metax_gpu, 模块自检却按新名跳过并记 done → 之后被断点续跑跳过。
-CONF_GPU="${TMP}/cluster-gpu.conf"
-cat > "${CONF_GPU}" <<'EOF'
-NODES=("master,m1,10.0.0.1,root,-")
-SSH_DEFAULT_PASSWORD="dummy"
-CLUSTER_NAME="unit-test"
-CEPH_MODE=none
-METAX_GPU_ENABLED=false
-GPU_OPERATOR_ENABLED=true
-NVIDIA_GPU_OPERATOR_ENABLED=false
-MULTUS_ENABLED=false
-NETSHOOT_ENABLED=false
-EOF
-out="$(CLUSTER_CONF="${CONF_GPU}" bash "${DEPLOY}" --list 2>&1)"
-chk_plan_module "冲突时新名 false 生效 → 不调度 metax_gpu" "${out}" "metax_gpu" 0
-# 归一化后模块内自检看到的值也必须一致(否则会走"排进计划却自我跳过"的坏路径)
-out="$(
-    set +u
-    source "${REPO_ROOT}/deployments/scripts/lib-common.sh" >/dev/null 2>&1
-    source "${REPO_ROOT}/deployments/scripts/lib-module.sh" >/dev/null 2>&1
-    CLUSTER_CONF="${CONF_GPU}"; load_config >/dev/null 2>&1
-    printf 'METAX=%s GPU=%s\n' "${METAX_GPU_ENABLED:-<unset>}" "${GPU_OPERATOR_ENABLED:-<unset>}"
-)"
-chk "归一后两个开关同值(METAX 优先)" "${out}" "METAX=false GPU=false"
-# 仅写旧名的存量配置仍必须启用(兼容)
-CONF_LEGACY="${TMP}/cluster-legacy-gpu.conf"
-cp "${CONF}" "${CONF_LEGACY}"   # 该配置只写 GPU_OPERATOR_ENABLED=true
-out="$(CLUSTER_CONF="${CONF_LEGACY}" bash "${DEPLOY}" --list 2>&1)"
-chk_plan_module "仅旧名 GPU_OPERATOR_ENABLED=true 仍调度 metax_gpu" "${out}" "metax_gpu"
-
-echo "== ⑩ --with-k8s = 仅基座: 排除全部 addon operator(自动派生) =="
+echo "== ⑨ --with-k8s = 仅基座: 排除全部 addon operator(自动派生) =="
 out="$(CLUSTER_CONF="${CONF}" bash "${DEPLOY}" --with-k8s --enable nvidia_gpu --list 2>&1)"
 chk_plan_module "--with-k8s --enable nvidia_gpu 不含 nvidia_gpu" "${out}" "nvidia_gpu" 0
 chk_plan_module "--with-k8s 不含 cluster.conf 启用的 metax_gpu" "${out}" "metax_gpu" 0

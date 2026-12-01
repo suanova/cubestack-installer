@@ -1,8 +1,8 @@
 # ============================================================
 # CubeStack 集群统一配置 —— 示例模板(复制为 config/cluster.conf 使用; 真实配置已 gitignore)
 #   cp deployments/config/cluster.conf.example deployments/config/cluster.conf
-# 本文件 = 必改项 + 暴露方式/VIP + 组件启停开关(*_ENABLED) + 凭据(用户名/密码);
-# 其余(版本基线/镜像钉子/组件深度参数/离线路径/NTP/CIDR/…)在 config/cluster.defaults.conf
+# 本文件 = 必改项 + 暴露方式/VIP + 常用组件开关(*_ENABLED) + 凭据(用户名/密码);
+# 其余(未列出的组件开关/版本基线/镜像钉子/组件深度参数/离线路径/NTP/CIDR/…)在 config/cluster.defaults.conf
 #   (随仓库分发, load_config 自动加载; 要覆盖任意项: 在本文件写同名变量)
 # ★ 核心必改: ① SSH 用户/默认密码 ② NODES 节点清单 ③ METALLB_POOL 地址池
 #   (裸金属必须手填 NODES 全部节点 + METALLB_POOL 物理网段空闲段; 虚拟机集群由 create-vms.sh 自动注入)
@@ -27,15 +27,15 @@ NODES=(
 
 # ---- ③ MetalLB 地址池(必改) ----
 # 池内 IP 与节点同二层且**空闲**; 多集群共用网段时各用不同段(细节见 cluster.defaults.conf §3.1)
-METALLB_POOL="192.168.100.131-192.168.100.132"   # ⚠ 必须排除已被其他集群/主机占用的地址(曾用 130-139 把 registry 分到别的集群 VIP 导致镜像拉取失败)
+METALLB_POOL="192.168.100.131-192.168.100.132"         # ⚠ 必须排除已被其他集群/主机占用的地址(曾用 130-139 把 registry 分到别的集群 VIP 导致镜像拉取失败)
 
 # ════════════════════════════════════════════════════════════
-# ★★ 组件启停开关(设 1/true 启用, 0/false 关闭; 各组件的详细参数都在 cluster.defaults.conf) ★★
+# ★★ 常用组件启停开关(设 1/true 启用, 0/false 关闭; 各组件的详细参数都在 cluster.defaults.conf) ★★
 # ════════════════════════════════════════════════════════════
 
 # ---- 服务暴露方式(全局开关) ----
-# metallb(默认) = MetalLB LoadBalancer VIP 暴露(生产; 需 METALLB_POOL 提供同网段空闲 IP);
-# nodePort       = NodePort 暴露(不依赖 MetalLB/空闲 VIP; 外部访问 <任一节点IP>:<NodePort>)。
+# metallb(默认)  = MetalLB LoadBalancer VIP 暴露(生产; 需 METALLB_POOL 提供同网段空闲 IP);
+# nodePort      = NodePort 暴露(不依赖 MetalLB/空闲 VIP; 外部访问 <任一节点IP>:<NodePort>)。
 # 其它值一律归一化为 metallb。
 # ⚠ registry 默认**独立走 NodePort**(REGISTRY_SERVICE_TYPE=nodeport, 不占 MetalLB VIP);
 #   要 registry 也走 LoadBalancer VIP, 显式设 REGISTRY_SERVICE_TYPE=loadbalancer(defaults §3.2)。
@@ -62,62 +62,36 @@ K8S_API_VIP="${K8S_API_VIP:-}"                          # 留空=自动推导(�
 CEPH_MODE="${CEPH_MODE:-internal}"
 # 拓扑(大小写不敏感): auto=存储节点 1 台走单节点、>=3 台走多节点 | single | multi
 CEPH_TOPOLOGY="${CEPH_TOPOLOGY:-auto}"
-# → 条件不足回退(CEPH_FALLBACK_TO_LOCALPATH, 默认 true)、子能力开关、凭据见 cluster.defaults.conf §4.3b
-
+# 裸盘(OSD)策略: auto=自动检测未使用裸盘(推荐); explicit=在 CEPH_DATA_DISKS 手工指定
+CEPH_DATA_DISK_POLICY="${CEPH_DATA_DISK_POLICY:-auto}"
+CEPH_DATA_DISKS="${CEPH_DATA_DISKS:-}"                  # explicit 策略: "节点:/dev/vdb,/dev/vdc;节点2:/dev/vdb"
 
 # ---- 平台 Operator(由版本树提供) ----
 # 平台 operator 及其组件的模块、chart、镜像清单都随版本树(--release)分发; 本仓不含它们。
-# 下面两个凭据仍在这里, 因为可能由操作者按环境填写; 其余 operator 参数由版本树的模块自带。
-#   ⚠ 凭据卫生: 默认值一律留空 —— 真实用户名/密码只填在 cluster.conf(已 gitignore), 不得写进本模板。
 CUBESTACK_OPERATOR_ENABLED="${CUBESTACK_OPERATOR_ENABLED:-true}"  # 默认启用(chart 随版本树分发)
-CUBESTACK_OPERATOR_HARBOR_USER="${CUBESTACK_OPERATOR_HARBOR_USER:-}"
-CUBESTACK_OPERATOR_HARBOR_PASSWORD="${CUBESTACK_OPERATOR_HARBOR_PASSWORD:-}"
-# 平台组件 master placement(版本树私有模块的声明式注入; 默认 true, 通常不用改):
-# CUBESTACK_PLACEMENT_ON_MASTER="${CUBESTACK_PLACEMENT_ON_MASTER:-true}"
-# CUBESTACK_PLACEMENT_NODE_LABEL="${CUBESTACK_PLACEMENT_NODE_LABEL:-node-role.kubernetes.io/control-plane}"
-# 组件启停/版本覆盖: helm -f 最后合并, 优先级最高(详见 release docs/operator-component-control.md):
-# CUBESTACK_OPERATOR_CR_VALUES_FILE="/path/to/cr-values.yaml"
-
-# ---- 发布版本(可选) ----
-# 推荐: 直接把版本树的 offline-files/ 挂到 deployments/offline-files;
-# load_config 会读取其中的 release.env 并自动进入 release 模式。
-# 或显式指定版本: CUBESTACK_RELEASE="2.1.0"(--release 2.1.0),
-#   默认从 <CUBESTACK_RELEASE_ROOT>/2.1.0/offline-files/release.env 读取。
-# 切回 dev 模式: 移除 release.env, 或设 CUBESTACK_RELEASE_AUTO="false"。
-# 版本树由外部打包流程物化, 安装侧不再负责下载/打包。
 
 # ---- Harbor(集群外仓库; HARBOR_ENABLED 为预留模块开关, HARBOR_MIRROR_* 为镜像源凭据) ----
 HARBOR_ENABLED="${HARBOR_ENABLED:-false}"               # Harbor 外部镜像仓库(预留, 见 defaults §1.7)
-HARBOR_MIRROR_USER="${HARBOR_MIRROR_USER:-}"                  # Harbor mirrors 项目(公开只读可留空=匿名)
-HARBOR_MIRROR_PASSWORD="${HARBOR_MIRROR_PASSWORD:-}"          # Harbor 密码/token
+HARBOR_MIRROR_USER="${HARBOR_MIRROR_USER:-}"            # Harbor mirrors 项目(公开只读可留空=匿名)
+HARBOR_MIRROR_PASSWORD="${HARBOR_MIRROR_PASSWORD:-}"    # Harbor 密码/token
 
 # ---- kubespray 基座/扩容(阶段二) ----
 # 注: k8s 基座/扩容均**无 cluster.conf 开关** ——
 #     基座 k8s_deploy 恒随全量部署; 扩容 k8s_scale 仅经命令行触发(--with-scale / --steps k8s_scale)。
 #     原 K8S_ENABLED / K8S_SCALE_ENABLED 已于 2026-10-16 移除(旧配置残留该行无副作用)。
 NTP_ENABLED="${NTP_ENABLED:-1}"                         # 节点时间同步(0=跳过, 不推荐; 见 defaults §2.2)
-# ---- 节点 OS 包(手动安装; 默认不自动装包) ----
-# 默认值见 cluster.defaults.conf §2.2c(NODE_PKGS_ENABLED / WORKER_PKGS_ENABLED / CHRONY_PKGS_ENABLED)。
-# ⚠ 三个开关均已停用(2026-11-23): 置 true 也不会安装任何包; 仅为兼容旧配置保留。
-# 通用 OS 包/chrony/可选 helm 统一走手动脚本:
-#   tools/manual/install-os-packages.sh [--with-helm]   # 默认含 chrony 专用集
+# ---- 节点 OS 包/chrony(手动安装; installer 不自动装包) ----
+# 通用 OS 包/chrony 由 OS 黄金镜像/运维预装; pre_install_check 只做存在性检查。
+# 缺失时运行: tools/manual/install-os-packages.sh [--with-helm]
 # worker 运行时如需手动安装: tools/node/install-worker-packages.sh <IP> [user]
 # pre_install_check 只做存在性检查(versions/os/*.lock 仅用于该预检, 不参与安装)。
-# 目标 OS 版本默认从节点 /etc/os-release 读取, 可用 OS_PACKAGES_VERSION 显式覆盖。
+# 目标 OS 版本默认从节点 /etc/os-release 读取, 可用 OS_PACKAGES_VERSION 显式覆盖(defaults §2.2c)。
 # 本地代理(kubespray nginx-proxy 静态 Pod: 每节点 127.0.0.1:6443 → 全部 master; 与"外部入口"正交):
 #   摘掉 all.yml 的 loadbalancer_apiserver 块实现节点就近出口; kubelet 侧故障切换 ~1s。
 #   细节(实现类型/别名/外部 LB 地址)见 defaults【API 入口细节】节
 API_LOCAL_LB_ENABLED="${API_LOCAL_LB_ENABLED:-true}"    # 节点侧本地代理(kubespray nginx-proxy 静态 Pod): 每 worker 127.0.0.1:6443 → 全部 master
 LOCAL_PATH_ENABLED="${LOCAL_PATH_ENABLED:-true}"        # local-path-provisioner 默认 StorageClass
 METRICS_SERVER_ENABLED="${METRICS_SERVER_ENABLED:-true}"  # metrics-server(HPA 依赖)
-HELM_ENABLED="${HELM_ENABLED:-true}"                    # Helm(registry 等组件依赖)
-INGRESS_NGINX_ENABLED="${INGRESS_NGINX_ENABLED:-false}" # ingress-nginx(HTTP 入口, 需 MetalLB 或 hostNetwork)
-DASHBOARD_ENABLED="${DASHBOARD_ENABLED:-false}"         # Kubernetes dashboard
-CERT_MANAGER_ENABLED="${CERT_MANAGER_ENABLED:-false}"   # cert-manager(证书签发, 部分 webhook 组件依赖)
-GATEWAY_API_ENABLED="${GATEWAY_API_ENABLED:-false}"     # Gateway API CRDs
-LOCAL_VOLUME_PROVISIONER_ENABLED="${LOCAL_VOLUME_PROVISIONER_ENABLED:-false}" # kubespray addon: 本地卷静态供给(2.5.0); 默认关, 需要时置 true
-NFD_ENABLED="${NFD_ENABLED:-false}"                     # kubespray addon: node-feature-discovery(0.19.0); 默认关, 需要时置 true
-# (基座细节: K8s 版本/镜像钉子/CIDR/containerd/CNI/hosts → defaults ★版本节 / §2.x)
 
 # ---- 集群基础设施开关(阶段三) ----
 REGISTRY_ENABLED="${REGISTRY_ENABLED:-1}"               # 集群内置 Registry(默认部署; 0=不部署 addon/节点信任, 见 defaults §3.2)
@@ -125,34 +99,7 @@ REGISTRY_ENABLED="${REGISTRY_ENABLED:-1}"               # 集群内置 Registry(
 
 # ---- 附加组件开关(阶段四; 参数见 defaults §4.x) ----
 # GPU Operator 统一命名 <vendor>_gpu: metax_gpu / nvidia_gpu / amd_gpu / t_head_gpu
-METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-true}}"  # 沐曦 GPU Operator(默认启用; 见 4.1; --enable metax_gpu)
-# 旧名 GPU_OPERATOR_ENABLED(已废弃, 仍识别): 保持与 METAX_GPU_ENABLED 同步, 便于旧脚本/旧配置
-# 两者都显式写且冲突时以新名 METAX_GPU_ENABLED 为准(load_config 归一, 保证调度与模块自检一致)
-GPU_OPERATOR_ENABLED="${GPU_OPERATOR_ENABLED:-${METAX_GPU_ENABLED}}"
+METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-true}"  # 沐曦 GPU Operator(默认启用; 见 4.1; --enable metax_gpu)
 NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU Operator(默认启用; 显式 false 关闭; 离线树需含 nvidia-gpu-operator 物料; 见 4.7b)
-ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR="${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}"  # NVIDIA 部署模式: false=离线(tar→内置 registry; 默认) / true=在线(默认从 Harbor 镜像 ${HARBOR_MIRROR_REGISTRY}/${HARBOR_MIRROR_PROJECT} 拉取; 设 NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream 回退 nvcr.io, 见 4.7b)
-KEYCLOAK_ENABLED="${KEYCLOAK_ENABLED:-false}"           # 统一认证(占位; 见 4.4)
-KUEUE_ENABLED="${KUEUE_ENABLED:-false}"                 # 队列治理(占位; 见 4.4)
-KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"           # 虚拟机能力(占位; 见 4.4)
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
-MULTUS_ENABLED="${MULTUS_ENABLED:-true}"                # Multus CNI 容器多网卡(见 4.7)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)
-
-# ---- 节点组(可选; 配合 --only <组名> 使用) ----
-# 示例(按需取消注释并改值):
-# NODE_GROUP_new_node="cubestack-k8s-worker02"
-# NODE_GROUP_gpu_nodes="cubestack-k8s-worker03,cubestack-k8s-worker04"
-
-# ════════════════════════════════════════════════════════════
-# 其余全部在 **cluster.defaults.conf**(load_config 自动加载; 覆盖时在本文件写同名变量):
-#   ★ 版本基线/镜像钉子/PRELOAD | API 入口细节
-#   §1 宿主机/SSH/API 域名/Harbor | §2 离线路径+MinIO/NTP/CIDR/CNI/containerd/hosts
-#   §3 MetalLB/Registry/镜像源 | §4 沐曦/Ceph/平台 Operator/Multus/NVIDIA/RDMA/netshoot
-# 加载优先级: 环境变量 > cluster.conf > cluster.defaults.conf
-# ════════════════════════════════════════════════════════════
-
-# ---- 离线文件完整性校验(2026-10-28; 详见 docs/offline-files-integrity.md) ----
-# 默认 quick: 结构/覆盖率校验(不算 sha256/镜像层); 需要强校验设 auto 或 full:
-#   auto = release/flat/sealed 首次 full, 之后走校验戳; 未 seal 开发树自动用 quick。
-# 失败会在任何模块执行前停止; 逃生口: --no-verify-offline / OFFLINE_VERIFY_MODE="off"
-# 变量声明在 cluster.defaults.conf §4.11; 需要覆盖时在本文件写同名项。

@@ -192,7 +192,7 @@ print(json.dumps(cm))
 
 # 外部 Ceph 覆盖前, 先卸载各节点 /var/lib/kubelet 下的 Ceph/RBD 挂载。
 # 为什么(2026-11-05 实机): 旧集群的 RBD 卷被删/后端失效后, 节点上的 jbd2/rbdX
-#   线程会进入不可中断 D 状态; 下次 node_pkgs 的 fuser 必然超时, 只能重启节点。
+#   线程会进入不可中断 D 状态; 下次装包/对账的 fuser 必然超时, 只能重启节点。
 #   外部 Ceph 模式下后端由外部集群提供、不会被本集群销毁 —— 删旧资源前先摘挂载,
 #   即可安全复用, 不需要每次覆盖都重启节点。
 # 只处理 /var/lib/kubelet 下的 CSI 挂载; 宿主机 /mnt/cephfs/models 是外部资源, 保留。

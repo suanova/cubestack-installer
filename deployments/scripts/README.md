@@ -82,9 +82,7 @@ deployments/scripts/
 │   │   ├── 03_vm_create.sh    #     创建虚拟机(默认关, 由 tools/vm/create-vms.sh 独立执行)
 │   │   └── 04_harbor.sh       #     Harbor 镜像仓库(集群外私有仓库, 部署前就绪)
 │   ├── 02_k8s/                #   阶段二: 离线部署 kubespray(不依赖 VM/裸金属)
-│   │   ├── 00_chrony_pkgs.sh       # 已停用(2026-11-23): 不再自动安装 chrony; 手动或 OS 预装
 │   │   ├── 01_k8s_passwordless.sh  # SSH 免密
-│   │   ├── 02_k8s_workerbm.sh      # 已停用(2026-11-23): 不再自动安装 worker OS 包; 手动或 OS 预装
 │   │   ├── 03_k8s_hosts.sh         # 更新 /etc/hosts
 │   │   ├── 04_k8s_inventory.sh     # 生成 inventory + 同步配置
 │   │   ├── 05_k8s_ntp.sh           # NTP 时间同步
@@ -105,7 +103,7 @@ deployments/scripts/
 │       ├── 03_ceph_csi.sh     #    Ceph CSI: rbd-pool+StorageClass ceph-block, 可选 CephFS/RGW(P1-7, CEPH_CSI_ENABLED)
 │       ├── 04_local_path.sh   #    local-path-provisioner 就绪检查(可选, LOCAL_PATH_ENABLED)
 │       ├── 05_k8s_registry.sh #    集群内内置 registry addon(REGISTRY_ENABLED; 后端可用 ceph-block 替代 local-path)
-│       ├── 06_metax_gpu.sh    #    沐曦 GPU Operator(P1-5, METAX_GPU_ENABLED; 旧名 GPU_OPERATOR_ENABLED 兼容)
+│       ├── 06_metax_gpu.sh    #    沐曦 GPU Operator(P1-5, METAX_GPU_ENABLED)
 │       ├── 08_nvidia_gpu.sh   #    NVIDIA GPU Operator(NVIDIA_GPU_OPERATOR_ENABLED)
 │       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)
@@ -494,7 +492,6 @@ kubeadm / etcd 对节点间时钟偏差敏感,若节点时间不一致会导致�
 
 > **2026-11-23**: installer **不安装 OS 包** —— chrony 由节点黄金镜像/运维预装, 或手动运行
 > `tools/manual/install-os-packages.sh`(默认含 chrony 专用集, 可 `--skip-chrony`)。
-> 旧可选模块 `chrony_pkgs`(`CHRONY_PKGS_ENABLED` / `--steps chrony_pkgs`)已停用。
 > `k8s_ntp` **只负责同步**并假设 chrony 已存在 —— 权威(首 master)缺 chrony → **硬失败**并提示
 > 手动安装/预装; 客户端缺 chrony 回退 `systemd-timesyncd`。
 > 全量部署的 NTP 阶段在 **SSH 免密之后、Ceph/其他 operator 卸载/安装之前**执行。
@@ -588,8 +585,8 @@ VM 已通过其他方式创建时,用此脚本将其注册到 `cluster.conf` 的
 ./scripts/tools/manual/install-os-packages.sh --install --with-helm   # 额外安装节点 helm
 ```
 
-⚠ `NODE_PKGS_ENABLED` / `WORKER_PKGS_ENABLED` / `CHRONY_PKGS_ENABLED` 已停用(2026-11-23)：
-置 `true` 也不会安装任何包，仅为兼容旧配置保留。worker 运行时如需手动安装：
+⚠ installer 不自动安装通用 OS 包/chrony（相关自动装包模块已移除，`*_PKGS_ENABLED` 不再识别）：
+OS 包由黄金镜像预装或手动安装。worker 运行时如需手动安装：
 `tools/node/install-worker-packages.sh <IP> [user]`。
 
 `.deb` 来源为 `offline-files/os/packages/ubuntu-<VERSION_ID>/`（需自行预置）。
@@ -602,8 +599,8 @@ VM 已通过其他方式创建时,用此脚本将其注册到 `cluster.conf` 的
 也会跳过 `containerd`/`containerd.io`/`runc`——单凭 `--fresh-node` 或 kubelet 状态未知都不会
 放开移除，修复流程同样不会移除容器运行时包。收尾 `apt-get install -f` 的退出码会回传：失败即令
 本次装包失败（`/tmp/packages` 仍会清理），不会再误报安装完成。
-`chrony_pkgs` 只从 `offline-files/os/packages/chrony/` 装包（不配置 NTP），并先于必选的
-`k8s_ntp` 同步执行；默认关闭时 `k8s_ntp` 假设 chrony 已由 OS 镜像预装。
+`install-chrony-packages.sh` 只从 `offline-files/os/packages/chrony/` 装包（不配置 NTP），
+需手动运行；`k8s_ntp` 同步时假设 chrony 已由 OS 镜像预装。
 
 ### 5.11 版本树(offline-files)消费
 

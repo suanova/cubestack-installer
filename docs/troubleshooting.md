@@ -5,14 +5,12 @@
 >
 > **2.1 变更**: installer 默认不安装/修复节点 OS 包，只做只读检查
 > (`check-os-packages.sh`)。节点前置包由 OS 镜像/运维预装。
-> 需要 installer 直接安装离线 `.deb` 时，显式置 `NODE_PKGS_ENABLED=true` /
-> `WORKER_PKGS_ENABLED=true`（工具 `reconcile-node-packages.sh` /
-> `install-worker-packages.sh` 已恢复，默认关闭）。
+> 需要直接安装离线 `.deb` 时，手动运行 `tools/manual/install-os-packages.sh`
+> 或 `tools/node/reconcile-node-packages.sh` / `install-worker-packages.sh`。
 > `install-worker-packages.sh` 的 fresh 节点清理（系统 `containerd`/`containerd.io`/`runc`）
 > 默认不做，需显式声明 `CUBESTACK_FRESH_NODE=1`（或 `--fresh-node`）；kubelet 未运行不是判据。
-> chrony 专用安装集（`offline-files/os/packages/chrony/`）用独立可选模块
-> `CHRONY_PKGS_ENABLED=true` / `--steps chrony_pkgs` 安装；**装包可选、NTP 同步必选**，
-> `k8s_ntp` 只做同步并假设 chrony 已存在。
+> chrony 专用安装集（`offline-files/os/packages/chrony/`）用
+> `tools/node/install-chrony-packages.sh` 手动安装；`k8s_ntp` 只做同步并假设 chrony 已存在。
 
 ## 约定
 
@@ -440,10 +438,9 @@ sudo tcpdump -nei <网卡> '(arp or icmp) and host <对端IP>'
     apply/verify 对非 root 且 sudo 不可用的节点直接点名失败。
   - ~~**客户端缺 chrony 时自动安装**~~(2026-10-26 旧行为; **2026-11-19 起撤销** ——
     `setup-ntp.sh` 不再内嵌任何 OS 装包, 只做同步)。
-    当前口径: **装包可选、NTP 同步必选**。需要 installer 离线安装 chrony 时启用独立可选模块
-    `chrony_pkgs`(`CHRONY_PKGS_ENABLED=true` / `--steps chrony_pkgs`), 它只从
-    `offline-files/os/packages/chrony/` 装包且先于 NTP 执行; 首 master 缺 chrony 时
-    `k8s_ntp` 硬失败并提示启用该模块/由 OS 镜像预装; 客户端缺 chrony 回退 `systemd-timesyncd`。
+    当前口径: installer 不装包。需要离线安装 chrony 时手动运行
+    `tools/manual/install-os-packages.sh`(或 `tools/node/install-chrony-packages.sh`)；
+    首 master 缺 chrony 时 `k8s_ntp` 硬失败并提示手动安装/OS 镜像预装; 客户端缺 chrony 回退 `systemd-timesyncd`。
   - `clock_offset` **优先 chrony 自身口径**: `System time` + `Leap status=Normal` + `^*` 源 `Reach>=1`;
     不可用时才回退 SSH `date`, 并用两个采样的中点做 RTT 补偿; 权威自身无上游时直接返回 0,
     不再 SSH 自测吃 0.2-0.6s 噪声。同时区分 `chrony 未安装` 与 `chrony 已安装但未选中源/Reach=0`。
@@ -733,7 +730,7 @@ grep METAX_DRIVER_DEPLOY_POLICY config/cluster.conf
 | 重装时 `ceph [1/8]`/部署预检显示某几台节点 `裸盘: <未检测到>`(节点 `lsblk` 明明有盘, 且这些盘就是上次 Ceph 用的 OSD 盘); `ceph-cleanup.sh --all` 也清不到它们 | `ceph-detect-disks.sh` 只认"未使用裸盘"(整盘无子设备), 而 Rook/`ceph-volume lvm` 建的 OSD 盘是**有分区/LVM 的** → 被判为"在用"排除: ① CR 的 `storage.nodes[].devices` 漏掉这些盘 → 那几台节点 0 OSD; ② `--all` 拿到的"待清理盘"为空 → **清理空转**(盘上旧 ceph VG/LV 无人解绑, 重装时 osd-prepare 报 "already prepared"); ③ 确认屏只剩 `<未检测到>`, 人工分不清"没盘"还是"被上次部署占着" | **2026-09-24 已修复**: 新增 `tools/k8s/ceph-disk-classify.py` 分类器(只认强证据: bluestore 签名 / ceph 分区 GUID / 分区名 `ceph ` / `ceph-*` VG·`ceph.*` 标签 / `ceph--` dm 名), `ceph-detect-disks.sh` 新增 `--classify`, 盘分 `free`/`ceph`/`inuse`/`mixed` 四类并单独呈现 `ceph` 类; CR 取 `free ∪ ceph`; `ceph-cleanup.sh --wipe-disks`/`--all` 只清 `ceph` 类(新增 `--list` 只读计划); 02_ceph 7a 先调标准清除(解 LVM/dm)再跑原有 dd 签名擦除; `--wipe-node` 默认**拒绝**清 `inuse`/`mixed` 盘(需 `--force`)。⚠ **审查挖出的两类新坑**(都已修, 都是“看着干净”害死人): ① **整盘 LVM PV**(无分区表、无文件系统、VG 未激活时连 dm 子设备都没有)曾被判 `free` → 会被写进 CR 并被 7a 的 dd 清空, 而它可能装着任意业务数据(旧版把 `LVM2_member` 排除在候选外 = inuse, 属**反向回归**) —— 现规则: 见到 `LVM2_member` 或设备本身在 `pvs` 里却认不出归属 → 判 `inuse`(宁可不擦); 且因 `pvs` 不依赖 dm, **未激活的 `ceph-*` VG 也认得出** → 该清的仍清得到; ② `nbd*` 未被排除(默认 `CEPH_DETECT_EXCLUDE` 也不含 nbd)→ 当空闲盘擦会**写穿到背后 RBD 卷**, 现恒判 `inuse`。另: 清盘脚本的 LVM/dm 解除按**目标盘**收敛(不按名字正则扫全节点 —— `... \| grep ceph` 会误伤 `data-vg/cephbackup` 这类卷; `dmsetup remove_all` 已移除), 因 7a 让这段进了默认部署流程, 作用域必须严格。**验证边界: stub `ssh` + 逐节点 lsblk fixture 端到端跑通选盘/护栏/载荷完整性(--all 只擦 ceph 盘、/data 与混合盘被排除、护栏 5 种情形退出码全对、远端载荷语法通过); LVM 收敛逻辑用桩 `pvs/lvs/lvremove/vgremove` 实跑断言(目标盘 VG 选中、无关 `ceph-backup-vg` 零触碰); 分类器 12 用例覆盖整盘 PV/混合/挂载/nbd/空分区; 静态检查全过 —— **仍未在真实集群实机验证** |
 | `ceph-detect-disks.sh` 把 `nbd0..nbdN` 当**空闲裸盘**输出(会被写进 CR 当 OSD, 被 `ceph-cleanup.sh` 当 Ceph 盘擦) | 旧版只排除 `loop/ram/zram/sr/rbd` 前缀, **漏了 nbd**; 而 `CEPH_DETECT_EXCLUDE` 默认值 `^(sda\|sr0\|vda)$` 也不含 nbd → 配置兜不住。nbd 是网络块设备, 现场很可能是 `rbd-nbd` 映射(实测部署机上 `nbd0..nbd15`)→ `dd` 会写穿到背后的 RBD 卷, **销毁真实数据** | **2026-09-24 已修复**: `ceph-disk-classify.py` 里 `nbd*` 恒定判为 `inuse`(理由写清"可能是 rbd-nbd 映射, 用 rbd unmap 或重启解除"), 绝不进 CR、绝不清理; 不依赖 `CEPH_DETECT_EXCLUDE`。验证: 对本机真实 `lsblk`(含 nbd0..15, 排除规则只写 `^(sda\|sr0\|vda)$`)运行分类器 → 16 个 nbd 全部 `inuse`, 4 块挂载中 xfs 盘与 sda 也全部 `inuse`, 无一条 `free` |
 | k8s 阶段 ansible **长时间无输出**(实测 38 分钟以上), 最后停在 `Copy offline .deb packages to target` / `Install packages from local files`; 日志最后一行是那条 copy 的 profile 行, 之后整段空白 —— 看起来像"卡在拷贝 lvm2 包"; **只有部分节点会卡**(8 台里实测 2 台) | 卡的不是 copy, 是它后面的逐个 `dpkg -i`: `dmsetup`/`lvm2` 的 postinst 触发 `update-initramfs -u` → `mkinitramfs` → `hooks/mdadm` → **`/sbin/mdadm --examine --scan`(遍历所有块设备)** 读到**上一代集群遗留、后端已不可达的 `/dev/rbd0`** → 进程进 **D 状态(不可中断)** 永不返回; 同节点还有 ext4 挂在那块 rbd 上, 其 `jbd2` 线程一并卡死(实测内核线程 `[registry]` D 态 1h37m)。诊断方法: 在卡住的节点上 `ps -eo pid,stat,wchan,cmd \| grep -E '^ *[0-9]+ D'` + `ls -l /proc/<pid>/fd \| grep /dev/` → 看它读的是哪块盘 | **① 代码侧(2026-09-24 已修, `patch-playbooks/install-packages.yml`)**: 安装期间临时置 `update_initramfs=no`(装完恢复)→ 整条 initramfs 链(hooks 会跑 pvscan/vgscan/mdadm 扫设备)根本不被触发; 另加"已装同版本跳过"与"本节点存在内核 rbd 映射"告警。**② 环境侧(必须人工)**: 这类节点**只能重启**清除 —— hung 的 rbd 映射 unmap 会 EBUSY, D 态进程杀不掉; 重启后再部署即可。判据: `ls /sys/bus/rbd/devices` 非空 + 存在 D 态进程 |
-| **`node_pkgs` 在第一个节点永久 pending**: 输出停在 `── <IP> ──` + SSH warning; 节点上 `fuser /var/lib/dpkg/lock-frontend` 进程 D 状态 `ceph_mdsc_wait_request`(可挂 30+ 分钟); `findmnt -t ceph` 显示 `/mnt/cephfs/models` 的 mons 是旧集群 | **旧集群 `cephfs_mount` 宿主机挂载残留**(2026-10-19 实机): 集群非优雅拆除(API 已不可达/未走 uninstall)时 `/mnt/cephfs/models` 仍留在宿主机; mons 已不可达 → 内核 ceph 客户端无限重试; `fuser` 遍历 `/proc` 时撞上该挂载 → D 状态永不返回。旧 rbd 映射(`jbd2/rbd0`、`rbd remove`)同理。不是装包慢, 也不是 apt 锁被正常占用 | **2026-10-19 已修**: `tools/node/reconcile-node-packages.sh` 增加**控制器前置探测**(每节点 `timeout 20` 查 ceph/rbd 挂载、`/sys/bus/rbd/devices`、相关 D 状态、`fuser` 超时), 命中即**在分发/装包前失败**并打印重启步骤; 远端脚本同样在 `fuser`/apt 之前检测, `fuser` 带 `timeout 5`, 整轮远端对账带 `RECONCILE_SSH_TIMEOUT`(默认 1800s)。**现场处置(本次 6 台全部命中)**: `systemctl stop kubelet containerd; systemctl reboot -f`(跳过卡死的 ceph 卸载); 重启后 `findmnt -t ceph,rbd` 为空、`ls /sys/bus/rbd/devices` 为空、`timeout 5 fuser ...; echo rc=$?` 为 1, 再重跑部署。回归: `bash deployments/scripts/tools/tests/test-reconcile-node-packages.sh` |
+| **`node_pkgs` 在第一个节点永久 pending(历史)**: 输出停在 `── <IP> ──` + SSH warning; 节点上 `fuser /var/lib/dpkg/lock-frontend` 进程 D 状态 `ceph_mdsc_wait_request`(可挂 30+ 分钟); `findmnt -t ceph` 显示 `/mnt/cephfs/models` 的 mons 是旧集群 | **旧集群 `cephfs_mount` 宿主机挂载残留**(2026-10-19 实机): 集群非优雅拆除(API 已不可达/未走 uninstall)时 `/mnt/cephfs/models` 仍留在宿主机; mons 已不可达 → 内核 ceph 客户端无限重试; `fuser` 遍历 `/proc` 时撞上该挂载 → D 状态永不返回。旧 rbd 映射(`jbd2/rbd0`、`rbd remove`)同理。不是装包慢, 也不是 apt 锁被正常占用 | **2026-10-19 已修**: `tools/node/reconcile-node-packages.sh` 增加**控制器前置探测**(每节点 `timeout 20` 查 ceph/rbd 挂载、`/sys/bus/rbd/devices`、相关 D 状态、`fuser` 超时), 命中即**在分发/装包前失败**并打印重启步骤; 远端脚本同样在 `fuser`/apt 之前检测, `fuser` 带 `timeout 5`, 整轮远端对账带 `RECONCILE_SSH_TIMEOUT`(默认 1800s)。**现场处置(本次 6 台全部命中)**: `systemctl stop kubelet containerd; systemctl reboot -f`(跳过卡死的 ceph 卸载); 重启后 `findmnt -t ceph,rbd` 为空、`ls /sys/bus/rbd/devices` 为空、`timeout 5 fuser ...; echo rc=$?` 为 1, 再重跑部署。回归: `bash deployments/scripts/tools/tests/test-reconcile-node-packages.sh` |
 
 | **覆盖安装 + `CEPH_MODE=external` 失败**: cephfs_mount 报 `/mnt/cephfs/models` 卸载失败; ceph 卸载日志出现 `删除现有 CephCluster(cleanupPolicy yes-really-destroy-data, Rook 擦盘)` | **external 模式的 ceph_csi 会创建 `CephCluster rook-ceph-external`(`spec.external.enable=true`)**; 02_ceph 的“活态判定”只看“有没有 CephCluster”, 把外部接入 CR 误判成 internal 旧集群 → 执行 `ceph-cleanup --delete-cluster`; 同时 cephfs_mount 对**外部** CephFS 做宿主机 umount, 消费者 busy 时必然失败 | **2026-10-26 已修复**: ① 02_ceph uninstall/install 都读取 `spec.external.enable`, 存在 external CR 时**拒绝销毁/幂等清理**(显式 `CEPH_CLEANUP_ALLOW_EXTERNAL=1` 才放行); ② `ceph-cleanup.sh delete_cluster` 自身也拒绝 external CR(防御); ③ cephfs_mount 在 external 模式**保留宿主机挂载**(外部资源, 新部署复用; 不可读时安装前预检再 lazy umount), internal 模式仍严格卸载; ④ 卸载失败日志过滤 SSH warning, 显示真实 umount/findmnt 原因; ⑤ 回归 `test-cephfs-mount.sh` ⑥b + 02_ceph/ceph-cleanup 静态围栏。**验证**: `kubectl -n rook-ceph get cephcluster -o custom-columns=NAME:.metadata.name,EXT:.spec.external.enable`; external 覆盖安装应打印“跳过销毁”且不再尝试 umount `/mnt/cephfs/models` |
 | **覆盖安装清理旧 Ceph 卡死 900s+**: 强删日志只出现 4 个对象(durable/cephfs/s3-store/rbd-pool), 随后 `等待 CephCluster 删除... 900s(phase=Deleting)`; Rook 持续报 `will not be deleted until all dependents are removed: CephFilesystem: [cubestack-ext-fs], CephFilesystemSubVolumeGroup: [ephemeral]`(两者已被 `delete --all` 标记删除, finalizer 摘不掉) | `ceph-cleanup.sh` 强删循环把 `</dev/null` 写在 SSH 参数的**双引号内** —— 那是**远端**重定向, 本地 ssh 仍会读取并转发 stdin, 把 `while read` 的 here-string 一次读空 → 循环只处理第一条(实测: `cephfilesystem` 两条只删了 `cubestack-ext-fs` 之前的 `cephfs`, `subvolumegroup` 的 `ephemeral` 同理被漏); 删完不校验残留, 直接删 CephCluster 并等 900s(Rook 因依赖未删除必然拒绝) | **2026-10-27 已修(#73)**: 新增 `SSH_N(){ SSH "$@" </dev/null; }`, 循环内/无需 stdin 的远端调用统一走它(依赖 CR 强删、PVC/PV 强删、消费者停用、PVC 删除、nodeplugin/守护删除等); 依赖 CR 强删后**后置校验**, 仍有残留重试 3 轮, 未收敛置 `_CEPH_ABORT_WIPE=1` 并中止(不再进入 900s 等待); 120s 等待窗口的查询失败由"当作已终结"改为 fail-closed。回归: `test-cluster-teardown.sh` ⑤aa(桩 SSH 从真实文件提取循环, 断言两条都删) + ⑤t/⑤t2 静态围栏。**验证边界: 桩/静态回归通过(check-modules 全绿); 尚未在真实集群复验** |
@@ -1650,9 +1647,9 @@ sysctl fs.protected_regular                            # 节点内核口径(2=�
 ssh <user>@<ip> "ls -la /tmp/cubestack-*.sh"           # 查遗留文件属主(与本次用户不一致即命中条件)
 ```
 
-### 6. 【2026-10-22】密码错误被报成"Ceph/RBD 残留, 必须重启": `k8s_passwordless` 只告警不失败 + `node_pkgs` 把 SSH rc=255 当成 Ceph 探测结果
+### 6. 【2026-10-22】密码错误被报成"Ceph/RBD 残留, 必须重启": `k8s_passwordless` 只告警不失败 + 旧装包模块把 SSH rc=255 当成 Ceph 探测结果
 
-**症状:** cluster.conf 的 SSH 密码错误时, 部署一路跑到 `node_pkgs`, 报:
+**症状:** cluster.conf 的 SSH 密码错误时, 部署一路跑到后续装包步骤, 报:
 
 ```
 【错误】以下节点存在**不健康**的 Ceph/RBD 残留或不可达 —— 必须先重启后再部署:

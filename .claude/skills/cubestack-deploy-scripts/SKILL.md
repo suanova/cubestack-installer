@@ -369,7 +369,7 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   - 需要创建虚拟机的节点在 `tools/vm/vm-nodes.conf`(10字段)定义;
     **`sudo ./deployments/scripts/tools/vm/create-vms.sh` 单独执行**(创建/启动 + 自动注入 5 字段到 NODES);
     主程序默认不调度 vm_create 模块(`DEFAULT:0`, 手动 `--steps vm_create` 等价于直接执行该脚本)。
-  - 主程序模块(k8s_passwordless 全部节点 / k8s_workerbm 全部 worker 装包)**不引用 vm/bm 判断**。
+  - 主程序模块(k8s_passwordless 全部节点 / 手动装包工具 worker 子集)**不引用 vm/bm 判断**。
   - "是否含 VM / 全裸金属"判定 `vm_conf_has_nodes`(lib-common)仅用于 **API 入口派生**
     (含 VM=宿主机物理 IP / 全裸金属=第一个 master IP, load_config + sync-kubespray-config), 不是节点处理判断。
 - 新增脚本解析 NODES 一律用 `node_parse "${line}"`, 不要再用 `IFS=, read -r role hostname ip mac ...`。
@@ -591,7 +591,7 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   `docs/troubleshooting.md` 五.1): ① hostPath 在容器里本身是 bind mount, **禁止**用
   `mountpoint -q` 判断是否已挂载; ② `findmnt -T` 会输出挂载栈, 必须 `tail -1`; ③ 传播到宿主机的
   挂载不会随 Pod 退出自动消失, uninstall 必须**逐节点显式 umount**; **非优雅拆除**(集群直接消失/
-  未走 uninstall)会残留 `/mnt/cephfs/models` → 重装时 `node_pkgs` 的 `fuser` 会 D 状态卡死; 必须
+  未走 uninstall)会残留 `/mnt/cephfs/models` → 重装时装包/对账工具的 `fuser` 会 D 状态卡死; 必须
   `systemctl stop kubelet containerd; systemctl reboot -f`(reconcile-node-packages 已加前置探测/指引); ④ CephFS 上全局 `sync` 会挂住
   (用 `sync -f`/fsync); ⑤ 远端 `jsonpath` 含 `?(...)` 时要保证引号送达远端(Ready 判断建议
   `--no-headers | awk '{print $2}'`); ⑥ 零节点验证必须硬失败。离线回归:

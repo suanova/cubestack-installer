@@ -7,8 +7,7 @@
 #     专用安装集, 不写 chrony.conf、不启停/配置 NTP 服务;
 #     同步(权威/客户端配置 + 偏差校验)由 k8s_ntp(tools/node/setup-ntp.sh)负责.
 #   · NTP 同步是**必选**步骤; 安装 OS 包是**可选**的: 默认假设节点黄金镜像
-#     已预装 chrony. 需要 installer 装包时启用可选模块 chrony_pkgs
-#     (cluster.conf CHRONY_PKGS_ENABLED=true / --steps chrony_pkgs).
+#     已预装 chrony. 需要安装时手动运行本工具(或 tools/manual/install-os-packages.sh).
 #   · 幂等: 节点已有 chronyd + chronyc → 直接跳过(不上传、不装包).
 #   · 安装集内 chrony 与 systemd-timesyncd 互斥: 复用 lib-common 的
 #     install_debs_offline(预卸互斥 → 已装即跳 → 批量 dpkg → 逐包隔离).
@@ -111,8 +110,8 @@ DEB_DIR="${PKG_ROOT}/chrony"
 say "目标 OS=${_os_ver:-未知}; chrony 离线包根=${PKG_ROOT}"
 if [ ! -d "${DEB_DIR}" ]; then
     err "未找到 chrony 专用安装集目录: ${DEB_DIR}"
-    err "  本步骤是可选的(默认假设节点镜像已预装 chrony); 若需 installer 装包, 请把"
-    err "  chrony 及依赖闭包 .deb 放入该目录, 或关闭本步骤(CHRONY_PKGS_ENABLED=false)"
+    err "  本步骤是可选的(默认假设节点镜像已预装 chrony); 若需装包, 请把"
+    err "  chrony 及依赖闭包 .deb 放入该目录后重跑"
     exit 1
 fi
 shopt -s nullglob
@@ -226,7 +225,7 @@ for e in "${NODE_ENTRIES[@]}"; do
 done
 
 if [ "${FAIL}" -ne 0 ]; then
-    err "有节点 chrony 装包失败; 修复后重跑 --steps chrony_pkgs"
+    err "有节点 chrony 装包失败; 修复后重跑本工具"
     exit 1
 fi
 ok "全部目标节点 chrony 已就绪(仅装包; NTP 配置/同步由 k8s_ntp 负责)"
