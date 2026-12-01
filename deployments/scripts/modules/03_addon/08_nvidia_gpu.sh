@@ -128,7 +128,10 @@ _driver_os_suffix() {
 #   pin 会覆盖 cluster.conf/镜像默认值; pin 落后于节点实际内核(如 6.8.0-151)时,
 #   只要材料/镜像源真的存在就不应被静态白名单卡死; 反之白名单命中但材料缺失也要 fail-fast。
 _driver_source_available() {  # <kernel> <os-suffix>
-    local _k="$1" _os="$2" _ref="nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}" _probe _i
+    # ⚠ 不要写成 `local _k=.. _os=.. _ref="..${_os}.."` —— bash 先展开全部 RHS 再赋值,
+    #   同一 local 里的 _os 此时仍未定义(set -u 下会 unbound variable, 2026-12-01 实机踩到)。
+    local _k="$1" _os="$2" _ref _probe _i
+    _ref="nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}"
     if [ "${ONLINE_DEPLOY}" = "true" ]; then
         if [ -n "${_MIRROR}" ]; then _probe="${_MIRROR}/${_ref}"; else _probe="${_ref}"; fi
         # Harbor/nvcr 偶发 TLS 握手超时(2026-12-01 实机) → 重试 3 次再判定不可用
