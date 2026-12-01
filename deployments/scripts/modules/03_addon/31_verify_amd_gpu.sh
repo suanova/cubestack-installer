@@ -76,7 +76,7 @@ import json, sys
 try:
     d = json.load(sys.stdin)
 except Exception:
-    print("unknown unknown"); sys.exit(0)
+    print("unknown|none|"); sys.exit(0)
 ready = None; err = None
 for c in (d.get("status", {}) or {}).get("conditions", []) or []:
     if c.get("type") == "Ready":
@@ -84,14 +84,12 @@ for c in (d.get("status", {}) or {}).get("conditions", []) or []:
     elif c.get("type") == "Error":
         err = c
 if ready is None:
-    print("unknown none")
+    print("unknown|none|" + (str(err.get("message", "")) if err else ""))
 else:
-    print(str(ready.get("status", "")) + " " + str(ready.get("reason", "")))
-if err is not None and str(err.get("status", "")) == "True":
-    sys.stderr.write("ERROR_CONDITION " + str(err.get("message", "")) + "\n")
+    print(str(ready.get("status", "")) + "|" + str(ready.get("reason", "")) + "|" +
+          (str(err.get("message", "")) if err and str(err.get("status", "")) == "True" else ""))
 ')"
-    _dc_status="${_dc_info%% *}"
-    _dc_reason="${_dc_info#* }"
+    IFS='|' read -r _dc_status _dc_reason _dc_errmsg <<< "${_dc_info}"
     if [ "${_dc_status}" = "True" ]; then
         ok "  DeviceConfig ${_dc_name}: Ready"
     elif [ "${_dc_reason}" = "NoMatchingNodes" ]; then
@@ -99,6 +97,7 @@ if err is not None and str(err.get("status", "")) == "True":
         say "  DeviceConfig ${_dc_name}: NoMatchingNodes(无匹配节点, 无卡集群预期)"
     else
         err "  DeviceConfig ${_dc_name} 状态 ${_dc_status:-未知}/${_dc_reason:-未知}(期望 Ready)"
+        [ -n "${_dc_errmsg}" ] && err "    operator Error: ${_dc_errmsg}"
         FAIL=1
     fi
 fi
