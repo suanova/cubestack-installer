@@ -636,9 +636,14 @@ fi
 
 # ---------------- [6.7/6] 宿主机 nvidia-smi shim(容器化驱动节点) ----------------
 # GPU Operator 不把驱动装进宿主 OS, 只把用户态驱动根共享到宿主 /run/nvidia/driver。
-# 为方便宿主排障, 在**容器化驱动**的 GPU 节点写 /usr/local/bin/nvidia-smi shim:
-#   · 节点已有原生 nvidia-smi(宿主驱动/pre-installed) → 跳过, 绝不覆盖;
-#   · 已有本 shim(带标记) → 幂等更新;
+# 为方便宿主排障, 在**容器化驱动**的 GPU 节点写一个 nvidia-smi shim:
+#   · shim 放 /usr/local/nvidia/bin(不在默认 PATH), 用 /etc/profile.d 注入登录 shell 的 PATH;
+#     ⚠ 绝不能放 /usr/local/bin 等默认 PATH —— driver pod 的 init 容器
+#     (k8s-driver-manager uninstall_driver)会用 LookPath("nvidia-smi") 检测宿主驱动,
+#     命中后把节点标成 nvidia.com/gpu.deploy.driver=pre-installed, driver DS 直接停摆
+#     (2026-12-01 实测: pod 重启后 desired=0, 节点重启即失去驱动)。
+#   · 节点已有原生 nvidia-smi(宿主驱动)或自定义同名文件 → 跳过, 绝不覆盖;
+#   · 旧版写到 /usr/local/bin 的带标记 shim → 自动清理;
 #   · 驱动根未就绪时 shim 运行期给出明确报错(DS 起来后自动可用)。
 # 只写**容器化驱动**节点: 宿主驱动可用的节点 operator 不跑 driver DS, /run/nvidia/driver 不存在。
 if [ "${NVIDIA_HOST_SMI_SHIM_ENABLED:-true}" = "true" ] && [ "${#GPU_NODES[@]}" -gt 0 ]; then
@@ -651,7 +656,13 @@ if [ ! -x /run/nvidia/driver/usr/bin/nvidia-smi ]; then
 fi
 exec env LD_LIBRARY_PATH="/run/nvidia/driver/lib/x86_64-linux-gnu:/run/nvidia/driver/usr/lib/x86_64-linux-gnu:/run/nvidia/driver/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     /run/nvidia/driver/usr/bin/nvidia-smi "$@"'
+    _SMI_PROFILE='# cubestack: 宿主机 nvidia-smi shim(GPU Operator 容器化驱动; 不放进默认 PATH, 避免 operator 判成 pre-installed)
+case ":$PATH:" in
+  *":/usr/local/nvidia/bin:"*) ;;
+  *) PATH="/usr/local/nvidia/bin:$PATH"; export PATH ;;
+esac'
     _smi_b64="$(printf '%s\n' "${_SMI_SHIM}" | base64 | tr -d '\n')"
+    _smi_prof_b64="$(printf '%s\n' "${_SMI_PROFILE}" | base64 | tr -d '\n')"
     _n_shim=0; _n_shim_skip=0; _n_shim_fail=0
     for _sgn in "${GPU_NODES[@]}"; do
         read -r _sghost _sgip _sgk _sgos <<< "${_sgn}"
@@ -664,19 +675,24 @@ exec env LD_LIBRARY_PATH="/run/nvidia/driver/lib/x86_64-linux-gnu:/run/nvidia/dr
         _sres="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
             -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_snu}@${_sgip}" \
             "${_ssu}sh -c 'set -e
-if [ -e /usr/local/bin/nvidia-smi ] && ! grep -q cubestack-nvidia-smi-shim /usr/local/bin/nvidia-smi; then echo SKIP_NATIVE; exit 0; fi
-if command -v nvidia-smi >/dev/null 2>&1 && [ ! -e /usr/local/bin/nvidia-smi ]; then echo SKIP_NATIVE; exit 0; fi
-echo ${_smi_b64} | base64 -d > /usr/local/bin/nvidia-smi
-chmod 0755 /usr/local/bin/nvidia-smi
+if [ -e /usr/local/bin/nvidia-smi ] && grep -q cubestack-nvidia-smi-shim /usr/local/bin/nvidia-smi; then rm -f /usr/local/bin/nvidia-smi; fi
+if [ -e /usr/local/nvidia/bin/nvidia-smi ] && ! grep -q cubestack-nvidia-smi-shim /usr/local/nvidia/bin/nvidia-smi; then echo SKIP_CUSTOM; exit 0; fi
+if command -v nvidia-smi >/dev/null 2>&1; then echo SKIP_NATIVE; exit 0; fi
+mkdir -p /usr/local/nvidia/bin
+echo ${_smi_b64} | base64 -d > /usr/local/nvidia/bin/nvidia-smi
+chmod 0755 /usr/local/nvidia/bin/nvidia-smi
+echo ${_smi_prof_b64} | base64 -d > /etc/profile.d/cubestack-nvidia-smi.sh
+chmod 0644 /etc/profile.d/cubestack-nvidia-smi.sh
 echo INSTALLED'" 2>/dev/null || true)"
         case "${_sres}" in
-            INSTALLED) ok "  ${_sghost}: 已写入 /usr/local/bin/nvidia-smi"; _n_shim=$((_n_shim + 1)) ;;
+            INSTALLED) ok "  ${_sghost}: 已写入 /usr/local/nvidia/bin/nvidia-smi(+ profile.d)"; _n_shim=$((_n_shim + 1)) ;;
             SKIP_NATIVE) say "  ${_sghost}: 检测到原生 nvidia-smi → 跳过"; _n_shim_skip=$((_n_shim_skip + 1)) ;;
+            SKIP_CUSTOM) say "  ${_sghost}: /usr/local/nvidia/bin/nvidia-smi 已存在(非本工具) → 跳过"; _n_shim_skip=$((_n_shim_skip + 1)) ;;
             *) warn "  ${_sghost}: shim 写入失败(SSH/sudo/权限?)"; _n_shim_fail=$((_n_shim_fail + 1)) ;;
         esac
     done
     ok "  宿主机 nvidia-smi shim: 写入 ${_n_shim} / 跳过 ${_n_shim_skip} / 失败 ${_n_shim_fail}"
-    unset _SMI_SHIM _smi_b64 _sgn _sghost _sgip _sgk _sgos _snu _ssu _sres _n_shim _n_shim_skip _n_shim_fail
+    unset _SMI_SHIM _SMI_PROFILE _smi_b64 _smi_prof_b64 _sgn _sghost _sgip _sgk _sgos _snu _ssu _sres _n_shim _n_shim_skip _n_shim_fail
 fi
 
 echo "---------------------------------------------"
