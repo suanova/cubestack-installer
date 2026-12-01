@@ -5,16 +5,9 @@
 # PHASE: k8s
 # DEFAULT: 1
 # REPEAT: 0
-# REQUIRES: k8s_passwordless k8s_workerbm k8s_hosts k8s_inventory k8s_ntp node_pkgs pre_install_check node_net_guard k8s_asset_prefetch
-#   · node_pkgs(12_node_pkgs.sh): 可选节点系统包离线安装(默认关, NODE_PKGS_ENABLED=true
-#     / --steps node_pkgs 启用) —— 必须在 kubespray 之前, 让 apt 依赖问题尽早暴露。
-#     默认只由 pre_install_check 做 warn-only 存在性检查, installer 不安装 OS 包。
-#     ⚠ 序号 12 > 06 排不到前面 ⇒ 靠这行 REQUIRES 定序(与 kube_vip 当年同一手法)。
-#   · k8s_workerbm(02_k8s_workerbm.sh): 可选 worker 离线装包(默认关,
-#     WORKER_PKGS_ENABLED=true / --steps k8s_workerbm 启用); 靠本行 REQUIRES 定序到
-#     kubespray 之前。默认的连通性检查由 pre_install_check 覆盖。
+# REQUIRES: k8s_passwordless k8s_hosts k8s_inventory k8s_ntp pre_install_check node_net_guard k8s_asset_prefetch
 #   · pre_install_check(14_pre_install_check.sh): 安装前环境检查(SSH/sudo/chronyd/资源),
-#     同样靠 REQUIRES 定序到 kubespray 之前; deploy-cluster 会提前到优雅卸载之前执行。
+#     靠 REQUIRES 定序到 kubespray 之前; deploy-cluster 会提前到优雅卸载之前执行。
 #   · 显式 --steps k8s_deploy: 框架会**保留本模块声明的 pre_install_check**(只读就绪门),
 #     不会因单组件模式的基座过滤而跳过; 其余基座(可选步骤)仍按单组件模式过滤。
 #     pre_install_check 的 SSH 前置由 deploy-cluster.sh 的 ensure_node_ssh_access 在所有预检前完成;

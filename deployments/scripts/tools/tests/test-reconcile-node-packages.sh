@@ -3,7 +3,7 @@
 # test-reconcile-node-packages.sh — 节点包对账的"卡死前检测"离线回归
 # 背景(2026-10-19 实机): 旧集群拆除后 6 台节点残留 /mnt/cephfs/models ceph 挂载
 #   (mons 已不可达) + 旧 rbd 映射; reconcile-node-packages.sh 的 fuser apt 锁检查
-#   进入 D 状态(ceph_mdsc_wait_request) → node_pkgs 永久 pending。
+#   进入 D 状态(ceph_mdsc_wait_request) → 装包对账永久 pending。
 # 覆盖:
 #   ① D 状态/fuser 超时(僵尸态): 在 scp/装包之前就失败, 并给出重启指引
 #   ② 活动且健康的 Ceph/RBD(当前集群在用): 不阻断, 正常进入装包
@@ -461,10 +461,8 @@ chk_not_contains "scope helm: 不扫描 nodejs 子目录" "nodejs_decoy" "${TMP}
 run_scope all
 chk_contains "scope all: 2 个包(通用+helm)" "离线包: 2 个" "${TMP}/out-scope-all"
 chk_not_contains "scope all: 不扫描 nodejs 子目录" "nodejs_decoy" "${TMP}/out-scope-all"
-chk "node_pkgs 已停用(不调用自动安装)" "0" \
-    "$(grep -c 'reconcile-node-packages' "${REPO_ROOT}/deployments/scripts/modules/02_k8s/12_node_pkgs.sh" || true)"
-chk_contains "node_pkgs 停用提示" "已停用" \
-    "${REPO_ROOT}/deployments/scripts/modules/02_k8s/12_node_pkgs.sh"
+chk "node_pkgs 模块已移除(无自动安装入口)" "0" \
+    "$([ -e "${REPO_ROOT}/deployments/scripts/modules/02_k8s/12_node_pkgs.sh" ] && echo 1 || echo 0)"
 chk_contains "手动脚本支持可选 helm" "with-helm" \
     "${REPO_ROOT}/deployments/scripts/tools/manual/install-os-packages.sh"
 chk_contains "手动脚本只装通用 OS 包" "--scope general" \

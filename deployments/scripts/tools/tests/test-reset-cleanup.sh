@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # test-reset-cleanup.sh — 旧集群清理(kubeadm reset + CRI 兜底)离线回归
-# 背景(2026-11-05 实机): node_pkgs 的 Ceph 修复脚本先 `systemctl stop kubelet containerd`,
+# 背景(2026-11-05 实机): 装包对账的 Ceph 修复脚本先 `systemctl stop kubelet containerd`,
 #   成功路径不重启 containerd; 紧随其后的 k8s_deploy 清理执行 `kubeadm reset -f` 时
 #   CRI 不可达 → reset 只删了文件, 旧静态 Pod 容器(shim 存活)继续占用 10257/10259。
 #   master01 的 kube-controller-manager 占 10257 → kubeadm init preflight 失败;

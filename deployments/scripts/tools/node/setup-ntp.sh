@@ -6,7 +6,7 @@
 #   · 多节点集群: 第一个 master 起 chrony 服务端(local stratum + 可选 NTP_UPSTREAM 公网上游),
 #     其他 master/worker 作为 chrony/timesyncd 客户端指向第一个 master;
 #   · **本工具只做同步, 不安装 OS 包**(2026-11-19 用户口径: NTP 同步必选、装包可选):
-#     首 master 缺 chrony → 硬失败并提示运行手动脚本 / 由 OS 镜像预装(chrony_pkgs 已停用);
+#     首 master 缺 chrony → 硬失败并提示运行手动脚本 / 由 OS 镜像预装;
 #     客户端缺 chrony → 回退 systemd-timesyncd(项目支持的裸金属口径)。
 #   · **不再用 installer 所在节点(宿主机 HOST_PHYS_IP)作 NTP 服务器** —— 部署机可能在 NAT 后/跨网段,
 #     节点无法可靠访问; 以集群内第一个 master 为权威更稳。
@@ -204,7 +204,6 @@ master_chrony_setup() {
         fi
         err "第一个 master ${m_ip} 缺 chrony, 且 systemd-timesyncd 未处于 active+已同步状态"
         err "  处置: ① 运行 tools/manual/install-os-packages.sh(默认含 chrony 专用集); 或 ② 确保节点 systemd-timesyncd 已同步后重跑"
-        err "  (旧 chrony_pkgs/CHRONY_PKGS_ENABLED/--steps chrony_pkgs 已停用, 不再自动装包)"
         exit 1
     fi
 
@@ -218,7 +217,7 @@ master_chrony_setup() {
     fi
     # ★ 2026-11-19(用户口径): 装包与同步解耦 —— 本工具**不再安装 OS 包**;
     #   chrony 由节点黄金镜像/运维预装, 或手动运行 tools/manual/install-os-packages.sh
-    #   (默认含 chrony 专用集); 旧的 chrony_pkgs/CHRONY_PKGS_ENABLED 已停用。
+    #   (默认含 chrony 专用集)。
     #   首 master 缺 chrony → 本步骤硬失败并给手动安装指引(不会静默跳过)。
     # ⚠ 配置用 scp 文件写入(真实换行), 不再用内联 heredoc —— 字面 \n 会把 chrony.conf 写坏
     local mconf_tmp mscript_tmp
@@ -273,7 +272,6 @@ set -u
 if ! command -v chronyd >/dev/null 2>&1; then
     echo "CHRONY-NOT-INSTALLED: 首 master 缺 chrony —— NTP 同步假设 chrony 已由 OS 镜像预装"
     echo "  可选装包: 手动运行 tools/manual/install-os-packages.sh(默认含 chrony 专用集)"
-    echo "  (旧 chrony_pkgs/CHRONY_PKGS_ENABLED/--steps chrony_pkgs 已停用, 不再自动装包)"
     exit 1
 fi
 cp /tmp/cubestack-chrony.conf /etc/chrony/chrony.conf

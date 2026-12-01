@@ -1246,24 +1246,6 @@ load_config() {
     fi
     unset _ceph_pre_mon _ceph_pre_mgr _ceph_pre_rep _ceph_pre_min _ceph_pre_fd \
           _ceph_pre_mds _ceph_pre_std _ceph_pre_rgw
-    # ---- GPU operator 开关新旧名归一(2026-11-29, PR#223 CodeRabbit) ----
-    # metax_gpu 允许两个开关(TOGGLE: METAX_GPU_ENABLED GPU_OPERATOR_ENABLED, 多变量=OR 调度):
-    #   · 新名 METAX_GPU_ENABLED 优先; 只写旧名 GPU_OPERATOR_ENABLED 时回填新名(存量 cluster.conf 兼容);
-    #   · 两者**都显式写且冲突**时以新名为准 —— 否则调度(OR)与模块内自检(新名优先)结论相反:
-    #     模块被排进本次计划却自我跳过, run_module 仍记 done, 之后 --enable/--steps 都被
-    #     断点续跑跳过(只能 --fresh 重装)。
-    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭); 只在至少写了一个时归一。
-    if [ -n "${METAX_GPU_ENABLED:-}" ] || [ -n "${GPU_OPERATOR_ENABLED:-}" ]; then
-        _gpu_eff="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED}}"
-        _gpu_eff="${_gpu_eff//[[:space:]]/}"
-        case "${_gpu_eff,,}" in
-            true|1|yes|on) _gpu_eff="true" ;;
-            *)             _gpu_eff="false" ;;
-        esac
-        METAX_GPU_ENABLED="${_gpu_eff}"
-        GPU_OPERATOR_ENABLED="${_gpu_eff}"
-        unset _gpu_eff
-    fi
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -1451,8 +1433,23 @@ load_config() {
             KUBESPRAY_BASE_DIR="${REPO_ROOT}/deployments/kubespray/versions/${KUBESPRAY_VERSION}"
         fi
     fi
+    # 布局路径在代码里派生(配置层不再声明; 在 cluster.conf 写同名变量仍然优先):
+    #   KUBESPRAY_INV_DIR/KUBESPRAY_DIR 被若干模块**裸引用**(${VAR}, 无 :-), 必须在 load_config 就有值。
+    #   METAX_* 由 06_metax_gpu.sh 消费且该模块无本地 fallback:
+    #     · METAX_CHART_DIR 必须指向 vendored 修复版 chart(不是 ${METAX_PKG_DIR}/metax-operator);
+    #     · METAX_IMAGE_MODE 保持历史默认 tar(模块内 fallback 是 auto, 有 .run 时会静默换模式)。
+    KUBESPRAY_INV_DIR="${KUBESPRAY_INV_DIR:-${REPO_ROOT}/deployments/kubespray/inventory/${CLUSTER_NAME}}"
+    KUBESPRAY_DIR="${KUBESPRAY_DIR:-${REPO_ROOT}/deployments/kubespray/kubespray}"
+    METAX_OFFLINE_DIR="${METAX_OFFLINE_DIR:-${OFFLINE_FILES_ROOT}/metax-gpu}"
+    METAX_PKG_DIR="${METAX_PKG_DIR:-${METAX_OFFLINE_DIR}}"
+    METAX_PKG_TGZ="${METAX_PKG_TGZ:-metax-gpu-k8s-package.${METAX_VERSION:-}.tar.gz}"
+    METAX_IMAGE_DIR="${METAX_IMAGE_DIR:-${LOCAL_REPO_DIR}/images}"
+    METAX_CHART_DIR="${METAX_CHART_DIR:-${REPO_ROOT}/deployments/cubestack-addon/metax-gpu-operator/metax-operator}"
+    METAX_IMAGE_MODE="${METAX_IMAGE_MODE:-tar}"
     export OFFLINE_FILES_ROOT KUBESPRAY_VERSION OFFLINE_FILES_DIR LOCAL_REPO_DIR KUBESPRAY_BASE_DIR \
-           OFFLINE_VERIFY_MODE OFFLINE_VERIFY_JOBS
+           OFFLINE_VERIFY_MODE OFFLINE_VERIFY_JOBS \
+           KUBESPRAY_INV_DIR KUBESPRAY_DIR METAX_OFFLINE_DIR METAX_PKG_DIR METAX_PKG_TGZ \
+           METAX_IMAGE_DIR METAX_CHART_DIR METAX_IMAGE_MODE
     # 全局派生变量(续): REGISTRY_IP 留空时从 METALLB_POOL 自动取池内首地址作为 LoadBalancer VIP
     # (cluster.conf 约定 "留空 = 自动派生", 与 sync-kubespray-config.sh 写入 addons.yml 的规则一致;
     #  centralized 于此, 让 deploy-registry.sh / setup-registry-expose.sh 等所有消费者拿到同一值)

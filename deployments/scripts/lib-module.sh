@@ -45,7 +45,8 @@
 #
 # 旧 key 别名(向后兼容, 旧用法 --steps vm,k8s 等仍然有效):
 #   net→vm_network ssh_key→vm_sshkey vm→vm_create ssh_passwordless→k8s_passwordless
-#   worker_bm→k8s_workerbm hosts→k8s_hosts inventory→k8s_inventory ntp→k8s_ntp
+#   worker_bm→(已移除)
+#   hosts→k8s_hosts inventory→k8s_inventory ntp→k8s_ntp
 #   k8s→k8s_deploy scale→k8s_scale
 # ============================================================
 
@@ -183,7 +184,6 @@ declare -A MODULE_ALIAS=(
     [ssh_key]=vm_sshkey
     [vm]=vm_create
     [ssh_passwordless]=k8s_passwordless
-    [worker_bm]=k8s_workerbm
     [hosts]=k8s_hosts
     [inventory]=k8s_inventory
     [ntp]=k8s_ntp
@@ -557,7 +557,7 @@ resolve_run_steps() {
         local _kept=() _k5 _i5 _is_base _s6
         # ★ 显式 --steps k8s_deploy 必须保留其声明的 pre_install_check 就绪检查依赖:
         #   否则单组件过滤会把它当"基座"删掉, kubespray 在未做关键项检查的情况下运行。
-        #   只保留 pre_install_check(不把 node_pkgs/k8s_workerbm 等可选装包步骤拉回);
+        #   只保留 pre_install_check(不把其它可选步骤拉回);
         #   SSH 前置由 deploy-cluster.sh 的 ensure_node_ssh_access 在所有预检前完成。
         #   用户显式 --skip pre_install_check 时尊重跳过。
         local _keep_pre_install_check=0 _had_pre_install_check=0 _precheck_skipped=0

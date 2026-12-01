@@ -344,7 +344,7 @@ echo CEPH_UNMOUNT_OK"
     fi
     if [ "${_unmount_fail}" != "0" ]; then
         # 不能静默成功: 残留挂载会在 Ceph 销毁后变成僵尸态(内核 ceph 无限重试),
-        # 后续 node_pkgs/apt 可能 D 状态卡死。让调用方(cluster-teardown)如实看到失败。
+        # 后续装包/apt 可能 D 状态卡死。让调用方(cluster-teardown)如实看到失败。
         err "  部分节点仍有 ceph 挂载残留: ${CEPHFS_MOUNT_PATH}"
         err "  请先逐节点 umount 后重跑卸载; 否则 Ceph 销毁后挂载会变成僵尸态"
         exit 1
