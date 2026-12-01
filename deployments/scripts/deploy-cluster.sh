@@ -1114,6 +1114,13 @@ if [ "${CUBESTACK_OPERATOR_ENABLED:-true}" = "true" ] \
         echo "  CubeStack Web UI: 尚未发现(Envoy Gateway/HTTPRoute 可能尚未就绪; 稍后重跑: bash ${SCRIPT_DIR}/tools/k8s/cubestack-ui-url.sh)"
     fi
 fi
+# NVIDIA GPU Operator: 宿主机 nvidia-smi 路径提示(用户要求放在安装末尾/Portal 链接附近)。
+# 仅本次计划含 nvidia_gpu 且开关启用时提示; 容器化驱动的有卡节点由模块 [6.7/6] 写入该 shim,
+# 原生驱动(pre-installed)节点直接用系统自带的 nvidia-smi。
+if [ "${NVIDIA_GPU_OPERATOR_ENABLED:-true}" = "true" ] \
+   && [[ " ${RUN_STEPS[*]:-} " == *" nvidia_gpu "* ]]; then
+    echo "  nvidia-smi:   宿主机默认路径 /usr/local/nvidia/bin/nvidia-smi(登录 shell 已在 PATH; 非登录 shell 用绝对路径; 容器化驱动的有卡节点)"
+fi
 echo "  下一步: 扩容用 --with-scale; 立即部署单个用 --steps metax_gpu,ceph(...); 启用并部署用 --enable ...; 验证用 --steps verify"
 
 # ★ 外部 Ceph 接入信息(用户要求: 放安装末尾总结; 仅集群内 Ceph 且本次执行过暴露时提示)
