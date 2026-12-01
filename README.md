@@ -65,6 +65,7 @@ sudo ./deployments/scripts/deploy-cluster.sh                    # 默认全量
 sudo ./deployments/scripts/deploy-cluster.sh --with-k8s         # 仅 kubespray 基座
 sudo ./deployments/scripts/deploy-cluster.sh --steps metax_gpu    # 只装该组件(精确)
 sudo ./deployments/scripts/deploy-cluster.sh --enable metax_gpu   # 全量 + 启用该组件(同时写配置)
+sudo ./deployments/scripts/deploy-cluster.sh --enable amd_gpu     # AMD GPU Operator(见 docs/amd-gpu-operator.md)
 ```
 
 ## 关键配置
