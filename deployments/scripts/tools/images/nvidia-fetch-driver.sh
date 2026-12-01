@@ -248,22 +248,21 @@ if [ "${_fail}" -gt 0 ]; then
 fi
 
 # ---- 4) 可选: 重签版本树(新增 tar 必须登记, 否则离线完整性门禁报 extra_file) ----
+# ⚠ --seal 是显式的重签请求: 即使本次所有 tar 都已存在(_down=0)也必须跑校验器 ——
+#   上一次 seal 失败/手工放了文件时, 树仍可能未登记; 按"无新增就跳过"会让恢复永远失败。
+#   dry-run 保持只读, 不写任何东西。
 if [ "${DO_SEAL}" = "1" ] && [ "${DRY_RUN}" != "1" ]; then
-    if [ "${_down}" -eq 0 ]; then
-        say "--seal: 本次没有新增文件, 跳过重签"
+    _root="$(dirname "${OFFLINE_DIR}")"
+    _verifier="${REPO_ROOT}/deployments/scripts/tools/offline/verify-offline-files.sh"
+    [ -f "${_verifier}" ] || { err "找不到校验器: ${_verifier}"; exit 1; }
+    _release="$(sed -n 's/^RELEASE_VERSION=//p' "${_root}/release.env" 2>/dev/null | head -1)"
+    say "重签版本树 ${_root}(release=${_release:-未知}; 本次新下载 ${_down} 个) ..."
+    if [ -n "${_release}" ]; then
+        bash "${_verifier}" --root "${_root}" --seal --force --update-success \
+            --release "${_release}" --jobs "${OFFLINE_VERIFY_JOBS:-4}"
     else
-        _root="$(dirname "${OFFLINE_DIR}")"
-        _verifier="${REPO_ROOT}/deployments/scripts/tools/offline/verify-offline-files.sh"
-        [ -f "${_verifier}" ] || { err "找不到校验器: ${_verifier}"; exit 1; }
-        _release="$(sed -n 's/^RELEASE_VERSION=//p' "${_root}/release.env" 2>/dev/null | head -1)"
-        say "重签版本树 ${_root}(release=${_release:-未知}) ..."
-        if [ -n "${_release}" ]; then
-            bash "${_verifier}" --root "${_root}" --seal --force --update-success \
-                --release "${_release}" --jobs "${OFFLINE_VERIFY_JOBS:-4}"
-        else
-            bash "${_verifier}" --root "${_root}" --seal --force --update-success \
-                --jobs "${OFFLINE_VERIFY_JOBS:-4}"
-        fi || { err "重签失败"; exit 1; }
-        ok "版本树已重签(_SUCCESS/SHA256SUMS 已更新)"
-    fi
+        bash "${_verifier}" --root "${_root}" --seal --force --update-success \
+            --jobs "${OFFLINE_VERIFY_JOBS:-4}"
+    fi || { err "重签失败"; exit 1; }
+    ok "版本树已重签(_SUCCESS/SHA256SUMS 已更新)"
 fi
