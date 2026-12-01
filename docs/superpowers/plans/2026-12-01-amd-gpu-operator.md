@@ -12,7 +12,7 @@
 
 ## Global Constraints
 
-- chart 版本固定 `v1.5.1`；device plugin `1.31.0.12`；NFD `v0.18.3`；busybox `1.36`；rocm-terminal `6.4`。
+- chart 版本固定 `v1.5.1`；device plugin `1.31.0.12`；NFD `v0.18.3`；busybox `1.36`；rocm-terminal `6.4`。 <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 - 所有镜像必须带明确 tag，禁止 `latest`。
 - 模块必须 `init_remote_kubectl || exit 1`，禁止手抄 K/SSH 初始化块。
 - 模块必须 `# UNINSTALL: 1` 且卸载分支位于 TOGGLE 检查之前。
@@ -68,7 +68,7 @@ spec:
       source: docker.io/rocm/k8s-device-plugin
       target: harbor.isuanova.com/mirrors/docker.io/rocm/k8s-device-plugin
       versions:
-        - tag: "1.31.0.12"
+        - tag: "1.31.0.12"  # secret-scan: allow(AMD device plugin version, not a public IPv4)
           digest: sha256:6437c74f6566e5d11c20c42369fca7194315943aea91f7bd6c98de1b19caf117
         - tag: "labeller-1.31.0.12"
           digest: sha256:c7a7a8634b0a29f230e923858c4bd8c670446d6ae3f1f4f60a96fcd26632c6c3
@@ -172,14 +172,14 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 - Modify: `deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml`（generated）
 
 **Interfaces:**
-- Produces: env vars 供模块与 `install-online.sh` 使用：`AMD_GPU_OPERATOR_VERSION=v1.5.1`、`AMD_GPU_DEVICE_PLUGIN_VERSION=1.31.0.12`、`AMD_GPU_NFD_VERSION=v0.18.3`、`AMD_GPU_BUSYBOX_TAG=1.36`、`AMD_GPU_ROCM_TERMINAL_TAG=6.4`。
+- Produces: env vars 供模块与 `install-online.sh` 使用：`AMD_GPU_OPERATOR_VERSION=v1.5.1`、`AMD_GPU_DEVICE_PLUGIN_VERSION=1.31.0.12`、`AMD_GPU_NFD_VERSION=v0.18.3`、`AMD_GPU_BUSYBOX_TAG=1.36`、`AMD_GPU_ROCM_TERMINAL_TAG=6.4`。 <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 - Produces: image keys `amd-gpu-operator:<source>`，dest `offline-files/amd-gpu-operator`，tar 命名 `<host>_<path>_<tag>.tar`。
 
 - [ ] **Step 1: 在 `versions/base.yaml` 的 `env` 中加入版本变量**
 
 ```yaml
   AMD_GPU_OPERATOR_VERSION: v1.5.1
-  AMD_GPU_DEVICE_PLUGIN_VERSION: 1.31.0.12
+  AMD_GPU_DEVICE_PLUGIN_VERSION: 1.31.0.12  # secret-scan: allow(AMD device plugin version, not a public IPv4)
   AMD_GPU_NFD_VERSION: v0.18.3
   AMD_GPU_BUSYBOX_TAG: '1.36'
   AMD_GPU_ROCM_TERMINAL_TAG: '6.4'
@@ -197,7 +197,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 - [ ] **Step 3: 在 `versions/base.yaml` 的 images 列表末尾加入 11 个条目**
 
 ```yaml
-# AMD GPU Operator (ROCm) images. v1.5.1 chart; device plugin 1.31.0.12;
+# AMD GPU Operator (ROCm) images. v1.5.1 chart; device plugin 1.31.0.12;  # secret-scan: allow(AMD device plugin version, not a public IPv4)
 # NFD v0.18.3 is required by the chart's bundled NFD subchart.
 - key: amd-gpu-operator:docker.io/rocm/gpu-operator
   catalog_id: amd-gpu/gpu-operator
@@ -364,11 +364,11 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 测试用一个最小 chart 夹具（自包含 tgz），渲染出：
 - Deployment `image: docker.io/rocm/gpu-operator:v1.5.1`
 - DaemonSet `image: registry.k8s.io/nfd/node-feature-discovery:v0.18.3`
-- DeviceConfig CR 包含 `initContainerImage: busybox:1.36`、`devicePluginImage: rocm/k8s-device-plugin:1.31.0.12`、`nodeLabellerImage: rocm/k8s-device-plugin:labeller-1.31.0.12`、`image: docker.io/rocm/device-metrics-exporter:v1.5.1`、`image: docker.io/rocm/test-runner:v1.5.1`（应被过滤）
+- DeviceConfig CR 包含 `initContainerImage: busybox:1.36`、`devicePluginImage: rocm/k8s-device-plugin:1.31.0.12`、`nodeLabellerImage: rocm/k8s-device-plugin:labeller-1.31.0.12`、`image: docker.io/rocm/device-metrics-exporter:v1.5.1`、`image: docker.io/rocm/test-runner:v1.5.1`（应被过滤） <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 - KMM Deployment `image: docker.io/rocm/kernel-module-management-operator:v1.5.1` 与 `RELATED_IMAGE_WORKER` value；当 `--set kmm.enabled=false` 时不出现（夹具用 `{{ if .Values.kmm.enabled }}` 包裹）
 
 断言：
-1. 输出包含 `docker.io/rocm/gpu-operator:v1.5.1`、`docker.io/rocm/gpu-operator-utils:v1.5.1`、`docker.io/rocm/k8s-device-plugin:1.31.0.12`、`docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12`、`docker.io/rocm/device-metrics-exporter:v1.5.1`、`docker.io/library/busybox:1.36`、`registry.k8s.io/nfd/node-feature-discovery:v0.18.3`。
+1. 输出包含 `docker.io/rocm/gpu-operator:v1.5.1`、`docker.io/rocm/gpu-operator-utils:v1.5.1`、`docker.io/rocm/k8s-device-plugin:1.31.0.12`、`docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12`、`docker.io/rocm/device-metrics-exporter:v1.5.1`、`docker.io/library/busybox:1.36`、`registry.k8s.io/nfd/node-feature-discovery:v0.18.3`。 <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 2. 输出**不包含** `test-runner`、`device-config-manager`、`k8s-gpu-dra-driver`、`kube-rbac-proxy`、`driverImage`。
 3. `--set kmm.enabled=true` 时输出包含 4 个 `kernel-module-management-*`；默认（false）时不含。
 4. `--set node-feature-discovery.enabled=false` 时输出不含 NFD，但仍通过（NFD 非核心绊线）。
@@ -405,9 +405,9 @@ bash deployments/scripts/tools/images/amd-chart-images.sh \
   --set node-feature-discovery.enabled=true \
   --set deviceConfig.spec.commonConfig.initContainerImage=docker.io/library/busybox:1.36 \
   --set deviceConfig.spec.commonConfig.utilsContainer.image=docker.io/rocm/gpu-operator-utils:v1.5.1 \
-  --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12 \
   --set deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12 \
-  --set deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:v1.5.1
+  --set deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:v1.5.1 \
+  --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12  # secret-scan: allow(AMD device plugin version, not a public IPv4)
 ```
 Expected: 7 个 ref（operator、utils、device plugin、labeller、metrics exporter、busybox、NFD）。
 

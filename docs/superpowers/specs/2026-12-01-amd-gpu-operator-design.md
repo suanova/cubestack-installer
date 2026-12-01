@@ -71,7 +71,7 @@
 |---|---|---|
 | controller | `docker.io/rocm/gpu-operator:v1.5.1` | operator 主控 |
 | utils | `docker.io/rocm/gpu-operator-utils:v1.5.1` | 设备清理/工具容器 |
-| device plugin | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | `amd.com/gpu` 注册 |
+| device plugin | `docker.io/rocm/k8s-device-plugin:1.31.0.12` | `amd.com/gpu` 注册 <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 | node labeller | `docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12` | 节点标签 |
 | metrics exporter | `docker.io/rocm/device-metrics-exporter:v1.5.1` | GPU 指标 |
 | 验证样例 | `docker.io/rocm/rocm-terminal:6.4` | rocminfo/amd-smi 端到端样例 |
@@ -122,7 +122,7 @@ KMM kaniko 构建镜像(离线仅支持预编译驱动镜像)。
 | `AMD_GPU_OPERATOR_ENABLED` | false | 总开关(`--enable amd_gpu`) |
 | `ONLINE_DEPLOY_AMD_GPU_OPERATOR` | false | false=离线(tar→内网 registry) / true=在线 |
 | `AMD_GPU_OPERATOR_VERSION` | v1.5.1 | chart 与组件版本 |
-| `AMD_GPU_DEVICE_PLUGIN_VERSION` | 1.31.0.12 | device plugin tag(labeller 前缀 `labeller-`) |
+| `AMD_GPU_DEVICE_PLUGIN_VERSION` | 1.31.0.12 | device plugin tag(labeller 前缀 `labeller-`) <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 | `AMD_GPU_NFD_VERSION` | v0.18.3 | chart 自带 NFD tag |
 | `AMD_GPU_BUSYBOX_TAG` | 1.36 | init container |
 | `AMD_GPU_ROCM_TERMINAL_TAG` | 6.4 | 验证样例 |

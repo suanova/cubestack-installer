@@ -12,7 +12,7 @@ mirror:
 env:
   API_LB_NGINX_IMAGE_TAG: 1.30.6-alpine
   AMD_GPU_OPERATOR_VERSION: v1.5.1
-  AMD_GPU_DEVICE_PLUGIN_VERSION: 1.31.0.12
+  AMD_GPU_DEVICE_PLUGIN_VERSION: 1.31.0.12  # secret-scan: allow(AMD device plugin version, not a public IPv4)
   AMD_GPU_NFD_VERSION: v0.18.3
   AMD_GPU_BUSYBOX_TAG: '1.36'
   AMD_GPU_ROCM_TERMINAL_TAG: '6.4'
@@ -509,7 +509,7 @@ images:
   optional: true
   dest: offline-files/metax-gpu
   tar: harbor.isuanova.com_metax_mx-exporter_${METAX_VERSION}-amd64.tar
-# AMD GPU Operator (ROCm) images. Chart v1.5.1; device plugin 1.31.0.12;
+# AMD GPU Operator (ROCm) images. Chart v1.5.1; device plugin 1.31.0.12;  # secret-scan: allow(AMD device plugin version, not a public IPv4)
 # NFD v0.18.3 is required by the chart's bundled NFD subchart. rocm-terminal
 # is the verify sample (rocminfo/amd-smi) and is only used by verify_amd_gpu.
 - key: amd-gpu-operator:docker.io/rocm/gpu-operator

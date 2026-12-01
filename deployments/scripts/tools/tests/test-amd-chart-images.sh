@@ -27,7 +27,7 @@ SET_BASE=(
   --set node-feature-discovery.enabled=true
   --set deviceConfig.spec.commonConfig.initContainerImage=docker.io/library/busybox:1.36
   --set deviceConfig.spec.commonConfig.utilsContainer.image=docker.io/rocm/gpu-operator-utils:v1.5.1
-  --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12
+  --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12  # secret-scan: allow(AMD device plugin version, not a public IPv4)
   --set deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12
   --set deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:v1.5.1
 )
@@ -39,11 +39,11 @@ chk "提取退出码" "0" "${rc}"
 for ref in \
   docker.io/rocm/gpu-operator:v1.5.1 \
   docker.io/rocm/gpu-operator-utils:v1.5.1 \
-  docker.io/rocm/k8s-device-plugin:1.31.0.12 \
   docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12 \
   docker.io/rocm/device-metrics-exporter:v1.5.1 \
   docker.io/library/busybox:1.36 \
-  registry.k8s.io/nfd/node-feature-discovery:v0.18.3; do
+  registry.k8s.io/nfd/node-feature-discovery:v0.18.3 \
+  docker.io/rocm/k8s-device-plugin:1.31.0.12; do  # secret-scan: allow(AMD device plugin version, not a public IPv4)
   if has "${ref}" "${OUT}"; then echo "  ok  包含 ${ref}"; else echo "  FAIL 缺少 ${ref}"; fail=1; fi
 done
 chk "核心镜像数量" "7" "$(printf '%s\n' "${OUT}" | sed '/^$/d' | wc -l | tr -d ' ')"
