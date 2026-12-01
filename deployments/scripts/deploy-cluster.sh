@@ -71,7 +71,6 @@ usage() {
   03_addon 依赖顺序: metallb ceph ceph_csi(存储底座, 供 registry 等用 ceph 后端)
           cephfs_mount(CephFS → 每台节点 /mnt/cephfs/models, 默认随 CEPHFS_ENABLED)
           local_path(可选) k8s_registry 组件(全部可单独部署的组件见下方"组件单独部署"清单)
-          model_images(模型推理镜像 sglang/vllm-metax, 排最后; 由版本树提供)
   验证(自动发现, 新增 verify step 后本段自动更新):
           --steps verify = 执行全部验证模块: $(_verify_meta_list)
           --steps verify_<组件> = 只验证指定组件(如 verify_metallb / verify_registry_storage)
@@ -168,13 +167,15 @@ $(_component_meta_list stub)
   sudo ./deploy-cluster.sh --with-k8s              # 仅部署 kubespray 基座(k8s+metallb+local-path+registry)
   sudo ./deploy-cluster.sh --skip metax_gpu --fresh   # 覆盖安装但排除沐曦 GPU operator(--fresh 清状态)
   sudo ./deploy-cluster.sh --enable ceph            # 启用 Ceph 并立即部署(同时写 CEPH_MODE=internal)
-  sudo ./deploy-cluster.sh --enable metax_gpu,nvidia_gpu --skip model_images   # 本次启用两台 GPU + 排除模型镜像
+  sudo ./deploy-cluster.sh --enable metax_gpu,nvidia_gpu   # 本次启用两台 GPU
   sudo ./deploy-cluster.sh --enable metax_gpu --list  # 只读预览计划(不写配置、不部署)
   sudo ./deploy-cluster.sh --steps ceph_single      # 等价 --steps ceph(按 CEPH_TOPOLOGY 自动分发单/多节点)
   sudo ./deploy-cluster.sh --steps ceph            # 单独装/重跑 Ceph(不动基座; 接入自动处理)
   sudo ./deploy-cluster.sh --steps cephfs_mount    # 把 CephFS models 挂到每台节点 /mnt/cephfs/models
   sudo ./deploy-cluster.sh --steps ceph --fresh     # 同上, 且清断点状态(REPEAT:0 模块重跑用)
   sudo ./deploy-cluster.sh --release 2.1.0          # 使用 2.1.0 版本树(<root>/2.1.0/offline-files)
+  sudo ./deploy-cluster.sh --steps platform_modules # 单独调用版本树私有平台安装器(modules/deploy.sh)
+  sudo ./deploy-cluster.sh --skip platform_modules  # 全量但跳过私有平台层(operator/dev-lab 等)
   sudo ./deploy-cluster.sh --steps verify_ceph      # 只验证 Ceph(operator/CSI + ceph -s + RBD 块 I/O)
   sudo ./deploy-cluster.sh --with-scale             # 扩容: 仅 k8s_scale(先登录 master 核对集群→diff 新节点→只动新节点)
   sudo ./deploy-cluster.sh --with-scale --only worker02   # 扩容指定节点(--only 也先经集群核对)
@@ -301,6 +302,11 @@ if [ "${WITH_K8S}" = "1" ]; then
             addon) _with_k8s_skip="${_with_k8s_skip}${MODULE_KEY[$_i]}," ;;
         esac
     done
+    # 自包含平台安装器适配层不是 operator(无 TOGGLE), 但 --with-k8s 必须跳过它 ——
+    # 否则会调用私有 deploy.sh 部署 operator/平台组件, 越过"仅基座"边界。
+    if module_index platform_modules >/dev/null 2>&1; then
+        _with_k8s_skip="${_with_k8s_skip}platform_modules,"
+    fi
     [ -n "${_with_k8s_skip}" ] && SKIP_ARG="${SKIP_ARG},${_with_k8s_skip%,}"
     unset _with_k8s_skip _i
 fi
@@ -1091,8 +1097,16 @@ else
     echo "  registry 入口: http://${REGISTRY_IP:-<自动派生>}:${REGISTRY_PORT:-5000}/ (${REGISTRY_SERVICE_TYPE})"
 fi
 # CubeStack Web UI(Envoy Gateway; 所有模块/镜像推送完成后动态发现)
-if [ "${CUBESTACK_OPERATOR_ENABLED:-false}" = "true" ] \
-   && [[ " ${RUN_STEPS[*]:-} " == *" cubestack_operator "* ]]; then
+# 平台 operator 现由版本树 modules/deploy.sh 部署(platform_modules 适配层), RUN_STEPS
+# 不再包含 cubestack_operator。仅当私有平台安装器确实存在时才探测 UI, 避免公共发布树
+# (无 modules/)白白等待 30s 并打印误导性提示。
+# 版本树 operator 模块自 release 5e51861 起 DEFAULT:1 且内联默认 enabled=true(不再由
+# cubestack-operator.conf 提供默认), 因此这里缺省也按 true —— 只有显式 false 才跳过探测,
+# 与私有层的实际部署口径一致。
+_platform_deploy="${CUBESTACK_PLATFORM_MODULES_DIR:-${REPO_ROOT}/deployments/modules}/deploy.sh"
+if [ "${CUBESTACK_OPERATOR_ENABLED:-true}" = "true" ] \
+   && [[ " ${RUN_STEPS[*]:-} " == *" platform_modules "* ]] \
+   && [ -f "${_platform_deploy}" ]; then
     _ui_out="$(KUBESPRAY_INV_DIR="${KUBESPRAY_INV_DIR:-}" bash "${SCRIPT_DIR}/tools/k8s/cubestack-ui-url.sh" --wait 30 2>/dev/null || true)"
     if [ -n "${_ui_out}" ]; then
         echo "${_ui_out}"

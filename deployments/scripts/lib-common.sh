@@ -368,7 +368,7 @@ push_image_skopeo() {
     rm -f "${errf}"; return 1
 }
 
-# 大镜像 push 额外参数(36_dev_lab / 37_model_images 使用; 其他模块保持原行为):
+# 大镜像 push 额外参数(dev_lab / release model_images 使用; 其他模块保持原行为):
 #   IMAGE_PUSH_PARALLEL_LAYERS    单镜像内并发层数(1=串行; 默认 4)
 #   IMAGE_PUSH_PRECOMPUTE_DIGESTS 跳过 registry 已有层(默认 true)
 #   IMAGE_PUSH_RETRY_TIMES        skopeo 内部重试次数(默认 5; 0=不传)

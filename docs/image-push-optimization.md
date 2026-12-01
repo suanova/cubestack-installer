@@ -1,7 +1,8 @@
 # 大镜像 push 加速(model-collection)
 
-> 适用: `37_model_images.sh`(3 镜像 ≈33G)把离线 tar 推入
-> 集群内置 registry。本文记录瓶颈、已落地的优化、配置旋钮与 benchmark 方法。
+> 适用: 版本树 `modules/model_images.sh`(sglang/vllm-metax 离线 tar, 当前约 87G)把镜像推入
+> 集群内置 registry。本文记录瓶颈、已落地的优化、配置旋钮与 benchmark 方法
+> (推送原语仍在公共 installer 的 `lib-common.sh` 中, 由 release 模块复用)。
 > 相关: `container-image-mirror`(镜像同步)、`docs/ceph-rook.md`(registry 后端)。
 
 ## 1. 瓶颈(实测)
@@ -54,17 +55,18 @@
 > 或使用一个 scratch registry/临时 tag,不能用同一份已推内容反复测。
 
 ```bash
+# 以下命令在版本树根目录(含 modules/deploy.sh)执行。
 # 基线: 串行层 + 串行镜像
 sudo IMAGE_PUSH_PARALLEL_LAYERS=1 IMAGE_PUSH_PARALLEL_IMAGES=1 \
-  ./deploy-cluster.sh --steps model_images
+  ./modules/deploy.sh --steps model_images
 
 # 仅层并行
 sudo IMAGE_PUSH_PARALLEL_LAYERS=4 IMAGE_PUSH_PARALLEL_IMAGES=1 \
-  ./deploy-cluster.sh --steps model_images
+  ./modules/deploy.sh --steps model_images
 
 # 层 + 跨镜像并行(推荐)
 sudo IMAGE_PUSH_PARALLEL_LAYERS=4 IMAGE_PUSH_PARALLEL_IMAGES=2 \
-  ./deploy-cluster.sh --steps model_images
+  ./modules/deploy.sh --steps model_images
 
 # 观察:
 #   推送侧: top(skopeo/gzip CPU)、iftop/sar -n DEV(网络)、容器内 skopeo 日志;

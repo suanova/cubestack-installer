@@ -156,6 +156,8 @@ deployments/
 
 **模块 = `modules/<阶段>/NN_category_action.sh` 一个文件**,头部注释声明元数据(`MODULE/DESC/PHASE/DEFAULT/REPEAT/TOGGLE`),框架**自动发现**——新增模块只需放一个文件,无需改任何注册表/入口(详见 `docs/scripts-development-spec.md`)。
 
+**版本树私有平台层适配(2026-11-26)**:`03_addon/54_platform_modules.sh` 是私有版本树 `modules/deploy.sh`(自包含安装器,扁平布局)的适配层。全量部署时它先 `source`/`export` `cluster.conf` + `release.env`(含 `CLUSTER_CONF`/`CLUSTER_DEFAULTS_CONF`/`CUBESTACK_OFFLINE_ROOT`),再调用私有入口;私有 `modules/` 运行期只依赖自带的 `tools/lib/lib-common.sh`,不依赖 installer。调用前会 **find** 实际 `cubestack-operator.conf`(默认 `deployments/modules/config`,也支持版本树/其他挂载路径),把实际路径作为 `CUBESTACK_OPERATOR_CONF` 传给私有层;该文件保持随 `modules/config/` **独立分发,不建软链/副本**。公共发布树没有该目录时直接跳过;`--with-k8s`(仅基座)不会执行它,`--steps platform_modules` 可单独执行。
+
 ---
 
 ## 四、脚本如何调用(速览)
