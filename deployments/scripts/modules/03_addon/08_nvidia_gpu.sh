@@ -128,10 +128,15 @@ _driver_os_suffix() {
 #   pin 会覆盖 cluster.conf/镜像默认值; pin 落后于节点实际内核(如 6.8.0-151)时,
 #   只要材料/镜像源真的存在就不应被静态白名单卡死; 反之白名单命中但材料缺失也要 fail-fast。
 _driver_source_available() {  # <kernel> <os-suffix>
-    local _k="$1" _os="$2" _ref="nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}" _probe
+    local _k="$1" _os="$2" _ref="nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}" _probe _i
     if [ "${ONLINE_DEPLOY}" = "true" ]; then
         if [ -n "${_MIRROR}" ]; then _probe="${_MIRROR}/${_ref}"; else _probe="${_ref}"; fi
-        timeout 20 skopeo inspect --raw "docker://${_probe}" >/dev/null 2>&1
+        # Harbor/nvcr 偶发 TLS 握手超时(2026-12-01 实机) → 重试 3 次再判定不可用
+        for _i in 1 2 3; do
+            timeout 20 skopeo inspect --raw "docker://${_probe}" >/dev/null 2>&1 && return 0
+            sleep 2
+        done
+        return 1
     else
         [ -n "$(find_offline_tar "${_ref}" "*driver*${_k}-${_os}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)" ]
     fi
