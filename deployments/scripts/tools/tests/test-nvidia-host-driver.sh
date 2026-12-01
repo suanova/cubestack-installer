@@ -7,6 +7,7 @@
 # 覆盖:
 #   ① nvidia-smi -L 成功 → yes
 #   ①b 真实探测逻辑: nvidia-smi 失败/缺失 → no(不再用 /proc/driver/nvidia/version 兜底)
+#   ①c 旧版托管 shim(/usr/local/bin, 带标记)必须在探测前清理, 移除失败不判 yes
 #   ② 无驱动 → no
 #   ③ SSH 失败 → unknown(保守, 不当作 yes)
 #   ④ 模块: 宿主驱动可用时跳过预编译内核门禁, 只为需要的节点内核准备驱动镜像
@@ -35,6 +36,12 @@ if [ "${FAKE_SSH_EXEC:-0}" = "1" ]; then
     # 最后一个参数 = 远端脚本; 用受控 PATH 在本地执行, 真实走一遍探测分支
     for _last; do :; done
     PATH="${FAKE_EXEC_PATH:?}" exec /bin/bash -c "${_last}"
+fi
+if [ -n "${FAKE_SSH_DUMP:-}" ]; then
+    # 最后一个参数 = 远端脚本; 落盘供断言探测载荷(不执行)
+    for _last; do :; done
+    printf '%s\n' "${_last}" > "${FAKE_SSH_DUMP}"
+    exit 0
 fi
 printf '%s\n' "${FAKE_HOST_DRV:-no}"
 FAKE
@@ -76,6 +83,21 @@ _probe_exec() {   # _probe_exec <yes|no|missing>: 本地执行远端脚本, 验�
     )
 }
 
+_probe_dump() {   # 落盘真实发给远端的探测脚本(不执行)
+    (
+        export PATH="${TMP}/bin:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf"
+        export SSH_KEY="${TMP}/fake-key"
+        export FAKE_SSH_DUMP="${TMP}/remote-probe.sh"
+        rm -f "${FAKE_SSH_DUMP}"
+        set +u
+        # shellcheck disable=SC1090
+        source "${LIB}" >/dev/null 2>&1
+        node_host_nvidia_driver_works 10.0.0.1 root >/dev/null
+    )
+    cat "${TMP}/remote-probe.sh"
+}
+
 echo "== ① 宿主驱动可用 → yes =="
 chk "探测结果" "yes" "$(_probe yes)"
 
@@ -88,6 +110,24 @@ chk "无 nvidia-smi → no(不因 /proc 存在而误报)" "no" "$(_probe_exec mi
 chk "探测函数不再引用 /proc 兜底" "0" \
     "$(awk '/^node_host_nvidia_driver_works\(\) \{/{f=1} f{print} f&&/^\}$/{exit}' "${LIB}" \
         | grep -cF 'proc/driver/nvidia/version' || true)"
+
+echo "== ①c 探测前清理旧版托管 shim(2026-12-01 CodeRabbit) =="
+# 旧版 shim 在 /usr/local/bin(默认 PATH), 驱动根就绪时 nvidia-smi -L 会成功 →
+# 被误判为宿主驱动: 节点跳过预编译门禁/驱动准备, 且 shim 阶段因 GPU_HOST_DRIVER=yes 直接跳过,
+# 托管 shim 永远清理不掉。要求: 探测前移除带标记的托管文件, 原生/自定义文件不动。
+_probe_dump > "${TMP}/remote-probe.sh"
+chk_contains "探测载荷含托管 shim 标记检查" 'cubestack-nvidia-smi-shim' "${TMP}/remote-probe.sh"
+chk_contains "探测载荷定位默认 PATH 的旧版 shim" '_shim=/usr/local/bin/nvidia-smi' "${TMP}/remote-probe.sh"
+chk "托管 shim 移除后有二次复查(失败不判 yes)" "2" \
+    "$(grep -cF 'cubestack-nvidia-smi-shim' "${TMP}/remote-probe.sh")"
+_marker_line="$(grep -n 'cubestack-nvidia-smi-shim' "${TMP}/remote-probe.sh" | head -1 | cut -d: -f1)"
+_rm_line="$(grep -n 'rm -f' "${TMP}/remote-probe.sh" | head -1 | cut -d: -f1)"
+_probe_line="$(grep -n 'nvidia-smi -L' "${TMP}/remote-probe.sh" | head -1 | cut -d: -f1)"
+chk "仅带托管标记才移除(标记检查先于 rm)" "yes" \
+    "$([ -n "${_marker_line}" ] && [ -n "${_rm_line}" ] && [ "${_marker_line}" -lt "${_rm_line}" ] && echo yes || echo no)"
+chk "清理先于宿主驱动探测" "yes" \
+    "$([ -n "${_rm_line}" ] && [ -n "${_probe_line}" ] && [ "${_rm_line}" -lt "${_probe_line}" ] && echo yes || echo no)"
+unset _marker_line _rm_line _probe_line
 
 echo "== ② 无宿主驱动 → no =="
 chk "探测结果" "no" "$(_probe no)"

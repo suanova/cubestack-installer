@@ -25,13 +25,19 @@ init_remote_kubectl || exit 1
 NS="${NVIDIA_GPU_OPERATOR_NAMESPACE:-gpu-operator}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 SAMPLE_TAG="vectoradd-cuda12.5.0-ubuntu22.04"
-# 样例镜像引用按部署模式拼(与 08 模块口径一致): 离线=集群 registry mirrors; 在线=Harbor 前缀或 nvcr.io
+# 样例镜像引用按部署模式拼(与 08 模块口径一致): 离线=集群 registry mirrors;
+# 在线=Harbor 镜像前缀(默认), upstream/none/- 时回退 nvcr.io
 if [ "${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}" = "true" ]; then
-    if [ -n "${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
-        SAMPLE_REF="${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE%/}/nvcr.io/nvidia/k8s/cuda-sample:${SAMPLE_TAG}"
+    _online_base="${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
+    case "${_online_base}" in
+        upstream|none|-) _online_base="" ;;
+    esac
+    if [ -n "${_online_base}" ]; then
+        SAMPLE_REF="${_online_base%/}/nvcr.io/nvidia/k8s/cuda-sample:${SAMPLE_TAG}"
     else
         SAMPLE_REF="nvcr.io/nvidia/k8s/cuda-sample:${SAMPLE_TAG}"
     fi
+    unset _online_base
 else
     SAMPLE_REF="${REG_BASE}/mirrors/nvcr.io/nvidia/k8s/cuda-sample:${SAMPLE_TAG}"
 fi

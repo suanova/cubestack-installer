@@ -100,6 +100,6 @@ REGISTRY_ENABLED="${REGISTRY_ENABLED:-1}"               # 集群内置 Registry(
 # ---- 附加组件开关(阶段四; 参数见 defaults §4.x) ----
 # GPU Operator 统一命名 <vendor>_gpu: metax_gpu / nvidia_gpu / amd_gpu / t_head_gpu
 METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-true}"  # 沐曦 GPU Operator(默认启用; 见 4.1; --enable metax_gpu)
-NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-false}"  # NVIDIA GPU Operator(默认关; --enable nvidia_gpu; 见 4.7b)
+NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU Operator(默认启用; 显式 false 关闭; 离线树需含 nvidia-gpu-operator 物料; 见 4.7b)
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)

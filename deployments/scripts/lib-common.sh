@@ -1246,6 +1246,18 @@ load_config() {
     fi
     unset _ceph_pre_mon _ceph_pre_mgr _ceph_pre_rep _ceph_pre_min _ceph_pre_fd \
           _ceph_pre_mds _ceph_pre_std _ceph_pre_rgw
+    # NVIDIA GPU Operator 默认安装(2026-11-30 用户口径): 显式 false 才跳过;
+    # 存量 cluster.conf 未写该变量时也按 true 生效(cluster.conf 已先 source, false 优先)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭), 防止
+    # "调度按 1 启用、模块自检按 !=true 跳过"的分叉。
+    _nv_eff="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"
+    _nv_eff="${_nv_eff//[[:space:]]/}"
+    case "${_nv_eff,,}" in
+        true|1|yes|on) NVIDIA_GPU_OPERATOR_ENABLED="true" ;;
+        *)             NVIDIA_GPU_OPERATOR_ENABLED="false" ;;
+    esac
+    unset _nv_eff
+    export NVIDIA_GPU_OPERATOR_ENABLED
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -3977,6 +3989,11 @@ node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
 #     会保持加载到重启前, /proc 仍可读, 但宿主并没有可用的 pre-installed 驱动。这种假 yes
 #     会让安装器跳过预编译内核门禁/驱动镜像准备 → 重装时 driver DS ImagePullBackOff
 #     (2026-10-23 CodeRabbit)。
+#   ⚠ 旧版托管 shim(/usr/local/bin/nvidia-smi, 带 cubestack-nvidia-smi-shim 标记)位于默认 PATH,
+#     驱动根就绪时 `nvidia-smi -L` 会成功 → 被误判为宿主驱动: 节点既跳过预编译门禁/驱动准备,
+#     又因 shim 阶段按 GPU_HOST_DRIVER=yes 跳过而永远清理不掉。探测前先移除该托管文件;
+#     原生/自定义 nvidia-smi(无标记)保持不动; 移除失败时不能按 yes 判定
+#     (2026-12-01 CodeRabbit)。
 #   否则 → no; SSH 失败/不可达 → unknown
 # 用法: st="$(node_host_nvidia_driver_works <ip> [user])"
 # 前置: SSH_KEY 已设置
@@ -3985,6 +4002,16 @@ node_host_nvidia_driver_works() {
     _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
+        _shim=/usr/local/bin/nvidia-smi
+        if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
+            _sudo=""
+            [ "$(id -u)" -ne 0 ] && _sudo="sudo -n "
+            ${_sudo}rm -f "${_shim}" 2>/dev/null || true
+        fi
+        if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
+            echo no
+            exit 0
+        fi
         if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
             echo yes
         else
