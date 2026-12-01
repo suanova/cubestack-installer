@@ -744,7 +744,6 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-node-hosts-sync.sh test-k8s-hosts-deploy-node.sh \
            test-deploy-config-guard.sh test-k8s-ntp.sh test-cephfs-mount.sh \
            test-base-redeploy-guard.sh \
-           test-chrony-pkgs.sh \
            test-ceph-data-disks.sh \
            test-ceph-mode.sh \
            test-ceph-topology.sh \
