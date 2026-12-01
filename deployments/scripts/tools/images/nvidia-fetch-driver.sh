@@ -255,7 +255,13 @@ if [ "${DO_SEAL}" = "1" ] && [ "${DRY_RUN}" != "1" ]; then
     _root="$(dirname "${OFFLINE_DIR}")"
     _verifier="${REPO_ROOT}/deployments/scripts/tools/offline/verify-offline-files.sh"
     [ -f "${_verifier}" ] || { err "找不到校验器: ${_verifier}"; exit 1; }
-    _release="$(sed -n 's/^RELEASE_VERSION=//p' "${_root}/release.env" 2>/dev/null | head -1)"
+    # ⚠ 不能直接 `_release="$(sed ... release.env | head -1)"`: 文件缺失时 sed 非零,
+    #   pipefail + set -e 会在赋值处直接终止(sh -e 下无提示), 让下面的无 --release
+    #   分支永远不可达。先判存在, 再读; 读失败也按空值处理。
+    _release=""
+    if [ -f "${_root}/release.env" ]; then
+        _release="$(sed -n 's/^RELEASE_VERSION=//p' "${_root}/release.env" 2>/dev/null | head -1)" || true
+    fi
     say "重签版本树 ${_root}(release=${_release:-未知}; 本次新下载 ${_down} 个) ..."
     if [ -n "${_release}" ]; then
         bash "${_verifier}" --root "${_root}" --seal --force --update-success \
