@@ -105,12 +105,14 @@ fi
 # ③ 有卡判据(sysfs PCI vendor 0x1002 + display class, 或 /dev/kfd)
 say "[3/4] 探测 AMD 硬件 ..."
 GPU_HOSTS=()
+GPU_UNKNOWN=0
 for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ -n "${NODE_IP:-}" ] || continue
     _n="$(node_amd_gpu_pci_count "${NODE_IP}")"
     if [ "${_n}" = "unknown" ]; then
+        GPU_UNKNOWN=$((GPU_UNKNOWN+1))
         warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) AMD 探测不可用(SSH/权限?)"
     elif [ "${_n}" -gt 0 ] 2>/dev/null; then
         GPU_HOSTS+=("${NODE_HOSTNAME}")
@@ -119,6 +121,11 @@ done
 
 if [ "${#GPU_HOSTS[@]}" -eq 0 ]; then
     if [ "${FAIL}" = "1" ]; then
+        exit 1
+    fi
+    if [ "${GPU_UNKNOWN}" -gt 0 ]; then
+        err "AMD 探测不可用: ${GPU_UNKNOWN} 个节点无法确认是否有卡, 不能判定为'无卡集群'"
+        err "  → 检查 SSH/权限(或 NODES 配置)后重跑 verify_amd_gpu; 本次未验证"
         exit 1
     fi
     echo "---------------------------------------------"
@@ -176,12 +183,18 @@ if [ "${FAIL}" = "1" ]; then
     exit 1
 fi
 
-# 样例镜像预检(离线/在线 Harbour 前缀可查; 在线直连 docker.io 不做本地预检)
+# 样例镜像预检(离线/在线 Harbor 前缀可查; 在线直连 docker.io 不做本地预检)
 if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" != "true" ] \
    || [ -n "${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
-    if ! skopeo inspect --tls-verify=false --no-creds "docker://${SAMPLE_REF}" >/dev/null 2>&1; then
+    if ! command -v skopeo >/dev/null 2>&1; then
+        warn "  本机无 skopeo, 跳过样例镜像预检(直接尝试拉取; 失败会以 Pod 结果裁决)"
+    elif ! skopeo inspect --tls-verify=false --no-creds "docker://${SAMPLE_REF}" >/dev/null 2>&1; then
         warn "  验证样例镜像未就绪(跳过端到端样例): ${SAMPLE_REF}"
-        warn "    补料: 把 rocm-terminal tar 放入版本树 offline-files/amd-gpu-operator/"
+        if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" = "true" ]; then
+            warn "    在线模式: 确认 Harbor 前缀 ${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE} 已同步该镜像"
+        else
+            warn "    离线模式: 把 rocm-terminal tar 放入版本树 offline-files/amd-gpu-operator/"
+        fi
         ok "验证通过(组件 + allocatable): rocm-terminal 样例镜像缺失, 未跑真实算力样例"
         exit 0
     fi
@@ -221,8 +234,8 @@ for _i in $(seq 1 180); do   # ≤15min: 首次拉取 ~1.1GB 镜像
 done
 _logs="$( (SSH "${K} -n default logs ${POD} 2>/dev/null") || true )"
 if [ "${_phase}" = "Succeeded" ] \
-   && printf '%s' "${_logs}" | grep -q "ROCm available: True" \
-   && printf '%s' "${_logs}" | grep -q "DONE"; then
+   && [[ "${_logs}" == *"ROCm available: True"* ]] \
+   && [[ "${_logs}" == *"DONE"* ]]; then
     ok "  rocm-terminal: ROCm available: True(GPU 计算真实可用)"
 else
     err "  rocm-terminal 未通过(phase=${_phase:-未知}); 容器日志尾部:"

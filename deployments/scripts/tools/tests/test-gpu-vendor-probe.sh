@@ -31,11 +31,31 @@ mkdir -p "${TMP}/bin"
 cat > "${TMP}/bin/ssh" <<'FAKE'
 #!/bin/bash
 [ "${FAKE_SSH_FAIL:-0}" = "1" ] && exit 255
-printf '%s\n' "${FAKE_GPU_PROBE:-0 unknown}"
+# node_gpu_probe 通过 "WITH_AMD=1 bash -s" 请求第三字段;
+# 未请求时模拟旧契约(只输出前两字段)。
+case "$*" in
+    *WITH_AMD=1*)
+        printf '%s\n' "${FAKE_GPU_PROBE:-0 unknown unknown}" ;;
+    *)
+        printf '%s\n' "${FAKE_GPU_PROBE:-0 unknown}" | awk '{print $1, $2}' ;;
+esac
 FAKE
 chmod +x "${TMP}/bin/ssh"
 
-_probe() {   # _probe <gpu-probe fixture> [ssh-fail]
+_probe() {   # _probe <gpu-probe fixture> [ssh-fail] → 三字段(含 AMD)
+    (
+        export PATH="${TMP}/bin:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf"
+        export SSH_KEY="${TMP}/fake-key"
+        export FAKE_GPU_PROBE="$1"
+        export FAKE_SSH_FAIL="${2:-0}"
+        set +u
+        # shellcheck disable=SC1090
+        source "${LIB}" >/dev/null 2>&1
+        node_gpu_probe 10.0.0.1 root 1
+    )
+}
+_probe_legacy() {   # _probe_legacy <fixture> [ssh-fail] → 旧两字段契约
     (
         export PATH="${TMP}/bin:${PATH}"
         export CLUSTER_CONF="${TMP}/cluster.conf"
@@ -88,6 +108,10 @@ _pure 0 0 unknown; chk_rc "纯 CPU 判定" "1" "$?"
 echo "== ⑧ SSH 失败: 不判定纯 CPU =="
 chk "探测输出" "0 unknown unknown" "$(_probe '0 0 0' 1)"
 _pure 0 unknown unknown; chk_rc "纯 CPU 判定" "1" "$?"
+
+echo "== ⑨ 旧两字段契约兼容 =="
+chk "默认输出仅两字段" "2 0" "$(_probe_legacy '2 0 0')"
+chk "SSH 失败默认两字段" "0 unknown" "$(_probe_legacy '0 0 0' 1)"
 
 echo "== ⑦ 宿主驱动选择: PCI 状态未知必须回退容器驱动 =="
 MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"
