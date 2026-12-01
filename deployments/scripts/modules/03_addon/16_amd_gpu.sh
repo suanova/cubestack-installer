@@ -1,0 +1,623 @@
+#!/bin/bash
+# ============================================================
+# MODULE: amd_gpu
+# DESC: 部署 AMD GPU Operator(ROCm 官方)—— 离线=镜像集推入集群内置 registry + vendored
+#       chart 安装;在线=按 chart 定义(或 Harbor 镜像前缀)直接拉取。默认使用宿主 inbox 驱动。
+# PHASE: addon
+# DEFAULT: 0
+# REPEAT: 0
+# TOGGLE: AMD_GPU_OPERATOR_ENABLED
+# ALIAS: amd_gpu_operator
+# UNINSTALL: 1
+# REQUIRES: k8s_deploy k8s_registry
+# 说明:
+#   · 版本/开关全部来自 cluster.conf(AMD_GPU_* / ONLINE_DEPLOY_AMD_GPU_OPERATOR / REGISTRY_* / NODES),
+#     无硬编码; 版本变量由 versions/base.yaml 经 make sync-versions 生成。
+#   · 驱动策略(AMD_GPU_DRIVER_DEPLOY):
+#       auto(默认): 所有有卡节点 /dev/kfd 可用 → driver.enable=false + KMM 关闭(inbox);
+#                   任一有卡节点缺宿主驱动 → fail-fast, 给出「装宿主驱动」或「显式 kmm」两条路;
+#       inbox:      强制 driver.enable=false + KMM 关闭(缺宿主驱动仅告警, 由用户自行补);
+#       kmm:        启用 KMM(driver.enable=true), 要求 CERT_MANAGER_ENABLED=true 且
+#                   预编译驱动镜像 tag 已存在于 AMD_GPU_DRIVER_IMAGE; **不支持离线集群内构建**。
+#   · 离线 / 在线模式(对齐 NVIDIA 模块):
+#       false(默认/离线): 镜像集 = chart 渲染提取(tools/images/amd-chart-images.sh, 唯一来源)
+#             → 从离线 tar 推入集群内置 registry 的 mirrors/<上游域>/<路径>
+#             → 各组件 image/repository 覆写为集群 registry(节点只从 registry 拉);
+#       true(在线): 不推不搬; 若配置 AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE=<Harbor>/mirrors,
+#             所有镜像覆写为该前缀; 留空则按 chart 定义直连 docker.io(逃生口)。
+#   · chart: vendored 副本恒用(cubestack-addon/amd-gpu-operator/<tgz>+sha256 边车);
+#     AMD_GPU_OPERATOR_CHART_SYNC=auto 探测 rocm.github.io 可达 → online 比对刷新 / offline 纯本地。
+#   · NFD: NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
+#     否则 operator 自带 NFD(v0.18.3, 镜像在本集内)。
+#   · 支持边界(如实标注): DRA / test-runner / DCM / ANR(remediation) 默认关闭且未纳入离线镜像集;
+#     KMM 离线仅支持预编译驱动镜像, 集群内构建需外网包源; 无 AMD 卡集群走组件级快路径。
+# 数据源: cluster.conf (AMD_GPU_* / ONLINE_DEPLOY_AMD_GPU_OPERATOR / NFD_ENABLED /
+#         REGISTRY_* / NODES / SSH_KEY_NAME)
+# 用法:   sudo ./deploy-cluster.sh --steps amd_gpu
+# ============================================================
+set -euo pipefail
+
+# shellcheck source=lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
+load_config
+
+# 卸载分支(优雅覆盖): 位于 TOGGLE 检查之前(GPU 开关关掉也要能卸旧装)。
+# 序列: 存在性检查 → helm uninstall(尽力) → DeviceConfig/CRD → 命名空间。
+if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
+    init_remote_kubectl || exit 1
+    _ns="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+    _rel="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
+    _have=0
+    SSH "${K} -n ${_ns} get deploy ${_rel}-controller-manager --no-headers >/dev/null 2>&1" && _have=1
+    SSH "${K} get ns ${_ns} >/dev/null 2>&1" && _have=1
+    SSH "${K} get crd deviceconfigs.amd.com >/dev/null 2>&1" && _have=1
+    if [ "${_have}" = "0" ]; then
+        say "  AMD GPU Operator 不存在, 跳过"
+        exit 0
+    fi
+    if command -v helm >/dev/null 2>&1 && sync_kubeconfig >/dev/null 2>&1; then
+        say "  amd: helm uninstall ${_rel}(ns=${_ns})..."
+        helm uninstall "${_rel}" -n "${_ns}" --wait --timeout 180s >/dev/null 2>&1 \
+            || warn "  helm uninstall 未完成(残留由下方清理兜底)"
+    else
+        warn "  helm 不可用 / kubeconfig 同步失败 → 跳过 helm uninstall, 直接残留清理"
+    fi
+    say "  清理 DeviceConfig 与 CRD/命名空间残留(幂等)..."
+    # DeviceConfig 带 operator finalizer: 先显式摘除再有界删除, 防 CR 永久 Terminating。
+    SSH "${K} -n ${_ns} patch deviceconfig default --type=merge -p '{\"metadata\":{\"finalizers\":null}}' >/dev/null 2>&1" || true
+    SSH "timeout 30 ${K} -n ${_ns} delete deviceconfig default --ignore-not-found --wait=false >/dev/null 2>&1" || true
+    for _crd in deviceconfigs.amd.com remediationworkflowstatuses.amd.com \
+                modules.kmm.sigs.x-k8s.io nodemodulesconfigs.kmm.sigs.x-k8s.io; do
+        delete_crd_with_finalizer_cleanup "${_crd}"
+    done
+    # NFD CRD 仅删除 operator 自带 NFD 的那一套; 集群级 NFD(NFD_ENABLED=true)归 kubespray 所有。
+    if [ "${NFD_ENABLED:-false}" != "true" ]; then
+        for _crd in nodefeaturegroups.nfd.k8s-sigs.io nodefeaturerules.nfd.k8s-sigs.io \
+                    nodefeatures.nfd.k8s-sigs.io; do
+            delete_crd_with_finalizer_cleanup "${_crd}"
+        done
+    fi
+    SSH "${K} patch ns ${_ns} --type=merge -p '{\"metadata\":{\"finalizers\":null}}' >/dev/null 2>&1" || true
+    SSH "timeout 30 ${K} delete ns ${_ns} --ignore-not-found --force --grace-period=0 --wait=false >/dev/null 2>&1" </dev/null || true
+    ok "  AMD GPU Operator 已卸载"
+    say "  注: 节点侧残留(已加载的 amdgpu 模块至重启前、/etc/modprobe.d 黑名单、containerd 配置)"
+    say "      不在本分支清理范围 —— 详见 docs/amd-gpu-operator.md 卸载节"
+    exit 0
+fi
+
+# ---------------- 派生变量(全部来自 cluster.conf) ----------------
+NS="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+RELEASE="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
+CHART_VER="${AMD_GPU_OPERATOR_VERSION:-v1.5.1}"
+CHART_REF="${AMD_GPU_OPERATOR_CHART_REF:-gpu-operator-charts}"
+CHART_REPO="${AMD_GPU_OPERATOR_CHART_REPO:-https://rocm.github.io/gpu-operator}"
+CHART_DIR="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator"
+CHART_TGZ="${CHART_DIR}/gpu-operator-charts-${CHART_VER}.tgz"
+SYNC_MODE="${AMD_GPU_OPERATOR_CHART_SYNC:-auto}"
+ONLINE_DEPLOY="${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}"
+PLUGIN_VER="${AMD_GPU_DEVICE_PLUGIN_VERSION:-1.31.0.12}"
+NFD_TAG="${AMD_GPU_NFD_VERSION:-v0.18.3}"
+BUSYBOX_TAG="${AMD_GPU_BUSYBOX_TAG:-1.36}"
+ROCM_TERM_TAG="${AMD_GPU_ROCM_TERMINAL_TAG:-6.4}"
+DRIVER_MODE="${AMD_GPU_DRIVER_DEPLOY:-auto}"
+DRIVER_VERSION="${AMD_GPU_DRIVER_VERSION:-30.20.1}"
+DRIVER_IMAGE="${AMD_GPU_DRIVER_IMAGE:-}"
+ONLINE_IMAGE_BASE="${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
+OFFLINE_DIR="${AMD_GPU_OPERATOR_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/amd-gpu-operator}"
+REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
+REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
+IMG_TOOL="${SCRIPT_DIR}/tools/images/amd-chart-images.sh"
+VERIFY_SAMPLE="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+
+# 固定版本 + 组件开关(--set 同时喂"渲染提取"与"helm 安装", 保证推送集/运行引用零漂移)。
+_SET_PIN=(
+    --set "controllerManager.manager.image.tag=${CHART_VER}"
+    --set "deviceConfig.spec.commonConfig.initContainerImage=docker.io/library/busybox:${BUSYBOX_TAG}"
+    --set "deviceConfig.spec.commonConfig.utilsContainer.image=docker.io/rocm/gpu-operator-utils:${CHART_VER}"
+    --set "deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:${PLUGIN_VER}"
+    --set "deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-${PLUGIN_VER}"
+    --set "deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:${CHART_VER}"
+    --set "deviceConfig.spec.devicePlugin.enableDevicePlugin=true"
+    --set "deviceConfig.spec.devicePlugin.enableNodeLabeller=true"
+    --set "deviceConfig.spec.metricsExporter.enable=true"
+    --set "deviceConfig.spec.testRunner.enable=false"
+    --set "deviceConfig.spec.configManager.enable=false"
+    --set "deviceConfig.spec.draDriver.enable=false"
+    --set "deviceConfig.spec.remediationWorkflow.enable=false"
+    --set "remediation.enabled=false"
+    --set "node-feature-discovery.image.tag=${NFD_TAG}"
+)
+
+# ---------------- 镜像列表模式(AMD_LIST_IMAGES=true 仅打印备料清单, 不部署) ----------------
+if [ "${AMD_LIST_IMAGES:-false}" = "true" ]; then
+    [ -f "${CHART_TGZ}" ] || { err "chart 缺失: ${CHART_TGZ}(先在联网机 helm pull 并提交)"; exit 1; }
+    _nfd_bool=true
+    [ "${NFD_ENABLED:-false}" = "true" ] && _nfd_bool=false
+    echo "=============================================="
+    echo "AMD GPU Operator 所需镜像(chart ${CHART_VER}, device plugin ${PLUGIN_VER})"
+    echo "  组件镜像(chart 渲染提取, 唯一来源):"
+    bash "${IMG_TOOL}" "${CHART_TGZ}" \
+        "${_SET_PIN[@]}" \
+        --set "kmm.enabled=false" --set "kmm.watch=false" \
+        --set "node-feature-discovery.enabled=${_nfd_bool}" \
+        --set "deviceConfig.spec.driver.enable=false" \
+        | sed 's/^/    /'
+    echo "  验证样例镜像(verify 模块用):"
+    echo "    ${VERIFY_SAMPLE}"
+    echo "  KMM 可选镜像(AMD_GPU_DRIVER_DEPLOY=kmm 时由模块自动纳入):"
+    echo "    docker.io/rocm/kernel-module-management-operator:${CHART_VER}"
+    echo "    docker.io/rocm/kernel-module-management-webhook-server:${CHART_VER}"
+    echo "    docker.io/rocm/kernel-module-management-worker:${CHART_VER}"
+    echo "    docker.io/rocm/kernel-module-management-signimage:${CHART_VER}"
+    echo "=============================================="
+    echo "  备料: 版本树的 offline-files/amd-gpu-operator/(第三方镜像由 container-image-mirror 同步)"
+    echo "       (或 docker pull + docker save 至 ${OFFLINE_DIR}, tar 命名 <域>_<路径>_<tag>.tar)"
+    exit 0
+fi
+
+# ---- 开关 ----
+[ "${AMD_GPU_OPERATOR_ENABLED:-false}" = "true" ] \
+    || { say "AMD_GPU_OPERATOR_ENABLED=false, 跳过 AMD GPU Operator"; exit 0; }
+
+init_remote_kubectl || exit 1
+command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
+skopeo_require "amd_gpu"
+[ -f "${CHART_TGZ}" ] || { err "vendored chart 缺失: ${CHART_TGZ}"; exit 1; }
+
+# ---------------- [1/6] 前置检查 + AMD 卡探测 + 驱动裁决 ----------------
+say "[1/6] 前置检查(registry/集群/kubeconfig) + AMD 卡探测 ..."
+API_ENTRY_IP="$(api_entry_ip)" || exit 1
+ensure_hosts_entry "${REGISTRY_IP}" "${REGISTRY_DOMAIN}"
+ensure_hosts_entry "${API_ENTRY_IP}" "${API_DOMAIN}"
+# registry 直连端点自适应(与 NVIDIA 模块同款: VIP 抖动时降级 NodePort)
+_probe_reg() { curl -s -m 6 -o /dev/null "http://$1/v2/" 2>/dev/null; }
+if ! _probe_reg "${REG_DIRECT}"; then
+    _np="$( (SSH "${K}" -n kube-system get svc registry -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null) || true )"
+    if [ -n "${_np}" ] && _probe_reg "$(first_master_ip):${_np}"; then
+        warn "  registry VIP ${REG_DIRECT} 暂不可达(fabric 抖动), 已降级直连 NodePort: $(first_master_ip):${_np}"
+        REG_DIRECT="$(first_master_ip):${_np}"
+    fi
+fi
+unset -f _probe_reg
+wait_registry_ready "http://${REG_DIRECT}/v2/" \
+    || { err "集群内置 registry ${REG_DIRECT}/v2/ 不可达(检查 REGISTRY_* 与 k8s_registry 模块)"; exit 1; }
+SSH "${K} get nodes --no-headers >/dev/null 2>&1" \
+    || { err "无法访问集群(${FIRST_MASTER}); 检查 kubectl/集群状态"; exit 1; }
+sync_kubeconfig >/dev/null 2>&1 \
+    || { err "宿主机 kubeconfig 同步失败(admin.conf 下载失败?); helm 无法连集群"; exit 1; }
+ok "  前置检查通过(registry=${REG_DIRECT}, API=${API_DOMAIN}→${API_ENTRY_IP})"
+
+# AMD 卡探测: PCI vendor 0x1002 + class 0x03xxxx, 或 /dev/kfd(sysfs, 不依赖 rocm-smi)。
+# 同时取内核与 OS(KMM 预编译驱动 tag = ubuntu-<os>-<kernel>-<driverVersion>)。
+GPU_NODES=()          # "<hostname> <ip> <kernel> <osid>"
+declare -A GPU_HOST_DRIVER=()   # hostname -> yes/no/unknown
+AMD_UNKNOWN="0"
+for _line in "${NODES[@]:-}"; do
+    [ -z "${_line}" ] && continue
+    node_parse "${_line}"
+    [ -n "${NODE_IP:-}" ] || continue
+    _n="$(node_amd_gpu_pci_count "${NODE_IP}")"
+    if [ "${_n}" = "unknown" ]; then
+        AMD_UNKNOWN="1"
+        say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) AMD 探测不可用(SSH/权限?)"
+        continue
+    fi
+    if [ "${_n}" -gt 0 ] 2>/dev/null; then
+        _info="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+            "$(ssh_user_for_ip "${NODE_IP}")@${NODE_IP}" \
+            "k=\$(uname -r); . /etc/os-release 2>/dev/null; echo \"\$k \$VERSION_ID\"" 2>/dev/null || echo "unknown unknown")"
+        _kern="${_info%% *}"; _osid="${_info#* }"
+        _hostdrv="$(node_host_amd_driver_works "${NODE_IP}")"
+        GPU_HOST_DRIVER["${NODE_HOSTNAME}"]="${_hostdrv}"
+        if [ "${_hostdrv}" = "yes" ]; then
+            ok "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 检测到 ${_n} 个 AMD GPU(内核 ${_kern}, OS ${_osid}; /dev/kfd 可用)"
+        else
+            warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 检测到 ${_n} 个 AMD GPU(内核 ${_kern}, OS ${_osid}; /dev/kfd 不可用)"
+        fi
+        GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern} ${_osid}")
+    else
+        say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 AMD GPU"
+    fi
+done
+
+# 驱动裁决
+_DRIVER_RESOLVED="inbox"
+_KMM="false"
+_DRIVER_ENABLE="false"
+case "${DRIVER_MODE}" in
+    inbox)
+        if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+            for _gn in "${GPU_NODES[@]}"; do
+                _ghost="${_gn%% *}"
+                [ "${GPU_HOST_DRIVER[$_ghost]:-no}" = "yes" ] \
+                    || warn "  AMD_GPU_DRIVER_DEPLOY=inbox: 有卡节点 ${_ghost} 缺宿主驱动(/dev/kfd); 设备插件可能无法注册 GPU"
+            done
+        fi
+        ;;
+    kmm)
+        _DRIVER_RESOLVED="kmm"; _KMM="true"; _DRIVER_ENABLE="true"
+        [ -n "${DRIVER_IMAGE}" ] \
+            || { err "AMD_GPU_DRIVER_DEPLOY=kmm 需要 AMD_GPU_DRIVER_IMAGE(预编译/构建驱动镜像仓库, 不含 tag)"; exit 1; }
+        SSH "${K} get crd certificates.cert-manager.io >/dev/null 2>&1" \
+            && SSH "${K} get crd issuers.cert-manager.io >/dev/null 2>&1" \
+            || { err "KMM 需要 cert-manager: 未找到 certificates.cert-manager.io / issuers.cert-manager.io"; \
+                 err "  → 在 cluster.conf 设 CERT_MANAGER_ENABLED=true 并先完成 k8s addon; 或改用 AMD_GPU_DRIVER_DEPLOY=inbox"; exit 1; }
+        ok "  cert-manager CRD 已就绪(KMM webhook 依赖)"
+        if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+            for _gn in "${GPU_NODES[@]}"; do
+                read -r _ghost _gip _gkern _gosid <<< "${_gn}"
+                _tag="ubuntu-${_gosid}-${_gkern}-${DRIVER_VERSION}"
+                if skopeo inspect --tls-verify=false --no-creds "docker://${DRIVER_IMAGE}:${_tag}" >/dev/null 2>&1; then
+                    ok "  预编译驱动镜像存在: ${DRIVER_IMAGE}:${_tag}"
+                else
+                    err "  有卡节点 ${_ghost} 的预编译驱动镜像不存在: ${DRIVER_IMAGE}:${_tag}"
+                    err "  → 离线不支持 KMM 集群内构建(需外网包源); 请先在联网机构建并导入:"
+                    err "      skopeo copy --dest-tls-verify=false docker-archive:<driver.tar> docker://${DRIVER_IMAGE}:${_tag}"
+                    exit 1
+                fi
+            done
+        fi
+        ;;
+    auto)
+        if [ "${#GPU_NODES[@]}" -eq 0 ]; then
+            say "  未检测到 AMD 卡 → 组件级部署, 驱动模式 inbox(KMM 关闭)"
+        else
+            _miss=""
+            for _gn in "${GPU_NODES[@]}"; do
+                _ghost="${_gn%% *}"
+                [ "${GPU_HOST_DRIVER[$_ghost]:-no}" = "yes" ] || _miss="${_miss} ${_ghost}"
+            done
+            if [ -n "${_miss}" ]; then
+                err "  以下有卡节点缺宿主 AMD 驱动(/dev/kfd):${_miss}"
+                err "  → 二选一: ① 在节点安装 amdgpu 驱动(ROCm 官方 dkms)后重跑;"
+                err "            ② 显式 AMD_GPU_DRIVER_DEPLOY=kmm + AMD_GPU_DRIVER_IMAGE + cert-manager, 使用预编译驱动镜像"
+                exit 1
+            fi
+            ok "  所有有卡节点宿主驱动可用 → inbox(driver.enable=false, KMM 关闭)"
+        fi
+        ;;
+    *)
+        err "AMD_GPU_DRIVER_DEPLOY 仅支持 auto|inbox|kmm(当前=${DRIVER_MODE})"; exit 1 ;;
+esac
+
+# NFD: 集群级 NFD 优先; 否则用 chart 自带 NFD(v0.18.3)。
+_NFD_BOOL="true"; _SET_NFD=()
+if [ "${NFD_ENABLED:-false}" = "true" ]; then
+    _NFD_BOOL="false"
+    say "  检测到集群级 NFD(NFD_ENABLED=true): operator 内嵌 NFD 关闭"
+    SSH "${K} get crd nodefeaturerules.nfd.k8s-sigs.io >/dev/null 2>&1" \
+        || warn "  ⚠ 未找到 NodeFeatureRule CRD: 集群级 NFD 可能未就绪, AMD 节点标签会缺失"
+else
+    say "  使用 operator 自带 NFD(v${NFD_TAG#v}); 集群 NFD_ENABLED=false"
+fi
+_SET_NFD=( --set "node-feature-discovery.enabled=${_NFD_BOOL}" )
+
+_SET_KMM=( --set "kmm.enabled=${_KMM}" --set "kmm.watch=${_KMM}" )
+_SET_DRIVER=( --set "deviceConfig.spec.driver.enable=${_DRIVER_ENABLE}" --set "deviceConfig.spec.driver.blacklist=false" )
+if [ "${_DRIVER_RESOLVED}" = "kmm" ]; then
+    _SET_DRIVER+=(
+        --set "deviceConfig.spec.driver.version=${DRIVER_VERSION}"
+        --set "deviceConfig.spec.driver.image=${DRIVER_IMAGE}"
+    )
+fi
+
+# chart 同步模式(auto 探测 rocm.github.io)
+_rocm_reachable() {
+    local code
+    code="$(curl -s -o /dev/null -m 6 -w '%{http_code}' "https://rocm.github.io/gpu-operator/index.yaml" 2>/dev/null || true)"
+    [ -n "${code}" ] && [ "${code}" != "000" ]
+}
+case "${SYNC_MODE}" in
+    auto)    if _rocm_reachable; then _MODE=online; else _MODE=offline; fi ;;
+    online|offline) _MODE="${SYNC_MODE}" ;;
+    *) err "AMD_GPU_OPERATOR_CHART_SYNC 仅支持 auto|online|offline(当前=${SYNC_MODE})"; exit 1 ;;
+esac
+unset -f _rocm_reachable
+
+# 镜像源前缀:
+#   离线            → ${REG_BASE}/mirrors(第三方镜像仓库路径 = mirrors/<上游注册域>/<路径>)
+#   在线 + BASE     → ${ONLINE_IMAGE_BASE}(Harbor 镜像前缀, 同一布局)
+#   在线 无 BASE    → 空(chart 定义 docker.io / registry.k8s.io, 不覆盖)
+if [ "${ONLINE_DEPLOY}" = "true" ]; then
+    _MIRROR="${ONLINE_IMAGE_BASE}"
+else
+    _MIRROR="${REG_BASE}/mirrors"
+fi
+
+# ---------------- [2/6] chart 离线副本就绪(在线则按 sha256 比对刷新) ----------------
+say "[2/6] chart 离线副本就绪(sync=${SYNC_MODE} → ${_MODE})..."
+helm_chart_ensure "${RELEASE}" "${CHART_TGZ}" "${CHART_VER}" "${_MODE}" \
+    "${CHART_REF}" "${CHART_REPO}" sha256 || exit 1
+ok "  chart 就绪: $(basename "${CHART_TGZ}")(本地副本, 部署恒用它)"
+
+# ---------------- [3/6] 镜像集构造 + 推送(离线)/跳过(在线) ----------------
+say "[3/6] 构造镜像集(渲染提取)..."
+SRC_IMAGES=()
+while IFS= read -r _l; do
+    [ -n "${_l}" ] && SRC_IMAGES+=("${_l}")
+done < <( bash "${IMG_TOOL}" "${CHART_TGZ}" \
+            "${_SET_PIN[@]}" "${_SET_KMM[@]}" "${_SET_NFD[@]}" "${_SET_DRIVER[@]}" )
+SRC_IMAGES+=("${VERIFY_SAMPLE}")
+[ "${#SRC_IMAGES[@]}" -gt 0 ] || { err "镜像集为空(chart 渲染失败? 手工确认: bash ${IMG_TOOL} ${CHART_TGZ})"; exit 1; }
+say "  镜像集共 ${#SRC_IMAGES[@]} 个:"
+for _img in "${SRC_IMAGES[@]}"; do say "    ${_img}"; done
+
+if [ "${ONLINE_DEPLOY}" = "true" ]; then
+    say "[3/6] 在线部署: 跳过镜像推送 —— 按 chart 定义${_MIRROR:+ / 前缀 ${_MIRROR}}拉取"
+else
+    say "[3/6] 推送镜像 → ${REG_BASE}/mirrors/**(节点只从集群 registry 拉)..."
+    _N_PUSH=0; _N_SKIP=0; _N_WARN=0
+    for _img in "${SRC_IMAGES[@]}"; do
+        _path="${_img%%:*}"                 # docker.io/rocm/gpu-operator
+        _tag="${_img##*:}"
+        _repo_dir="$(dirname "${_path}")"   # docker.io/rocm
+        _repo_name="$(basename "${_path}")" # gpu-operator
+        _pr="${REG_DIRECT}/mirrors/${_repo_dir}"
+        _dst="docker://${_pr}/${_repo_name}:${_tag}"
+        if reg_has_tag "${_pr}" "${_repo_name}" "${_tag}"; then
+            _N_SKIP=$((_N_SKIP+1)); continue
+        fi
+        _tar="$(find_offline_tar "${_img}" "*${_repo_name}*${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+        _pushed=0
+        if [ -n "${_tar}" ]; then
+            say "  推 ${_img} ← $(basename "${_tar}")"
+            if push_image_skopeo "docker-archive:${_tar}" "${_dst}" >/dev/null 2>&1; then _pushed=1; fi
+        fi
+        if [ "${_pushed}" = "0" ]; then
+            # 本地 docker 名兼容: 上游全名 / docker.io 去掉后的名字 / library 官方镜像短名
+            _local_names=("${_img}" "${_img#docker.io/}")
+            case "${_img}" in docker.io/library/*) _local_names+=("${_img#docker.io/library/}") ;; esac
+            for _ln in "${_local_names[@]}"; do
+                _local="$(sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -Fx "${_ln}" | head -1 || true)"
+                [ -n "${_local}" ] || continue
+                _tmp="/tmp/amd-gpu-op-$$.tar"
+                say "  推 ${_img} ← 本地 docker(${_local})"
+                if sudo docker save "${_local}" -o "${_tmp}" >/dev/null 2>&1 \
+                   && push_image_skopeo "docker-archive:${_tmp}" "${_dst}" >/dev/null 2>&1; then _pushed=1; fi
+                rm -f "${_tmp}"
+                break
+            done
+        fi
+        if [ "${_pushed}" = "0" ] && [ "${_MODE}" = "online" ]; then
+            say "  推 ${_img} ← 上游直拉(chart-online)"
+            push_image_skopeo "docker://${_img}" "${_dst}" >/dev/null 2>&1 && _pushed=1 || true
+        fi
+        if [ "${_pushed}" = "1" ]; then
+            _N_PUSH=$((_N_PUSH+1))
+        else
+            if [ "${_img}" = "${VERIFY_SAMPLE}" ]; then
+                _N_WARN=$((_N_WARN+1))
+                warn "  验证样例镜像未就绪(verify_amd_gpu 的端到端步会跳过): ${_img}"
+                warn "    补料: 把镜像 tar 放入版本树的 ${OFFLINE_DIR}/"
+            else
+                err "镜像推送失败: ${_img}"
+                err "  可用源都不成立(离线 tar 缺 + 本地 docker 无${_MODE:+ + 上游不可达})"
+                err "  修法: ① 检查版本树 offline-files/amd-gpu-operator/ 是否完整"
+                err "        ② 或把 ${_img} 手工 pull/save 到 ${OFFLINE_DIR}/ 后重跑"
+                exit 1
+            fi
+        fi
+    done
+    ok "  镜像就绪: 新推 ${_N_PUSH} 个, 已在 registry 跳过 ${_N_SKIP} 个${_N_WARN:+ , 未就绪 ${_N_WARN} 个(见告警)}"
+fi
+
+# ---------------- 安装用镜像覆写(与提取同参 + 镜像前缀) ----------------
+_SET_MIRROR=( --set "controllerManager.manager.imagePullPolicy=IfNotPresent" )
+if [ -n "${_MIRROR}" ]; then
+    _SET_MIRROR+=(
+        --set "controllerManager.manager.image.repository=${_MIRROR}/docker.io/rocm/gpu-operator"
+        --set "deviceConfig.spec.commonConfig.initContainerImage=${_MIRROR}/docker.io/library/busybox:${BUSYBOX_TAG}"
+        --set "deviceConfig.spec.commonConfig.utilsContainer.image=${_MIRROR}/docker.io/rocm/gpu-operator-utils:${CHART_VER}"
+        --set "deviceConfig.spec.devicePlugin.devicePluginImage=${_MIRROR}/docker.io/rocm/k8s-device-plugin:${PLUGIN_VER}"
+        --set "deviceConfig.spec.devicePlugin.nodeLabellerImage=${_MIRROR}/docker.io/rocm/k8s-device-plugin:labeller-${PLUGIN_VER}"
+        --set "deviceConfig.spec.metricsExporter.image=${_MIRROR}/docker.io/rocm/device-metrics-exporter:${CHART_VER}"
+    )
+    if [ "${_NFD_BOOL}" = "true" ]; then
+        _SET_MIRROR+=(
+            --set "node-feature-discovery.image.repository=${_MIRROR}/registry.k8s.io/nfd/node-feature-discovery"
+        )
+    fi
+    if [ "${_KMM}" = "true" ]; then
+        _SET_MIRROR+=(
+            --set "kmm.controller.manager.image.repository=${_MIRROR}/docker.io/rocm/kernel-module-management-operator"
+            --set "kmm.controller.manager.image.tag=${CHART_VER}"
+            --set "kmm.webhookServer.image.repository=${_MIRROR}/docker.io/rocm/kernel-module-management-webhook-server"
+            --set "kmm.webhookServer.image.tag=${CHART_VER}"
+            --set "kmm.controller.manager.env.relatedImageWorker=${_MIRROR}/docker.io/rocm/kernel-module-management-worker:${CHART_VER}"
+            --set "kmm.controller.manager.env.relatedImageSign=${_MIRROR}/docker.io/rocm/kernel-module-management-signimage:${CHART_VER}"
+        )
+    fi
+fi
+_ALL_SET=( "${_SET_PIN[@]}" "${_SET_KMM[@]}" "${_SET_NFD[@]}" "${_SET_DRIVER[@]}" "${_SET_MIRROR[@]}" )
+
+# ---------------- [4/6] CRD 预应用(chart crds/, SSA 幂等) ----------------
+say "[4/6] 应用 chart 内 CRD(crds/ 目录)..."
+_WORK="$(mktemp -d)"
+trap 'rm -rf "${_WORK}"' EXIT
+tar -xzf "${CHART_TGZ}" -C "${_WORK}"
+CRD_DIR="$(find "${_WORK}" -maxdepth 2 -type d -name crds | head -1 || true)"
+if [ -n "${CRD_DIR}" ] && ls "${CRD_DIR}"/*.yaml >/dev/null 2>&1; then
+    for _crd in "${CRD_DIR}"/*.yaml; do
+        if cat "${_crd}" | SSH "${K} apply --server-side --force-conflicts -f -" >/dev/null 2>&1; then
+            ok "  CRD 已应用: $(basename "${_crd}")"
+        else
+            err "CRD apply 失败: $(basename "${_crd}")"; exit 1
+        fi
+    done
+else
+    warn "  chart 内未找到 crds/ 目录(跳过; chart 结构异常?)"
+fi
+
+# ---------------- [5/6] helm upgrade --install ----------------
+say "[5/6] helm upgrade --install ${RELEASE} → ${NS} ..."
+SSH "${K} get ns ${NS} >/dev/null 2>&1 || ${K} create namespace ${NS} >/dev/null 2>&1" || true
+SSH "${K} label ns ${NS} pod-security.kubernetes.io/enforce=privileged --overwrite >/dev/null 2>&1" || true
+helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
+    --namespace "${NS}" --create-namespace \
+    "${_ALL_SET[@]}" \
+    --wait --timeout 300s \
+    || warn "  helm 安装/等待超时(资源可能已创建, 继续等待; 排查: helm status ${RELEASE} -n ${NS})"
+
+# ---------------- [6/6] 就绪等待 + 活体自检 + 登记 ----------------
+say "[6/6] 等待组件就绪 ..."
+SSH "${K} -n ${NS} rollout status deployment/${RELEASE}-controller-manager --timeout=180s" >/dev/null 2>&1 \
+    || SSH "${K} -n ${NS} rollout status deployment/${RELEASE} --timeout=180s" >/dev/null 2>&1 \
+    || warn "  operator Deployment 未在 180s 内就绪(继续; 端到端验证会给确切状态)"
+
+if [ "${_NFD_BOOL}" = "true" ]; then
+    _nfd_ok=0
+    for _i in $(seq 1 36); do
+        _nfd_ok="$( (SSH "${K}" -n "${NS}" get ds --no-headers 2>/dev/null) || true )"$'\n'
+        _nfd_ok="$(printf '%s' "${_nfd_ok}" | awk '/node-feature-discovery-worker/ && $2>0 && $2==$4 {n++} END{print n+0}')"
+        [ "${_nfd_ok:-0}" -ge 1 ] && break
+        sleep 5
+    done
+    [ "${_nfd_ok:-0}" -ge 1 ] && ok "  NFD worker DaemonSet 就绪" \
+        || warn "  NFD worker DaemonSet 未在 180s 内 Ready(检查: kubectl -n ${NS} get ds,pods)"
+fi
+
+# 有卡节点等待 NFD 标签(DeviceConfig selector 依赖)
+if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+    _labeled=0
+    for _i in $(seq 1 36); do
+        _labeled="$( (SSH "${K} get nodes -l feature.node.kubernetes.io/amd-gpu=true -o name 2>/dev/null | head -1") || true )"
+        [ -n "${_labeled}" ] && break
+        sleep 5
+    done
+    if [ -n "${_labeled}" ]; then
+        ok "  NFD 已为有卡节点打上 amd-gpu 标签(${_labeled})"
+    else
+        warn "  未在 180s 内看到 feature.node.kubernetes.io/amd-gpu=true 标签(DeviceConfig 可能 NoMatchingNodes)"
+        warn "    排查: kubectl -n ${NS} get ds,pods; kubectl get nodefeaturerules"
+    fi
+fi
+
+# DeviceConfig 状态(Ready=True 或 无卡时的 NoMatchingNodes 都算预期)
+_dc_name="default"
+_dc_json=""
+for _i in $(seq 1 60); do
+    _dc_json="$( (SSH "${K}" -n "${NS}" get deviceconfig "${_dc_name}" -o json 2>/dev/null) || true )"
+    [ -n "${_dc_json}" ] && break
+    sleep 5
+done
+_dc_state=""
+if [ -n "${_dc_json}" ]; then
+    _dc_state="$(printf '%s' "${_dc_json}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+for c in (d.get("status", {}) or {}).get("conditions", []) or []:
+    if c.get("type") == "Ready":
+        print(str(c.get("status", "")) + " " + str(c.get("reason", "")))
+        break
+')"
+fi
+if [ "${_dc_state%% *}" = "True" ]; then
+    ok "  DeviceConfig ${_dc_name} 状态: Ready"
+elif [ "${_dc_state#* }" = "NoMatchingNodes" ]; then
+    if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+        warn "  DeviceConfig ${_dc_name}: NoMatchingNodes(有 AMD 卡但标签未就绪; verify 会复核)"
+    else
+        ok "  DeviceConfig ${_dc_name}: NoMatchingNodes(集群无 AMD 卡, 预期)"
+    fi
+else
+    warn "  DeviceConfig ${_dc_name} 状态: ${_dc_state:-未知}(未 Ready; 排查: kubectl -n ${NS} describe deviceconfig ${_dc_name})"
+fi
+
+# 活体 CR 镜像前缀自检 + 纠偏(在线↔离线切换后 CR 可能残留旧前缀)
+if [ -n "${_MIRROR}" ] && [ -n "${_dc_json}" ]; then
+    _patch_file="/tmp/amd-gpu-operator-cr-patch.$$.json"
+    _changed="$(printf '%s' "${_dc_json}" | python3 -c '
+import json, sys
+base = sys.argv[1].rstrip("/")
+outfile = sys.argv[2]
+known = ("docker.io", "quay.io", "registry.k8s.io", "gcr.io")
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print(""); sys.exit(0)
+spec = d.get("spec", {})
+ch = []
+def norm(v):
+    for up in known:
+        idx = v.find(up + "/")
+        if idx >= 0:
+            return base + "/" + v[idx:]
+    return None
+def walk(o, p):
+    if isinstance(o, dict):
+        for k, v in list(o.items()):
+            if (k == "repository" or k.endswith("Image")) and isinstance(v, str) and v:
+                nv = norm(v)
+                if nv is not None and nv != v:
+                    ch.append("/".join(p + [k])); o[k] = nv
+            else:
+                walk(v, p + [k])
+    elif isinstance(o, list):
+        for i, x in enumerate(o):
+            walk(x, p + [str(i)])
+walk(spec, [])
+if ch:
+    open(outfile, "w").write(json.dumps({"spec": spec}))
+print(" ".join(ch))
+' "${_MIRROR}" "${_patch_file}" 2>/dev/null || true)"
+    if [ -n "${_changed}" ]; then
+        warn "  CR 镜像前缀漂移(残留旧值): ${_changed}"
+        say "  → kubectl patch 纠偏为 ${_MIRROR}/** ..."
+        if SSH "${K}" -n "${NS}" patch deviceconfig "${_dc_name}" --type=merge --patch-file=/dev/stdin < "${_patch_file}" >/dev/null 2>&1; then
+            ok "  CR 已纠偏(operator 将按新前缀滚动组件)"
+        else
+            warn "  CR 纠偏失败(手工: kubectl -n ${NS} get deviceconfig ${_dc_name} -o yaml; 期望前缀 ${_MIRROR})"
+        fi
+    else
+        ok "  CR 镜像前缀自检通过(全部指向 ${_MIRROR}/**)"
+    fi
+    rm -f "${_patch_file}"
+fi
+
+# GPU 资源(有卡时等设备插件注册)
+if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+    _gpu_allocatable() {
+        (SSH "${K} get nodes -o json 2>/dev/null || true") | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    for n in d["items"]:
+        g=n["status"]["allocatable"].get("amd.com/gpu")
+        if g: print(n["metadata"]["name"], g)
+except Exception: pass'
+    }
+    GPU_ALLOC=""
+    for _gpui in $(seq 1 60); do
+        GPU_ALLOC="$(_gpu_allocatable)"
+        [ -n "${GPU_ALLOC}" ] && break
+        [ "${_gpui}" -lt 60 ] && sleep 5
+    done
+    unset -f _gpu_allocatable
+    if [ -n "${GPU_ALLOC}" ]; then
+        ok "  节点已发现 GPU 资源(amd.com/gpu allocatable):"
+        echo "${GPU_ALLOC}" | sed 's/^/    /'
+    else
+        warn "  暂未发现 amd.com/gpu allocatable(设备插件注册有秒级~分钟级时延; 稍后复查)"
+        warn "    复查: kubectl get nodes -o json | grep -A2 'amd.com/gpu' / --steps verify_amd_gpu"
+    fi
+fi
+
+echo "---------------------------------------------"
+if [ "${#GPU_NODES[@]}" -gt 0 ]; then
+    ok "AMD GPU Operator 部署完成(检测到 ${#GPU_NODES[@]} 个有卡节点)"
+elif [ "${AMD_UNKNOWN}" = "1" ]; then
+    ok "AMD GPU Operator 部署完成(部分节点 AMD 探测不可用, 未判定纯 CPU; 组件级就绪)"
+else
+    ok "AMD GPU Operator 部署完成(纯 CPU 集群: 组件级就绪; 插入 AMD 卡后重跑本模块或 verify 复查)"
+fi
+echo "  namespace:   ${NS}"
+echo "  部署模式:    $([ "${ONLINE_DEPLOY}" = "true" ] && echo "在线(按 chart 定义${_MIRROR:+ / ${_MIRROR}})恒拉" || echo "离线(镜像已推 ${REG_BASE}/mirrors/**)")"
+echo "  驱动:        ${_DRIVER_RESOLVED}$([ "${_DRIVER_RESOLVED}" = "kmm" ] && echo "(KMM, 驱动 ${DRIVER_VERSION}, 镜像仓库 ${DRIVER_IMAGE})" || echo "(driver.enable=false, 使用宿主 amdgpu)")"
+echo "  资源查看:    kubectl -n ${NS} get pods,ds; kubectl -n ${NS} get deviceconfig ${_dc_name}"
+echo "  端到端验证:  sudo ./deploy-cluster.sh --steps verify_amd_gpu"
+echo "  卸载:        cluster-teardown 反序优雅卸载, 或 helm uninstall ${RELEASE} -n ${NS}"
+
+# 优雅覆盖登记(仅安装路径到达此处)
+record_installed_component "amd_gpu"
