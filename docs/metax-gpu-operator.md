@@ -109,7 +109,7 @@ deployments/
 > `lib-common.sh` 在 `load_config` 中派生(需要时在 `cluster.conf` 写同名变量覆盖)。关键项:
 
 ```bash
-METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-true}}"    # 总开关(新名), **默认 true**(见 cluster.conf.example); 旧名 GPU_OPERATOR_ENABLED 仍识别
+METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-true}"    # 总开关,**默认 true**(见 cluster.conf.example)
 # 命令与模块统一用 metax_gpu(旧别名 gpu_operator 兼容): 全量/--steps/--enable 均可
 METAX_VERSION="${METAX_VERSION:-0.15.3}"                 # 版本(决定包名/镜像 tag/Chart)
 METAX_OFFLINE_DIR="${METAX_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/metax-gpu}"

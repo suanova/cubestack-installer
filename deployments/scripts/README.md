@@ -103,7 +103,7 @@ deployments/scripts/
 │       ├── 03_ceph_csi.sh     #    Ceph CSI: rbd-pool+StorageClass ceph-block, 可选 CephFS/RGW(P1-7, CEPH_CSI_ENABLED)
 │       ├── 04_local_path.sh   #    local-path-provisioner 就绪检查(可选, LOCAL_PATH_ENABLED)
 │       ├── 05_k8s_registry.sh #    集群内内置 registry addon(REGISTRY_ENABLED; 后端可用 ceph-block 替代 local-path)
-│       ├── 06_metax_gpu.sh    #    沐曦 GPU Operator(P1-5, METAX_GPU_ENABLED; 旧名 GPU_OPERATOR_ENABLED 兼容)
+│       ├── 06_metax_gpu.sh    #    沐曦 GPU Operator(P1-5, METAX_GPU_ENABLED)
 │       ├── 08_nvidia_gpu.sh   #    NVIDIA GPU Operator(NVIDIA_GPU_OPERATOR_ENABLED)
 │       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)

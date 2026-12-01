@@ -128,7 +128,7 @@ $(_component_meta_list stub)
   --with-k8s            仅部署 kubespray 基座: k8s_deploy + kubespray 内置 addon(metallb/local-path/registry)
                         不含任何 operator(跳过全部 operator)
   --with-cubestack      全量部署: = 基座 + cluster.conf 中 XXX_ENABLED=true 的 operator(以 cluster.conf 为主)
-                        (如设 METAX_GPU_ENABLED=true 即部署 metax_gpu; 旧名 GPU_OPERATOR_ENABLED 仍识别)
+                        (如设 METAX_GPU_ENABLED=true 即部署 metax_gpu)
   --with-scale          仅执行 k8s_scale 扩容模块(不连带 operator/已部署组件): 登录首个 master 核对
                         实际集群节点 → 自动 diff 新节点(新节点先写入 cluster.conf)→ 仅对新节点
                         环境准备/装包/NTP/registry → 更新 inventory(new_node 组)→ cubestack-offline scale
