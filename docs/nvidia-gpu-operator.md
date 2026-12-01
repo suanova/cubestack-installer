@@ -27,8 +27,10 @@
 ## 2. 前置条件
 
 - 集群由本仓库部署完成(k8s_deploy + k8s_registry 可达); 节点 **Ubuntu 22.04 / 24.04 x86_64**;
-- GPU 节点内核×OS 必须在 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 白名单内(模块自动门禁, 不覆盖即报错);
-- 离线部署需先备料镜像(见 §3.1); 在线部署需节点可达 nvcr.io(或经 Harbor 镜像)。
+- GPU 节点内核×OS 必须有**实际可获取**的预编译驱动(离线=tar 在 offline-dir; 在线=Harbor/上游有镜像;
+  版本树 pin 的 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 只是声明, 落后时告警不误杀);
+- 离线部署需先备料镜像(见 §3.1/§5.1; 可用 `nvidia-fetch-driver.sh` 按内核自动下载); 在线部署节点需可达
+  Harbor mirrors 或 nvcr.io。
 
 ## 3. 离线安装(默认, full air-gap)
 
@@ -37,6 +39,9 @@
 #    images/gpu.yaml 声明 nvcr.io/** 与 registry.k8s.io/nfd/**(NFD)。
 # ② 离线 tar 由版本树提供(约 3.4GB, 驱动占大头; 含内核覆盖预检):
 ls <root>/<version>/offline-files/nvidia-gpu-operator/*.tar
+#    驱动 tar 缺失时按节点内核自动下载(联网备料机; 下载后重签版本树):
+deployments/scripts/tools/images/nvidia-fetch-driver.sh \
+  --from-nodes deployments/config/cluster.conf --seal
 
 # ③ 默认随全量部署安装(NVIDIA_GPU_OPERATOR_ENABLED=true; 显式 false 才跳过)
 sudo ./deploy-cluster.sh --steps nvidia_gpu     # 单跑 NVIDIA operator
@@ -121,7 +126,19 @@ NGC `nvcr.io/nvidia/driver` 已发布 ubuntu24.04 预编译驱动(分支 595, 6.
 | `nvcr.io/nvidia/driver:580-6.8.0-136-generic-ubuntu24.04` | 580 分支备选 |
 
 NGC 还覆盖 `595-6.8.0-{124,134,136,137,147,149,151}-generic-ubuntu24.04`(截至 2026-11-30)。
-备料(联网机):
+备料(联网机, 推荐按节点内核自动下载):
+
+```bash
+# 直接探测 cluster.conf 的 GPU 节点内核×OS, 下载匹配 tar 并重签版本树:
+deployments/scripts/tools/images/nvidia-fetch-driver.sh \
+  --from-nodes deployments/config/cluster.conf --seal
+# 或指定内核(单节点/离线备料):
+deployments/scripts/tools/images/nvidia-fetch-driver.sh \
+  --kernel 6.8.0-136-generic --os ubuntu24.04 \
+  --offline-dir deployments/offline-files/nvidia-gpu-operator --seal
+```
+
+手工等价命令:
 
 ```bash
 skopeo copy --override-arch amd64 --override-os linux \

@@ -345,6 +345,8 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
             else
                 err "  → 镜像存在: 拉取 nvcr.io_nvidia_driver_${DRIVER_BRANCH}-${_gk}-${_gos}.tar 放入 ${OFFLINE_DIR}/,"
                 err "            并重签版本树(verify-offline-files.sh --root <树根> --seal --force --update-success);"
+                err "            或自动备料(按内核下载): deployments/scripts/tools/images/nvidia-fetch-driver.sh"
+                err "              --kernel ${_gk} --os ${_gos} --offline-dir ${OFFLINE_DIR} --seal"
             fi
             err "  → 镜像不存在: 把节点启动到白名单内核(${KERNELS}), 或按 docs/nvidia-gpu-operator.md §5 自制带包驱动镜像;"
             err "  → ⚠ 不要把未覆盖内核直接写进白名单 —— 没有对应 tar/镜像时 operator 必然 ImagePullBackOff"
