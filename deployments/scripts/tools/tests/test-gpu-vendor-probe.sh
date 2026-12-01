@@ -1,15 +1,17 @@
 #!/bin/bash
 # ============================================================
 # test-gpu-vendor-probe.sh — GPU 厂商探测 / "纯 CPU"判定离线回归
-# 背景(2026-10-22 用户口径): 只有 NVIDIA 与沐曦 GPU **都未检测到** 才允许提示
+# 背景(2026-10-22 用户口径): 只有 NVIDIA、沐曦、AMD GPU **都未检测到** 才允许提示
 #   "纯 CPU 环境"; 任一厂商有卡都不能称为纯 CPU。
 # 覆盖:
-#   ① NVIDIA only(2 0)      → 非纯 CPU
-#   ② 沐曦 only(0 2)        → 非纯 CPU
-#   ③ 两厂商都有(2 2)       → 非纯 CPU
-#   ④ 两厂商都无(0 0)       → 纯 CPU
-#   ⑤ mx-smi 不可用(0 unknown) → 不判定为纯 CPU
-#   ⑥ SSH 失败               → "0 unknown", 不判定为纯 CPU
+#   ① NVIDIA only(2 0 0)      → 非纯 CPU
+#   ② 沐曦 only(0 2 0)        → 非纯 CPU
+#   ③ AMD only(0 0 2)         → 非纯 CPU
+#   ④ 两厂商都有(2 2 0)       → 非纯 CPU
+#   ⑤ 三厂商都无(0 0 0)       → 纯 CPU
+#   ⑥ mx-smi 不可用(0 unknown 0) → 不判定为纯 CPU
+#   ⑦ AMD 探测未知(0 0 unknown)  → 不判定为纯 CPU
+#   ⑧ SSH 失败                 → "0 unknown unknown", 不判定为纯 CPU
 # 隔离: 假 ssh(纯离线, 不连集群)
 # 用法: bash deployments/scripts/tools/tests/test-gpu-vendor-probe.sh
 # ============================================================
@@ -46,38 +48,46 @@ _probe() {   # _probe <gpu-probe fixture> [ssh-fail]
         node_gpu_probe 10.0.0.1 root
     )
 }
-_pure() {    # _pure <nv> <mx> → 0=纯 CPU / 1=非纯 CPU
+_pure() {    # _pure <nv> <mx> <amd> → 0=纯 CPU / 1=非纯 CPU
     (
         set +u
         # shellcheck disable=SC1090
         source "${LIB}" >/dev/null 2>&1
-        node_gpu_is_pure_cpu "$1" "$2"
+        node_gpu_is_pure_cpu "$1" "$2" "$3"
     )
 }
 
 echo "== ① NVIDIA only: 非纯 CPU =="
-chk "探测输出" "2 0" "$(_probe '2 0')"
-_pure 2 0; chk_rc "纯 CPU 判定" "1" "$?"
+chk "探测输出" "2 0 0" "$(_probe '2 0 0')"
+_pure 2 0 0; chk_rc "纯 CPU 判定" "1" "$?"
 
 echo "== ② 沐曦 only: 非纯 CPU =="
-chk "探测输出" "0 2" "$(_probe '0 2')"
-_pure 0 2; chk_rc "纯 CPU 判定" "1" "$?"
+chk "探测输出" "0 2 0" "$(_probe '0 2 0')"
+_pure 0 2 0; chk_rc "纯 CPU 判定" "1" "$?"
 
-echo "== ③ 两厂商都有: 非纯 CPU =="
-chk "探测输出" "2 2" "$(_probe '2 2')"
-_pure 2 2; chk_rc "纯 CPU 判定" "1" "$?"
+echo "== ③ AMD only: 非纯 CPU =="
+chk "探测输出" "0 0 2" "$(_probe '0 0 2')"
+_pure 0 0 2; chk_rc "纯 CPU 判定" "1" "$?"
 
-echo "== ④ 两厂商都无: 纯 CPU =="
-chk "探测输出" "0 0" "$(_probe '0 0')"
-_pure 0 0; chk_rc "纯 CPU 判定" "0" "$?"
+echo "== ④ 两厂商都有: 非纯 CPU =="
+chk "探测输出" "2 2 0" "$(_probe '2 2 0')"
+_pure 2 2 0; chk_rc "纯 CPU 判定" "1" "$?"
 
-echo "== ⑤ mx-smi 不可用: 不判定纯 CPU =="
-chk "探测输出" "0 unknown" "$(_probe '0 unknown')"
-_pure 0 unknown; chk_rc "纯 CPU 判定" "1" "$?"
+echo "== ⑤ 三厂商都无: 纯 CPU =="
+chk "探测输出" "0 0 0" "$(_probe '0 0 0')"
+_pure 0 0 0; chk_rc "纯 CPU 判定" "0" "$?"
 
-echo "== ⑥ SSH 失败: 不判定纯 CPU =="
-chk "探测输出" "0 unknown" "$(_probe '0 0' 1)"
-_pure 0 unknown; chk_rc "纯 CPU 判定" "1" "$?"
+echo "== ⑥ mx-smi 不可用: 不判定纯 CPU =="
+chk "探测输出" "0 unknown 0" "$(_probe '0 unknown 0')"
+_pure 0 unknown 0; chk_rc "纯 CPU 判定" "1" "$?"
+
+echo "== ⑦ AMD 探测未知: 不判定纯 CPU =="
+chk "探测输出" "0 0 unknown" "$(_probe '0 0 unknown')"
+_pure 0 0 unknown; chk_rc "纯 CPU 判定" "1" "$?"
+
+echo "== ⑧ SSH 失败: 不判定纯 CPU =="
+chk "探测输出" "0 unknown unknown" "$(_probe '0 0 0' 1)"
+_pure 0 unknown unknown; chk_rc "纯 CPU 判定" "1" "$?"
 
 echo "== ⑦ 宿主驱动选择: PCI 状态未知必须回退容器驱动 =="
 MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"

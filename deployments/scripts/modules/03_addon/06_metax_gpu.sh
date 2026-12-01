@@ -297,22 +297,24 @@ sync_kubeconfig \
 ok "前置检查通过(registry=${REGISTRY_BASE}, API=${API_DOMAIN}→${API_ENTRY_IP})"
 
 # ---------------- 0. GPU 厂商检测(NVIDIA PCI + 沐曦 mx-smi)决定等待路径 ----------------
-# 逐节点探测两个厂商(2026-10-22 用户口径: 只有两者都未检测到, 才允许称"纯 CPU"):
+# 逐节点探测三个厂商(2026-10-22 用户口径: 只有都未检测到, 才允许称"纯 CPU"):
 #   · NVIDIA: PCI vendor 0x10de(sysfs, 不依赖驱动)
 #   · 沐曦:   mx-smi 'Attached GPUs'(依赖驱动); mx-smi 不可用 → 状态未知, 不判定纯 CPU
+#   · AMD:    PCI vendor 0x1002 + class 0x03xxxx, 或 /dev/kfd
 #   · 有沐曦 GPU 节点 → 完整等待: 全部组件 DaemonSet Ready + 解除 master 污点 + allocatable 验证
-#   · 无沐曦 GPU(即使有 NVIDIA GPU) → 快速路径: 只等 metax-gpu-operator deployment 与
+#   · 无沐曦 GPU(即使有 NVIDIA/AMD GPU) → 快速路径: 只等 metax-gpu-operator deployment 与
 #     metax-gpu-label DaemonSet Ready(不再等 driver/maca/gpu-device/scheduler/topo)
-say "检测集群 GPU 厂商(逐节点: NVIDIA PCI + 沐曦 mx-smi + 沐曦 PCI 0x9999)..."
+say "检测集群 GPU 厂商(逐节点: NVIDIA PCI + 沐曦 mx-smi + 沐曦 PCI 0x9999 + AMD PCI)..."
 HAS_GPU_NODE="0"; GPU_BOARD_COUNT="0"
-HAS_NVIDIA_GPU="0"; METAX_UNKNOWN="0"
+HAS_NVIDIA_GPU="0"; HAS_AMD_GPU="0"; METAX_UNKNOWN="0"; AMD_UNKNOWN="0"
 METAX_PCI_NODES="0"; METAX_PCI_NO_DRIVER="0"; METAX_PCI_UNKNOWN="0"
 for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ -n "${NODE_IP}" ] || continue
-    read -r _nv _mx <<< "$(node_gpu_probe "${NODE_IP}")"
+    read -r _nv _mx _amd <<< "$(node_gpu_probe "${NODE_IP}")"
     _nv="$(printf '%s' "${_nv:-0}" | tr -d '[:space:]' | grep -E '^[0-9]+$' || echo 0)"
+    _amd="$(printf '%s' "${_amd:-unknown}" | tr -d '[:space:]')"
     _mxpci="$(_node_metax_pci_count "${NODE_IP}" "${NODE_USER}")"
     if [ "${_mxpci}" = "unknown" ]; then
         METAX_PCI_UNKNOWN="$((METAX_PCI_UNKNOWN + 1))"
@@ -330,9 +332,15 @@ for _line in "${NODES[@]:-}"; do
         elif [ "${_nv}" -gt 0 ] 2>/dev/null; then
             HAS_NVIDIA_GPU="1"
             say "节点 ${NODE_HOSTNAME}(${NODE_IP}) 无沐曦 GPU(检测到 ${_nv} 个 NVIDIA PCI 设备; 非纯 CPU)"
+        elif [ "${_amd:-unknown}" != "unknown" ] && [ "${_amd:-0}" -gt 0 ] 2>/dev/null; then
+            HAS_AMD_GPU="1"
+            say "节点 ${NODE_HOSTNAME}(${NODE_IP}) 无沐曦 GPU(检测到 ${_amd} 个 AMD GPU; 非纯 CPU)"
         elif [ "${_mx:-unknown}" = "unknown" ]; then
             METAX_UNKNOWN="1"
             say "节点 ${NODE_HOSTNAME}(${NODE_IP}) 无沐曦 PCI 设备(mx-smi 不可用; 不判定为纯 CPU)"
+        elif [ "${_amd:-unknown}" = "unknown" ]; then
+            AMD_UNKNOWN="1"
+            say "节点 ${NODE_HOSTNAME}(${NODE_IP}) 无沐曦 GPU(AMD 探测不可用; 不判定为纯 CPU)"
         else
             say "节点 ${NODE_HOSTNAME}(${NODE_IP}) 无沐曦 GPU"
         fi
@@ -342,10 +350,12 @@ if [ "${HAS_GPU_NODE}" = "1" ]; then
     ok "检测到沐曦 GPU 节点(共 ${GPU_BOARD_COUNT} 张卡), 保持完整等待流程(全部组件 DS Ready + allocatable 验证)"
 elif [ "${HAS_NVIDIA_GPU}" = "1" ]; then
     warn "集群无沐曦 GPU(检测到 NVIDIA GPU): 采用快速路径, 仅等 operator + gpu-label Ready 即完成"
-elif [ "${METAX_UNKNOWN}" = "1" ]; then
-    warn "集群未检测到沐曦 GPU(mx-smi 不可用, 状态未知): 采用快速路径; 不判定为纯 CPU"
+elif [ "${HAS_AMD_GPU}" = "1" ]; then
+    warn "集群无沐曦 GPU(检测到 AMD GPU): 采用快速路径, 仅等 operator + gpu-label Ready 即完成"
+elif [ "${METAX_UNKNOWN}" = "1" ] || [ "${AMD_UNKNOWN}" = "1" ]; then
+    warn "集群未检测到沐曦 GPU(有厂商探测不可用, 状态未知): 采用快速路径; 不判定为纯 CPU"
 else
-    warn "集群未检测到 NVIDIA/沐曦 GPU(纯 CPU): 采用快速路径, 仅等 operator + gpu-label Ready 即完成"
+    warn "集群未检测到 NVIDIA/沐曦/AMD GPU(纯 CPU): 采用快速路径, 仅等 operator + gpu-label Ready 即完成"
 fi
 
 # ---------------- 0.4 驱动部署方式(宿主驱动优先; 2026-11-23 Ubuntu 24.04 实机) ----------------
@@ -748,8 +758,10 @@ fi
 echo "---------------------------------------------"
 if [ "${HAS_NVIDIA_GPU}" = "1" ]; then
     ok "沐曦 GPU Operator 部署完成(无沐曦 GPU, 但检测到 NVIDIA GPU: operator + gpu-label 已就绪, 无沐曦 GPU 资源)"
-elif [ "${METAX_UNKNOWN}" = "1" ]; then
-    ok "沐曦 GPU Operator 部署完成(未检测到沐曦 GPU, mx-smi 不可用: operator + gpu-label 已就绪; 未判定纯 CPU)"
+elif [ "${HAS_AMD_GPU}" = "1" ]; then
+    ok "沐曦 GPU Operator 部署完成(无沐曦 GPU, 但检测到 AMD GPU: operator + gpu-label 已就绪, 无沐曦 GPU 资源)"
+elif [ "${METAX_UNKNOWN}" = "1" ] || [ "${AMD_UNKNOWN}" = "1" ]; then
+    ok "沐曦 GPU Operator 部署完成(未检测到沐曦 GPU, 厂商探测状态未知: operator + gpu-label 已就绪; 未判定纯 CPU)"
 else
     ok "沐曦 GPU Operator 部署完成(纯 CPU 集群: operator + gpu-label 已就绪, 无 GPU 资源)"
 fi
