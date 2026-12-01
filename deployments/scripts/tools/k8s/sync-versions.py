@@ -184,6 +184,11 @@ def render_defaults(base: dict) -> str:
                 "NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404"):
         if key in env:
             kernels.append(shell_value(str(env[key])))
+    # 额外 24.04 内核槽位(_2404_2/_2404_3...): 按名称排序保证生成顺序稳定,
+    # 汇总进 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(模块的声明口径/备料清单用)。
+    for key in sorted(k for k in env
+                      if k.startswith("NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_")):
+        kernels.append(shell_value(str(env[key])))
     if kernels:
         value = ",".join(kernels)
         lines.append(

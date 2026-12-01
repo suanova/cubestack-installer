@@ -118,12 +118,26 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 ### 5.1 Ubuntu 24.04 镜像(2026-11-30 实测)
 
 NGC `nvcr.io/nvidia/driver` 已发布 ubuntu24.04 预编译驱动(分支 595, 6.8.0-generic)。当前 24.04 节点
-(kernel `6.8.0-136-generic`)对应:
+(kernel `6.8.0-136-generic` / `6.8.0-151-generic`)对应:
 
 | 镜像 | 说明 |
 |---|---|
-| `nvcr.io/nvidia/driver:595-6.8.0-136-generic-ubuntu24.04` | 当前节点精确匹配(推荐) |
+| `nvcr.io/nvidia/driver:595-6.8.0-136-generic-ubuntu24.04` | 24.04 节点(136 内核) |
+| `nvcr.io/nvidia/driver:595-6.8.0-151-generic-ubuntu24.04` | 24.04 节点(151 内核) |
 | `nvcr.io/nvidia/driver:580-6.8.0-136-generic-ubuntu24.04` | 580 分支备选 |
+
+版本基线(`versions/base.yaml`)支持**多个 24.04 内核槽位**:
+
+```yaml
+env:
+  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL: 5.15.0-186-generic      # ubuntu22.04
+  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404: 6.8.0-136-generic   # ubuntu24.04 槽位 1
+  NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_2: 6.8.0-151-generic # ubuntu24.04 槽位 2(可再加 _3...)
+```
+
+每个槽位对应 images 里一条独立条目(同 catalog_id `gpu/nvidia-driver`, 不同 key/tar), 生成默认值会把
+全部内核汇总为逗号列表 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS`。YAML 不能重复同名 key, 因此用
+`_2404_2` 这类后缀区分槽位。
 
 NGC 还覆盖 `595-6.8.0-{124,134,136,137,147,149,151}-generic-ubuntu24.04`(截至 2026-11-30)。
 备料(联网机, 推荐按节点内核自动下载):
@@ -146,10 +160,10 @@ skopeo copy --override-arch amd64 --override-os linux \
   docker-archive:deployments/offline-files/nvidia-gpu-operator/nvcr.io_nvidia_driver_595-6.8.0-136-generic-ubuntu24.04.tar
 ```
 
-cluster.conf(24.04 节点):
+cluster.conf(24.04 节点; 也可直接沿用生成的默认列表):
 
 ```bash
-NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS="6.8.0-136-generic"
+NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS="6.8.0-136-generic,6.8.0-151-generic"
 # 仅备料清单(NVIDIA_LIST_IMAGES=true)用; 部署时按节点 VERSION_ID 自动推导
 NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 ```
@@ -166,7 +180,7 @@ NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 | `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR` | false | 在线/离线部署模式(2026-10-16 起在 cluster.conf 主文件"附加组件开关"区) |
 | `NVIDIA_GPU_OPERATOR_VERSION` | v26.7.2 | chart 版本(★ 升级只改这里) |
 | `NVIDIA_GPU_DRIVER_BRANCH` | 595 | 驱动**分支号**(预编译模式) |
-| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 5.15.0-186-generic,6.8.0-136-generic | 内核声明(逗号分隔); 门禁以实际 tar/镜像源为准(命中但缺失=失败, 未命中但存在=告警继续) |
+| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 5.15.0-186-generic,6.8.0-136-generic,6.8.0-151-generic | 内核声明(逗号分隔; 由 base.yaml 各槽位汇总); 门禁以实际 tar/镜像源为准(命中但缺失=失败, 未命中但存在=告警继续) |
 | `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL` | (白名单首项) | 镜像清单登记用单内核 |
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |
