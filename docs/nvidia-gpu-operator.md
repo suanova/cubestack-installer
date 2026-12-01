@@ -189,6 +189,7 @@ NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |
 | `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE` | `${HARBOR_MIRROR_REGISTRY}/${HARBOR_MIRROR_PROJECT}` | 仅在线: 镜像前缀(默认 Harbor mirrors); `upstream` = 按 chart 上游直拉 |
+| `NVIDIA_HOST_SMI_SHIM_ENABLED` | true | 安装后在**容器化驱动**的 GPU 节点写 `/usr/local/bin/nvidia-smi` shim(调用 `/run/nvidia/driver/usr/bin/nvidia-smi`); 有原生 nvidia-smi 的节点自动跳过、不覆盖 |
 | `NVIDIA_GPU_OPERATOR_OFFLINE_DIR` | offline-files/nvidia-gpu-operator | 离线 tar 目录 |
 
 ## 7. 验证与边界
