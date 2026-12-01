@@ -1442,7 +1442,7 @@ load_config() {
     KUBESPRAY_DIR="${KUBESPRAY_DIR:-${REPO_ROOT}/deployments/kubespray/kubespray}"
     METAX_OFFLINE_DIR="${METAX_OFFLINE_DIR:-${OFFLINE_FILES_ROOT}/metax-gpu}"
     METAX_PKG_DIR="${METAX_PKG_DIR:-${METAX_OFFLINE_DIR}}"
-    METAX_PKG_TGZ="${METAX_PKG_TGZ:-metax-gpu-k8s-package.${METAX_VERSION}.tar.gz}"
+    METAX_PKG_TGZ="${METAX_PKG_TGZ:-metax-gpu-k8s-package.${METAX_VERSION:-}.tar.gz}"
     METAX_IMAGE_DIR="${METAX_IMAGE_DIR:-${LOCAL_REPO_DIR}/images}"
     METAX_CHART_DIR="${METAX_CHART_DIR:-${REPO_ROOT}/deployments/cubestack-addon/metax-gpu-operator/metax-operator}"
     METAX_IMAGE_MODE="${METAX_IMAGE_MODE:-tar}"
