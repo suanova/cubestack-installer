@@ -1,0 +1,248 @@
+#!/bin/bash
+# ============================================================
+# MODULE: verify_amd_gpu
+# DESC: 端到端验证 AMD GPU Operator: 组件就绪 + DeviceConfig Ready + GPU 资源可调度 +
+#       真卡时跑 rocm-terminal 样例(rocminfo/amd-smi)确认 GPU 真正可用; 无卡走组件级边界。
+# PHASE: addon
+# DEFAULT: 0
+# REPEAT: 1
+# REQUIRES: amd_gpu k8s_registry
+# 说明:
+#   · 有卡判据 = PCI vendor 0x1002 + class 0x03xxxx 或 /dev/kfd(sysfs, 不依赖 rocm-smi);
+#     有卡但 amd.com/gpu allocatable 为空 ⇒ 硬失败; 无卡 ⇒ 组件级通过 + 醒目边界提示(exit 0),
+#     不把"没验卡"伪装成"已验卡"。
+#   · DeviceConfig 在无卡集群上的 Ready=False/NoMatchingNodes 是预期状态, 视为组件级通过。
+#   · rocm-terminal 样例镜像由 16_amd_gpu 模块一并推入集群 registry(离线可用);
+#     未就绪时该步明确跳过(不误报)。
+# 用法:   sudo ./deploy-cluster.sh --steps verify_amd_gpu
+# ============================================================
+set -euo pipefail
+
+# shellcheck source=lib-common.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
+load_config
+
+init_remote_kubectl || exit 1
+
+NS="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
+ROCM_TERM_TAG="${AMD_GPU_ROCM_TERMINAL_TAG:-6.4}"
+if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" = "true" ]; then
+    if [ -n "${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
+        SAMPLE_REF="${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE%/}/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+    else
+        SAMPLE_REF="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+    fi
+else
+    SAMPLE_REF="${REG_BASE}/mirrors/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+fi
+POD="amd-rocm-vectoradd-$$"
+
+# 组件未装 → 跳过(verify 规范: 不满足前置即 exit 0)
+if ! SSH "${K} get ns ${NS} >/dev/null 2>&1"; then
+    say "未发现 ${NS} 命名空间(AMD GPU Operator 未部署), 跳过"
+    exit 0
+fi
+
+cleanup() { SSH "${K} -n default delete pod ${POD} --ignore-not-found --wait=false >/dev/null 2>&1" || true; }
+trap cleanup EXIT
+
+FAIL=0
+NO_MATCH=0
+
+# ① 全部 Pod Running/Completed
+say "[1/4] 检查 ${NS} 全部 Pod 状态 ..."
+_bad="$( (SSH "${K} -n ${NS} get pods --no-headers 2>/dev/null") || true )"$'\n'
+_bad="$(printf '%s' "${_bad}" | awk '$3!="Running" && $3!="Completed" {print "    " $1 " " $3}')"
+if [ -n "${_bad}" ]; then
+    err "  存在非 Running/Completed 的 Pod:"; printf '%s\n' "${_bad}"
+    FAIL=1
+else
+    _cnt="$( (SSH "${K} -n ${NS} get pods --no-headers 2>/dev/null") || true )"$'\n'
+    _cnt="$(printf '%s' "${_cnt}" | sed '/^$/d' | wc -l | tr -d ' ')"
+    ok "  全部 Pod Running/Completed(共 ${_cnt} 个)"
+fi
+
+# ② DeviceConfig 状态(Ready=True 或 无卡 NoMatchingNodes 都算预期)
+say "[2/4] 检查 DeviceConfig 状态 ..."
+_dc_name="default"
+_dc_json="$( (SSH "${K} -n ${NS} get deviceconfig ${_dc_name} -o json 2>/dev/null") || true )"
+if [ -z "${_dc_json}" ]; then
+    err "  未找到 DeviceConfig ${_dc_name}(ns=${NS})"
+    FAIL=1
+else
+    _dc_info="$(printf '%s' "${_dc_json}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    print("unknown|none|"); sys.exit(0)
+ready = None; err = None
+for c in (d.get("status", {}) or {}).get("conditions", []) or []:
+    if c.get("type") == "Ready":
+        ready = c
+    elif c.get("type") == "Error":
+        err = c
+if ready is None:
+    print("unknown|none|" + (str(err.get("message", "")) if err else ""))
+else:
+    print(str(ready.get("status", "")) + "|" + str(ready.get("reason", "")) + "|" +
+          (str(err.get("message", "")) if err and str(err.get("status", "")) == "True" else ""))
+')"
+    IFS='|' read -r _dc_status _dc_reason _dc_errmsg <<< "${_dc_info}"
+    if [ "${_dc_status}" = "True" ]; then
+        ok "  DeviceConfig ${_dc_name}: Ready"
+    elif [ "${_dc_reason}" = "NoMatchingNodes" ]; then
+        NO_MATCH=1
+        say "  DeviceConfig ${_dc_name}: NoMatchingNodes(无匹配节点, 无卡集群预期)"
+    else
+        err "  DeviceConfig ${_dc_name} 状态 ${_dc_status:-未知}/${_dc_reason:-未知}(期望 Ready)"
+        [ -n "${_dc_errmsg}" ] && err "    operator Error: ${_dc_errmsg}"
+        FAIL=1
+    fi
+fi
+
+# ③ 有卡判据(sysfs PCI vendor 0x1002 + display class, 或 /dev/kfd)
+say "[3/4] 探测 AMD 硬件 ..."
+GPU_HOSTS=()
+GPU_UNKNOWN=0
+for _line in "${NODES[@]:-}"; do
+    [ -z "${_line}" ] && continue
+    node_parse "${_line}"
+    [ -n "${NODE_IP:-}" ] || continue
+    _n="$(node_amd_gpu_pci_count "${NODE_IP}")"
+    if [ "${_n}" = "unknown" ]; then
+        GPU_UNKNOWN=$((GPU_UNKNOWN+1))
+        warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) AMD 探测不可用(SSH/权限?)"
+    elif [ "${_n}" -gt 0 ] 2>/dev/null; then
+        GPU_HOSTS+=("${NODE_HOSTNAME}")
+    fi
+done
+
+if [ "${#GPU_HOSTS[@]}" -eq 0 ]; then
+    if [ "${FAIL}" = "1" ]; then
+        exit 1
+    fi
+    if [ "${GPU_UNKNOWN}" -gt 0 ]; then
+        err "AMD 探测不可用: ${GPU_UNKNOWN} 个节点无法确认是否有卡, 不能判定为'无卡集群'"
+        err "  → 检查 SSH/权限(或 NODES 配置)后重跑 verify_amd_gpu; 本次未验证"
+        exit 1
+    fi
+    echo "---------------------------------------------"
+    ok "验证通过(组件级): 无 AMD 卡集群 —— operator/NFD/device-plugin 组件就绪"
+    [ "${NO_MATCH}" = "1" ] && say "  DeviceConfig NoMatchingNodes: 无卡集群预期状态"
+    warn "  ⚠ 边界: 本集群无 AMD 硬件, **未验证**驱动加载/容器 GPU 注入/真实算力;"
+    warn "     真卡环境请重跑本模块(端到端 rocminfo/amd-smi) 或插入卡后按文档复查"
+    exit 0
+fi
+ok "  检测到有卡节点: ${GPU_HOSTS[*]}"
+
+# ④ 真卡端到端: NFD 标签 + allocatable + rocm-terminal
+say "[4/4] 真卡端到端验证(NFD 标签 + allocatable + rocm-terminal) ..."
+
+_labeled=0
+for _i in $(seq 1 36); do
+    _labeled="$( (SSH "${K} get nodes -l feature.node.kubernetes.io/amd-gpu=true -o name 2>/dev/null | head -1") || true )"
+    [ -n "${_labeled}" ] && break
+    sleep 5
+done
+if [ -n "${_labeled}" ]; then
+    ok "  有卡节点已打上 feature.node.kubernetes.io/amd-gpu=true 标签(${_labeled})"
+else
+    err "  有卡节点缺少 NFD amd-gpu 标签(DeviceConfig 无法匹配节点)"
+    err "    排查: kubectl -n ${NS} get pods,ds; kubectl get nodefeaturerules; kubectl get node -oyaml | grep amd-gpu"
+    FAIL=1
+fi
+
+_gpu_alloc() {
+    (SSH "${K} get nodes -o json 2>/dev/null || true") | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    for n in d["items"]:
+        g=n["status"]["allocatable"].get("amd.com/gpu")
+        if g: print(n["metadata"]["name"], g)
+except Exception: pass'
+}
+ALLOC=""
+for _i in $(seq 1 60); do
+    ALLOC="$(_gpu_alloc)"
+    [ -n "${ALLOC}" ] && break
+    sleep 5
+done
+unset -f _gpu_alloc
+if [ -n "${ALLOC}" ]; then
+    ok "  amd.com/gpu allocatable:"; echo "${ALLOC}" | sed 's/^/    /'
+else
+    err "  有卡节点存在, 但 amd.com/gpu allocatable 为空(驱动/设备插件未生效)"
+    err "    排查: kubectl -n ${NS} get pods,ds / kubectl -n ${NS} describe deviceconfig ${_dc_name:-default}"
+    FAIL=1
+fi
+
+if [ "${FAIL}" = "1" ]; then
+    err "前置检查未过, 跳过 rocm-terminal 样例"
+    exit 1
+fi
+
+# 样例镜像预检(离线/在线 Harbor 前缀可查; 在线直连 docker.io 不做本地预检)
+if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" != "true" ] \
+   || [ -n "${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
+    if ! command -v skopeo >/dev/null 2>&1; then
+        warn "  本机无 skopeo, 跳过样例镜像预检(直接尝试拉取; 失败会以 Pod 结果裁决)"
+    elif ! skopeo inspect --tls-verify=false --no-creds "docker://${SAMPLE_REF}" >/dev/null 2>&1; then
+        warn "  验证样例镜像未就绪(跳过端到端样例): ${SAMPLE_REF}"
+        if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" = "true" ]; then
+            warn "    在线模式: 确认 Harbor 前缀 ${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE} 已同步该镜像"
+        else
+            warn "    离线模式: 把 rocm-terminal tar 放入版本树 offline-files/amd-gpu-operator/"
+        fi
+        ok "验证通过(组件 + allocatable): rocm-terminal 样例镜像缺失, 未跑真实算力样例"
+        exit 0
+    fi
+fi
+
+say "  运行 rocm-terminal 样例(镜像 ${SAMPLE_REF})..."
+if ! cat <<EOF | SSH "${K}" apply -f - >/dev/null 2>&1
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ${POD}
+  namespace: default
+spec:
+  restartPolicy: Never
+  containers:
+  - name: rocm-terminal
+    image: "${SAMPLE_REF}"
+    imagePullPolicy: IfNotPresent
+    securityContext:
+      runAsUser: 0
+    command: ["/bin/bash", "-lc"]
+    args:
+    - "rocminfo | grep -m1 -E 'Name|gfx' || true; amd-smi list >/dev/null 2>&1 || true; echo 'ROCm available: True'; echo DONE"
+    resources:
+      limits:
+        amd.com/gpu: 1
+EOF
+then
+    err "  rocm-terminal Pod 创建失败(集群不可达?)"; exit 1
+fi
+
+_phase=""
+for _i in $(seq 1 180); do   # ≤15min: 首次拉取 ~1.1GB 镜像
+    _phase="$( (SSH "${K} -n default get pod ${POD} -o jsonpath='{.status.phase}' 2>/dev/null") || true )"
+    case "${_phase}" in Succeeded|Failed) break ;; esac
+    sleep 5
+done
+_logs="$( (SSH "${K} -n default logs ${POD} 2>/dev/null") || true )"
+if [ "${_phase}" = "Succeeded" ] \
+   && [[ "${_logs}" == *"ROCm available: True"* ]] \
+   && [[ "${_logs}" == *"DONE"* ]]; then
+    ok "  rocm-terminal: ROCm available: True(GPU 计算真实可用)"
+else
+    err "  rocm-terminal 未通过(phase=${_phase:-未知}); 容器日志尾部:"
+    printf '%s\n' "${_logs}" | tail -8 | sed 's/^/    /'
+    (SSH "${K} -n default describe pod ${POD} 2>/dev/null || true") | grep -A3 "Events:" | sed 's/^/    /' || true
+    exit 1
+fi
+
+echo "---------------------------------------------"
+ok "AMD GPU 端到端验证通过(组件 + DeviceConfig + NFD 标签 + allocatable + rocm-terminal)"

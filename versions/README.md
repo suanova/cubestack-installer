@@ -49,6 +49,7 @@ files         # k8s 二进制等文件
 | `nginx` | API LB nginx | image |
 | `netshoot` | netshoot-rdma | image |
 | `nvidia-gpu-operator` | NVIDIA GPU Operator | image |
+| `amd-gpu-operator` | AMD GPU Operator 镜像 | image |
 | `metax-gpu-operator` | MetaX GPU Operator 镜像 | image |
 | `k8s` | kubespray 树/k8s 二进制 | file |
 | `metax` | MetaX 厂商物料 | material |

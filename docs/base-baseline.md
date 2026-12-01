@@ -67,6 +67,9 @@ images:
 - `optional: true` 的镜像默认不在线物化（`--include-optional` 才会带上）；
   `install-online.sh --with-metax` 还会通过 `--include-group metax-gpu-operator`
   物化 MetaX GPU operator 镜像。
+- `amd-gpu-operator` 组为 **base-runtime 必选**（与 NVIDIA 同款）：包含 AMD GPU Operator
+  核心镜像、KMM opt-in 镜像与 `rocm-terminal` 验证样例；`install-online.sh --with-amd`
+  会物化该组并启用 `amd_gpu` 模块（见 `docs/amd-gpu-operator.md`）。
 - `version` 可以是 `${VAR}` 或字面量；变量必须在 `cluster.defaults.conf` /
   profile 里有定义。禁止 `latest`。
 - `dest` / `tar` 里的 `${VAR}` 由安装器解析；`tar` 决定物化后的文件名，模块 35 等

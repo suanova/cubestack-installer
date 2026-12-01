@@ -652,21 +652,27 @@ find_offline_tar() {
 #   offline: 完全不联网, 直接用本地副本
 #   两种模式收尾都判一次"本地副本在不在"—— 不在就 err 并给出获取方法。
 #
-# 用法: helm_chart_ensure <组件名> <本地tgz路径> <版本> <online|offline> <ref> [repoURL]
+# 用法: helm_chart_ensure <组件名> <本地tgz路径> <版本> <online|offline> <ref> [repoURL] [digest_mode]
 #         ref : oci://host/proj/chart  或  chart 名(需同时给 repoURL)
 #         repoURL 非空 → helm pull <ref> --repo <repoURL> --version <版本>(经典 helm repo)
+#         digest_mode: helm(默认)=比对 helm pull 输出的 Digest: 行; sha256=比对 tgz 文件 sha256
+#                      (经典 HTTP Helm 仓库不输出 OCI Digest, 只能按文件 sha256 钉边车)
 #       返回 0 = 本地副本就绪(调用方直接 helm install <本地tgz路径>); 1 = 缺失且无法获取
 #       ⚠ 本函数进度消息一律走 stderr(与 ensure_registry_nginx 同理), 便于将来在 $(...) 中使用;
 #         err() 只打印不退出, 由本函数 return 1 / 调用方 || exit 1 决定是否中断。
 # 依赖: load_config 已执行; online 模式另需 helm。digest 边车缺失视为"未知"→ 刷新(安全默认,
 #       与镜像 tar 的 <tar>.digest 同一约定)。
 helm_chart_ensure() {
-    local comp="$1" tgz="$2" version="$3" mode="$4" ref="$5" repo="${6:-}"
+    local comp="$1" tgz="$2" version="$3" mode="$4" ref="$5" repo="${6:-}" digest_mode="${7:-helm}"
     local dgfile="${tgz}.digest" tmpd="" pulled="" rdig="" ldig="" out="" args=() _coll=""
 
     case "${mode}" in
         online|offline) ;;
         *) err "helm_chart_ensure: 模式仅支持 online|offline(当前=${mode})"; return 1 ;;
+    esac
+    case "${digest_mode}" in
+        helm|sha256) ;;
+        *) err "helm_chart_ensure: digest_mode 仅支持 helm|sha256(当前=${digest_mode})"; return 1 ;;
     esac
 
     if [ "${mode}" = "online" ]; then
@@ -683,9 +689,26 @@ helm_chart_ensure() {
             fi
             if out="$(helm pull "${args[@]}" 2>&1)"; then
                 pulled="$(ls -1t "${tmpd}"/*.tgz 2>/dev/null | head -1 || true)"
-                # helm 各版本把 "Digest:" 写 stdout 还是 stderr 不一致 → 上面已合并捕获
-                rdig="$(printf '%s\n' "${out}" | sed -n 's/^Digest:[[:space:]]*//p' | head -1)"
+                case "${digest_mode}" in
+                    helm)
+                        # helm 各版本把 "Digest:" 写 stdout 还是 stderr 不一致 → 上面已合并捕获
+                        rdig="$(printf '%s\n' "${out}" | sed -n 's/^Digest:[[:space:]]*//p' | head -1)"
+                        ;;
+                    sha256)
+                        # 经典 HTTP Helm 仓库不打印 OCI Digest; 边车按 tgz 文件 sha256 钉。
+                        if [ -n "${pulled}" ] && command -v sha256sum >/dev/null 2>&1; then
+                            rdig="sha256:$(sha256sum "${pulled}" | awk '{print $1}')"
+                        else
+                            rdig=""
+                        fi
+                        ;;
+                esac
                 [ -f "${dgfile}" ] && ldig="$(cat "${dgfile}" 2>/dev/null || true)"
+                # 边车兼容裸 hex(旧手工写入)与 sha256:<hex>(工具写入)两种形态。
+                case "${ldig}" in
+                    ''|sha256:*) : ;;
+                    *) ldig="sha256:${ldig}" ;;
+                esac
                 if [ -n "${pulled}" ] && [ -n "${rdig}" ] && [ -n "${ldig}" ] && [ "${rdig}" = "${ldig}" ]; then
                     ok "  ${comp} chart 远端 digest 未变, 继续用本地离线副本(仓库保持干净)" >&2
                 elif [ -n "${pulled}" ]; then
@@ -722,7 +745,11 @@ helm_chart_ensure() {
                 err "    该 chart 应由外部打包流程随版本树提供; 请检查版本树是否完整或重新物化" ;;
         esac
         err "    获取(在线/手工): helm pull ${ref}${repo:+ --repo ${repo}} --version ${version} -d $(dirname "${tgz}")"
-        err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        if [ "${digest_mode}" = "sha256" ]; then
+            err "          并把 tgz 文件的 sha256 写入 $(basename "${tgz}").digest(sha256:<hex>); tgz 不入 git"
+        else
+            err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        fi
         return 1
     fi
     return 0
@@ -1321,6 +1348,7 @@ load_config() {
         CUBESTACK_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/cubestack-operator"
         MULTUS_SAVE_DIR="${OFFLINE_FILES_ROOT}/multus"
         NVIDIA_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/nvidia-gpu-operator"
+        AMD_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/amd-gpu-operator"
         RDMA_SAVE_DIR="${OFFLINE_FILES_ROOT}/rdma"
         NETSHOOT_SAVE_DIR="${OFFLINE_FILES_ROOT}/netshoot"
         NETSHOOT_BASE_TAR="${OFFLINE_FILES_ROOT}/os/netshoot.tar"
@@ -1328,7 +1356,7 @@ load_config() {
         CEPH_IMAGE_DIR="${OFFLINE_FILES_ROOT}/kubespray/${KUBESPRAY_VERSION}/images"
         export CUBESTACK_RELEASE_ROOT METAX_OFFLINE_DIR METAX_PKG_DIR \
                CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR \
-               NVIDIA_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
+               NVIDIA_GPU_OPERATOR_OFFLINE_DIR AMD_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
                NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR \
                MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
         vlog "release 模式生效: ${CUBESTACK_RELEASE}(OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT})"
@@ -3950,19 +3978,26 @@ check_offline_files() {
     fi
 }
 
-# ---------------- GPU 厂商探测(NVIDIA / 沐曦) ----------------
-# 用于“纯 CPU 环境”判定(2026-10-22 用户口径): 只有 **NVIDIA 与沐曦都未检测到**
+# ---------------- GPU 厂商探测(NVIDIA / 沐曦 / AMD) ----------------
+# 用于“纯 CPU 环境”判定(2026-10-22 用户口径): 只有 **NVIDIA、沐曦、AMD 都未检测到**
 # 才允许提示“纯 CPU”; 任一厂商有卡都不能称为纯 CPU。
 #   NVIDIA: PCI vendor 0x10de(sysfs, 不依赖驱动) → 数量
 #   MetaX : mx-smi 'Attached GPUs'(依赖驱动); mx-smi 缺失/执行失败 → unknown
-# 输出(stdout): "<nvidia_count> <metax_count|unknown>"
-# 用法: read -r nv mx <<< "$(node_gpu_probe <ip> [user])"
-# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供); SSH 失败/不可达 → "0 unknown"
+#   AMD   : PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
+#           /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)
+# 输出(stdout):
+#   默认(兼容旧调用方): "<nvidia_count> <metax_count|unknown>"      ← 2 字段
+#   with_amd=1:        "<nvidia_count> <metax_count|unknown> <amd_count|unknown>" ← 3 字段
+# 用法: read -r nv mx <<< "$(node_gpu_probe <ip> [user])"                 # 旧契约
+#       read -r nv mx amd <<< "$(node_gpu_probe <ip> [user] 1)"           # 含 AMD
+# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供);
+#       SSH 失败/不可达 → 2 字段 "0 unknown" / 3 字段 "0 unknown unknown"
 node_gpu_probe() {
-    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
-    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _with_amd="${3:-0}" _out
+    [ "${_with_amd}" = "1" ] || _with_amd=0
+    if ! _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
-              "${_u}@${_ip}" '
+              "${_u}@${_ip}" "WITH_AMD=${_with_amd} bash -s" 2>/dev/null <<'REMOTE'
         nv=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l | tr -d " ")
         [ -n "${nv}" ] || nv=0
         if command -v mx-smi >/dev/null 2>&1; then
@@ -3975,13 +4010,61 @@ node_gpu_probe() {
         else
             mx=unknown
         fi
-        echo "${nv} ${mx}"
-    ' 2>/dev/null || echo "0 unknown")"
-    printf '%s\n' "${_out:-0 unknown}"
+        amd=0
+        for f in /sys/bus/pci/devices/*/vendor; do
+            [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
+            c=$(cat "$(dirname "$f")/class" 2>/dev/null)
+            case "$c" in 0x03*|0x12*) amd=$((amd+1)) ;; esac
+        done
+        if [ "$amd" -eq 0 ] && [ -e /dev/kfd ]; then amd=1; fi
+        if [ "$WITH_AMD" = "1" ]; then
+            echo "${nv} ${mx} ${amd}"
+        else
+            echo "${nv} ${mx}"
+        fi
+REMOTE
+)"; then
+        if [ "${_with_amd}" = "1" ]; then _out="0 unknown unknown"; else _out="0 unknown"; fi
+    fi
+    if [ "${_with_amd}" = "1" ]; then
+        printf '%s\n' "${_out:-0 unknown unknown}"
+    else
+        printf '%s\n' "${_out:-0 unknown}"
+    fi
 }
 
-# 是否可判定为纯 CPU: NVIDIA 数量为 0 且沐曦明确为 0(unknown 不算纯 CPU)
-node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
+# 是否可判定为纯 CPU: NVIDIA/MetaX/AMD 数量都为 0(unknown 不算纯 CPU)
+node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ] && [ "${3:-unknown}" = "0" ]; }
+
+# 远程统计 AMD GPU: PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
+# /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)。
+# 前置: SSH_KEY 已设置。SSH 失败/不可达 → unknown
+node_amd_gpu_pci_count() {
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _n
+    _n="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              "${_u}@${_ip}" '
+        n=0
+        for f in /sys/bus/pci/devices/*/vendor; do
+            [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
+            c="$(cat "$(dirname "$f")/class" 2>/dev/null)"
+            case "$c" in 0x03*|0x12*) n=$((n+1)) ;; esac
+        done
+        if [ "$n" -eq 0 ] && [ -e /dev/kfd ]; then n=1; fi
+        echo "$n"
+    ' 2>/dev/null || true)"
+    case "${_n}" in ''|*[!0-9]*) echo unknown ;; *) echo "${_n}" ;; esac
+}
+
+# 宿主 AMD 驱动可用判据: /dev/kfd 存在(amdgpu + KFD 已加载)。
+# 前置: SSH_KEY 已设置。SSH 失败/不可达 → unknown
+node_host_amd_driver_works() {
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
+    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              "${_u}@${_ip}" '[ -e /dev/kfd ] && echo yes || echo no' 2>/dev/null || echo unknown)"
+    printf '%s\n' "${_out:-unknown}"
+}
 
 # 远程探测宿主 NVIDIA 驱动是否**可用**(用于决定 operator 是否走 pre-installed):
 #   仅以 `nvidia-smi -L` 成功为 yes —— 必须同时具备内核模块 + 宿主用户态(nvidia-smi/库)。

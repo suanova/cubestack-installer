@@ -11,6 +11,11 @@ mirror:
   path: index.json
 env:
   API_LB_NGINX_IMAGE_TAG: 1.30.6-alpine
+  AMD_GPU_OPERATOR_VERSION: v1.5.1
+  AMD_GPU_DEVICE_PLUGIN_VERSION: 1.31.0.12  # secret-scan: allow(AMD device plugin version, not a public IPv4)
+  AMD_GPU_NFD_VERSION: v0.18.3
+  AMD_GPU_BUSYBOX_TAG: '1.36'
+  AMD_GPU_ROCM_TERMINAL_TAG: '6.4'
   BUSYBOX_TAG: 1.38.0
   CALICO_VERSION: v3.32.2
   CEPH_VERSION: v20.2.2
@@ -504,6 +509,69 @@ images:
   optional: true
   dest: offline-files/metax-gpu
   tar: harbor.isuanova.com_metax_mx-exporter_${METAX_VERSION}-amd64.tar
+# AMD GPU Operator (ROCm) images. Chart v1.5.1; device plugin 1.31.0.12;  # secret-scan: allow(AMD device plugin version, not a public IPv4)
+# NFD v0.18.3 is required by the chart's bundled NFD subchart. rocm-terminal
+# is the verify sample (rocminfo/amd-smi) and is only used by verify_amd_gpu.
+- key: amd-gpu-operator:docker.io/rocm/gpu-operator
+  catalog_id: amd-gpu/gpu-operator
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_gpu-operator_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/gpu-operator-utils
+  catalog_id: amd-gpu/gpu-operator-utils
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_gpu-operator-utils_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/k8s-device-plugin
+  catalog_id: amd-gpu/k8s-device-plugin
+  version: ${AMD_GPU_DEVICE_PLUGIN_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_k8s-device-plugin_${AMD_GPU_DEVICE_PLUGIN_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/k8s-device-plugin-labeller
+  catalog_id: amd-gpu/k8s-device-plugin
+  version: labeller-${AMD_GPU_DEVICE_PLUGIN_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_k8s-device-plugin_labeller-${AMD_GPU_DEVICE_PLUGIN_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/device-metrics-exporter
+  catalog_id: amd-gpu/device-metrics-exporter
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_device-metrics-exporter_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/rocm-terminal
+  catalog_id: amd-gpu/rocm-terminal
+  version: ${AMD_GPU_ROCM_TERMINAL_TAG}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_rocm-terminal_${AMD_GPU_ROCM_TERMINAL_TAG}.tar
+- key: amd-gpu-operator:docker.io/library/busybox
+  catalog_id: kubernetes/busybox
+  version: ${AMD_GPU_BUSYBOX_TAG}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_library_busybox_${AMD_GPU_BUSYBOX_TAG}.tar
+- key: amd-gpu-operator:registry.k8s.io/nfd/node-feature-discovery
+  catalog_id: kubernetes/node-feature-discovery
+  version: ${AMD_GPU_NFD_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: registry.k8s.io_nfd_node-feature-discovery_${AMD_GPU_NFD_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/kernel-module-management-operator
+  catalog_id: amd-gpu/kernel-module-management-operator
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_kernel-module-management-operator_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/kernel-module-management-webhook-server
+  catalog_id: amd-gpu/kernel-module-management-webhook-server
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_kernel-module-management-webhook-server_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/kernel-module-management-worker
+  catalog_id: amd-gpu/kernel-module-management-worker
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_kernel-module-management-worker_${AMD_GPU_OPERATOR_VERSION}.tar
+- key: amd-gpu-operator:docker.io/rocm/kernel-module-management-signimage
+  catalog_id: amd-gpu/kernel-module-management-signimage
+  version: ${AMD_GPU_OPERATOR_VERSION}
+  dest: offline-files/amd-gpu-operator
+  tar: docker.io_rocm_kernel-module-management-signimage_${AMD_GPU_OPERATOR_VERSION}.tar
 
 # K8s binaries bundle (kubelet/kubeadm/kubectl/crictl/CNI/containerd/runc/etcd).
 # The source pins where/which version; release runs the installer's
