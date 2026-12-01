@@ -245,7 +245,7 @@ for _line in "${NODES[@]:-}"; do
         GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern}")
     else
         # 无 NVIDIA: 再查沐曦/AMD, 避免把"只有沐曦/AMD GPU"的节点误称为纯 CPU
-        read -r _nv2 _mx _amd <<< "$(node_gpu_probe "${NODE_IP}")"
+        read -r _nv2 _mx _amd <<< "$(node_gpu_probe "${NODE_IP}" "" 1)"
         if [ "${_mx:-unknown}" != "unknown" ] && [ "${_mx:-0}" -gt 0 ] 2>/dev/null; then
             HAS_METAX_GPU="1"
             say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备(检测到 ${_mx} 张沐曦 GPU; 非纯 CPU)"

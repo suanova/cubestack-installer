@@ -745,7 +745,11 @@ helm_chart_ensure() {
                 err "    该 chart 应由外部打包流程随版本树提供; 请检查版本树是否完整或重新物化" ;;
         esac
         err "    获取(在线/手工): helm pull ${ref}${repo:+ --repo ${repo}} --version ${version} -d $(dirname "${tgz}")"
-        err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        if [ "${digest_mode}" = "sha256" ]; then
+            err "          并把 tgz 文件的 sha256 写入 $(basename "${tgz}").digest(sha256:<hex>); tgz 不入 git"
+        else
+            err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        fi
         return 1
     fi
     return 0
@@ -3967,16 +3971,21 @@ check_offline_files() {
 # 才允许提示“纯 CPU”; 任一厂商有卡都不能称为纯 CPU。
 #   NVIDIA: PCI vendor 0x10de(sysfs, 不依赖驱动) → 数量
 #   MetaX : mx-smi 'Attached GPUs'(依赖驱动); mx-smi 缺失/执行失败 → unknown
-#   AMD   : PCI vendor 0x1002 且 class 0x03xxxx(VGA/3D/其他显示控制器);
+#   AMD   : PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
 #           /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)
-# 输出(stdout): "<nvidia_count> <metax_count|unknown> <amd_count|unknown>"
-# 用法: read -r nv mx amd <<< "$(node_gpu_probe <ip> [user])"
-# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供); SSH 失败/不可达 → "0 unknown unknown"
+# 输出(stdout):
+#   默认(兼容旧调用方): "<nvidia_count> <metax_count|unknown>"      ← 2 字段
+#   with_amd=1:        "<nvidia_count> <metax_count|unknown> <amd_count|unknown>" ← 3 字段
+# 用法: read -r nv mx <<< "$(node_gpu_probe <ip> [user])"                 # 旧契约
+#       read -r nv mx amd <<< "$(node_gpu_probe <ip> [user] 1)"           # 含 AMD
+# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供);
+#       SSH 失败/不可达 → 2 字段 "0 unknown" / 3 字段 "0 unknown unknown"
 node_gpu_probe() {
-    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
-    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _with_amd="${3:-0}" _out
+    [ "${_with_amd}" = "1" ] || _with_amd=0
+    if ! _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
-              "${_u}@${_ip}" '
+              "${_u}@${_ip}" "WITH_AMD=${_with_amd} bash -s" 2>/dev/null <<'REMOTE'
         nv=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l | tr -d " ")
         [ -n "${nv}" ] || nv=0
         if command -v mx-smi >/dev/null 2>&1; then
@@ -3993,18 +4002,29 @@ node_gpu_probe() {
         for f in /sys/bus/pci/devices/*/vendor; do
             [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
             c=$(cat "$(dirname "$f")/class" 2>/dev/null)
-            case "$c" in 0x0300*|0x0380*) amd=$((amd+1)) ;; esac
+            case "$c" in 0x03*|0x12*) amd=$((amd+1)) ;; esac
         done
         if [ "$amd" -eq 0 ] && [ -e /dev/kfd ]; then amd=1; fi
-        echo "${nv} ${mx} ${amd}"
-    ' 2>/dev/null || echo "0 unknown unknown")"
-    printf '%s\n' "${_out:-0 unknown unknown}"
+        if [ "$WITH_AMD" = "1" ]; then
+            echo "${nv} ${mx} ${amd}"
+        else
+            echo "${nv} ${mx}"
+        fi
+REMOTE
+)"; then
+        if [ "${_with_amd}" = "1" ]; then _out="0 unknown unknown"; else _out="0 unknown"; fi
+    fi
+    if [ "${_with_amd}" = "1" ]; then
+        printf '%s\n' "${_out:-0 unknown unknown}"
+    else
+        printf '%s\n' "${_out:-0 unknown}"
+    fi
 }
 
 # 是否可判定为纯 CPU: NVIDIA/MetaX/AMD 数量都为 0(unknown 不算纯 CPU)
 node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ] && [ "${3:-unknown}" = "0" ]; }
 
-# 远程统计 AMD GPU: PCI vendor 0x1002 且 class 0x0300xx/0x0380xx;
+# 远程统计 AMD GPU: PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
 # /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)。
 # 前置: SSH_KEY 已设置。SSH 失败/不可达 → unknown
 node_amd_gpu_pci_count() {
@@ -4016,7 +4036,7 @@ node_amd_gpu_pci_count() {
         for f in /sys/bus/pci/devices/*/vendor; do
             [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
             c="$(cat "$(dirname "$f")/class" 2>/dev/null)"
-            case "$c" in 0x0300*|0x0380*) n=$((n+1)) ;; esac
+            case "$c" in 0x03*|0x12*) n=$((n+1)) ;; esac
         done
         if [ "$n" -eq 0 ] && [ -e /dev/kfd ]; then n=1; fi
         echo "$n"

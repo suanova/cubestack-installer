@@ -312,7 +312,7 @@ for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ -n "${NODE_IP}" ] || continue
-    read -r _nv _mx _amd <<< "$(node_gpu_probe "${NODE_IP}")"
+    read -r _nv _mx _amd <<< "$(node_gpu_probe "${NODE_IP}" "" 1)"
     _nv="$(printf '%s' "${_nv:-0}" | tr -d '[:space:]' | grep -E '^[0-9]+$' || echo 0)"
     _amd="$(printf '%s' "${_amd:-unknown}" | tr -d '[:space:]')"
     _mxpci="$(_node_metax_pci_count "${NODE_IP}" "${NODE_USER}")"

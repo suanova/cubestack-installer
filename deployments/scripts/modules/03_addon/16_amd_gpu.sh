@@ -48,7 +48,7 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     _ns="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
     _rel="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
     _have=0
-    SSH "${K} -n ${_ns} get deploy ${_rel}-controller-manager --no-headers >/dev/null 2>&1" && _have=1
+    SSH "${K} -n ${_ns} get deploy ${_rel}-gpu-operator-charts-controller-manager --no-headers >/dev/null 2>&1" && _have=1
     SSH "${K} get ns ${_ns} >/dev/null 2>&1" && _have=1
     SSH "${K} get crd deviceconfigs.amd.com >/dev/null 2>&1" && _have=1
     if [ "${_have}" = "0" ]; then
@@ -113,17 +113,17 @@ VERIFY_SAMPLE="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
 # 本地 docker save 的 RepoTag 是短名(rocm/...、busybox:tag)。两种都接受。
 _find_amd_tar() {   # <img> <repo_name> <tag>
     local _img="$1" _repo="$2" _tag="$3" _t=""
-    _t="$(find_offline_tar "${_img}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+    _t="$(find_offline_tar "${_img}" "*${_repo}_${_tag}*.tar*" "${OFFLINE_DIR}" 2>/dev/null || true)"
     [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
     case "${_img}" in
         docker.io/*)
-            _t="$(find_offline_tar "${_img#docker.io/}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+            _t="$(find_offline_tar "${_img#docker.io/}" "*${_repo}_${_tag}*.tar*" "${OFFLINE_DIR}" 2>/dev/null || true)"
             [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
             ;;
     esac
     case "${_img}" in
         docker.io/library/*)
-            _t="$(find_offline_tar "${_img#docker.io/library/}" "*${_repo}_${_tag}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)"
+            _t="$(find_offline_tar "${_img#docker.io/library/}" "*${_repo}_${_tag}*.tar*" "${OFFLINE_DIR}" 2>/dev/null || true)"
             [ -n "${_t}" ] && { printf '%s' "${_t}"; return 0; }
             ;;
     esac
@@ -250,8 +250,11 @@ case "${DRIVER_MODE}" in
         if [ "${#GPU_NODES[@]}" -gt 0 ]; then
             for _gn in "${GPU_NODES[@]}"; do
                 _ghost="${_gn%% *}"
-                [ "${GPU_HOST_DRIVER[$_ghost]:-no}" = "yes" ] \
-                    || warn "  AMD_GPU_DRIVER_DEPLOY=inbox: 有卡节点 ${_ghost} 缺宿主驱动(/dev/kfd); 设备插件可能无法注册 GPU"
+                case "${GPU_HOST_DRIVER[$_ghost]:-unknown}" in
+                    yes) : ;;
+                    no)  warn "  AMD_GPU_DRIVER_DEPLOY=inbox: 有卡节点 ${_ghost} 缺宿主驱动(/dev/kfd); 设备插件可能无法注册 GPU" ;;
+                    *)   warn "  AMD_GPU_DRIVER_DEPLOY=inbox: 有卡节点 ${_ghost} 宿主驱动探测不可用; 请人工确认 /dev/kfd" ;;
+                esac
             done
         fi
         ;;
@@ -259,11 +262,19 @@ case "${DRIVER_MODE}" in
         _DRIVER_RESOLVED="kmm"; _KMM="true"; _DRIVER_ENABLE="true"
         [ -n "${DRIVER_IMAGE}" ] \
             || { err "AMD_GPU_DRIVER_DEPLOY=kmm 需要 AMD_GPU_DRIVER_IMAGE(预编译/构建驱动镜像仓库, 不含 tag)"; exit 1; }
+        case "${DRIVER_IMAGE##*/}" in
+            *:*) err "AMD_GPU_DRIVER_IMAGE 不能带 tag(驱动 tag 由 KMM 按 OS/内核/驱动版本组合): ${DRIVER_IMAGE}"; exit 1 ;;
+        esac
         SSH "${K} get crd certificates.cert-manager.io >/dev/null 2>&1" \
             && SSH "${K} get crd issuers.cert-manager.io >/dev/null 2>&1" \
             || { err "KMM 需要 cert-manager: 未找到 certificates.cert-manager.io / issuers.cert-manager.io"; \
                  err "  → 在 cluster.conf 设 CERT_MANAGER_ENABLED=true 并先完成 k8s addon; 或改用 AMD_GPU_DRIVER_DEPLOY=inbox"; exit 1; }
         ok "  cert-manager CRD 已就绪(KMM webhook 依赖)"
+        if SSH "${K} -n cert-manager rollout status deployment/cert-manager-webhook --timeout=90s" >/dev/null 2>&1; then
+            ok "  cert-manager-webhook 已就绪"
+        else
+            warn "  cert-manager-webhook 未在 90s 内就绪(KMM 安装可能失败; 检查 kubectl -n cert-manager get pods)"
+        fi
         if [ "${#GPU_NODES[@]}" -gt 0 ]; then
             for _gn in "${GPU_NODES[@]}"; do
                 read -r _ghost _gip _gkern _gosid <<< "${_gn}"
@@ -283,16 +294,24 @@ case "${DRIVER_MODE}" in
         if [ "${#GPU_NODES[@]}" -eq 0 ]; then
             say "  未检测到 AMD 卡 → 组件级部署, 驱动模式 inbox(KMM 关闭)"
         else
-            _miss=""
+            _miss=""; _unknown=""
             for _gn in "${GPU_NODES[@]}"; do
                 _ghost="${_gn%% *}"
-                [ "${GPU_HOST_DRIVER[$_ghost]:-no}" = "yes" ] || _miss="${_miss} ${_ghost}"
+                case "${GPU_HOST_DRIVER[$_ghost]:-unknown}" in
+                    yes) : ;;
+                    no)  _miss="${_miss} ${_ghost}" ;;
+                    *)   _unknown="${_unknown} ${_ghost}" ;;
+                esac
             done
             if [ -n "${_miss}" ]; then
                 err "  以下有卡节点缺宿主 AMD 驱动(/dev/kfd):${_miss}"
                 err "  → 二选一: ① 在节点安装 amdgpu 驱动(ROCm 官方 dkms)后重跑;"
                 err "            ② 显式 AMD_GPU_DRIVER_DEPLOY=kmm + AMD_GPU_DRIVER_IMAGE + cert-manager, 使用预编译驱动镜像"
                 exit 1
+            fi
+            if [ -n "${_unknown}" ]; then
+                warn "  以下有卡节点宿主驱动探测不可用(SSH 抖动?):${_unknown}"
+                warn "    不足以判定缺驱动 → 按 inbox 继续; 请人工确认节点 /dev/kfd 可用, 否则 verify 会失败"
             fi
             ok "  所有有卡节点宿主驱动可用 → inbox(driver.enable=false, KMM 关闭)"
         fi
@@ -412,14 +431,18 @@ else
                 warn "    补料: 把镜像 tar 放入版本树的 ${OFFLINE_DIR}/"
             else
                 err "镜像推送失败: ${_img}"
-                err "  可用源都不成立(离线 tar 缺 + 本地 docker 无${_MODE:+ + 上游不可达})"
+                _why="离线 tar 缺 + 本地 docker 无"
+                [ "${_MODE}" = "online" ] && _why="${_why} + 上游不可达"
+                err "  可用源都不成立(${_why})"
                 err "  修法: ① 检查版本树 offline-files/amd-gpu-operator/ 是否完整"
                 err "        ② 或把 ${_img} 手工 pull/save 到 ${OFFLINE_DIR}/ 后重跑"
                 exit 1
             fi
         fi
     done
-    ok "  镜像就绪: 新推 ${_N_PUSH} 个, 已在 registry 跳过 ${_N_SKIP} 个${_N_WARN:+ , 未就绪 ${_N_WARN} 个(见告警)}"
+    _summary="  镜像就绪: 新推 ${_N_PUSH} 个, 已在 registry 跳过 ${_N_SKIP} 个"
+    [ "${_N_WARN}" -gt 0 ] && _summary="${_summary}, 未就绪 ${_N_WARN} 个(见告警)"
+    ok "${_summary}"
 fi
 
 # ---------------- 安装用镜像覆写(与提取同参 + 镜像前缀) ----------------
@@ -483,9 +506,10 @@ helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
 
 # ---------------- [6/6] 就绪等待 + 活体自检 + 登记 ----------------
 say "[6/6] 等待组件就绪 ..."
-SSH "${K} -n ${NS} rollout status deployment/${RELEASE}-controller-manager --timeout=180s" >/dev/null 2>&1 \
-    || SSH "${K} -n ${NS} rollout status deployment/${RELEASE} --timeout=180s" >/dev/null 2>&1 \
-    || warn "  operator Deployment 未在 180s 内就绪(继续; 端到端验证会给确切状态)"
+_operator_deploy="$( (SSH "${K} -n ${NS} get deploy -l app.kubernetes.io/name=gpu-operator-charts -o jsonpath='{.items[0].metadata.name}' 2>/dev/null") || true )"
+[ -n "${_operator_deploy}" ] || _operator_deploy="${RELEASE}-gpu-operator-charts-controller-manager"
+SSH "${K} -n ${NS} rollout status deployment/${_operator_deploy} --timeout=180s" >/dev/null 2>&1 \
+    || warn "  operator Deployment ${_operator_deploy} 未在 180s 内就绪(继续; 端到端验证会给确切状态)"
 
 if [ "${_NFD_BOOL}" = "true" ]; then
     _nfd_ok=0
@@ -575,17 +599,32 @@ except Exception:
     print(""); sys.exit(0)
 spec = d.get("spec", {})
 ch = []
-def norm(v):
+def has_tag(v):
+    last = v.rsplit("/", 1)[-1]
+    return ":" in last and not last.endswith(":")
+def norm(v, is_repo):
+    # 已知上游注册域: 保留域及其后路径, 重建为 <base>/<上游路径>。
+    # 不做 startswith(base) 早退: 双前缀值也能被重建; 已干净的值重建后不变。
     for up in known:
         idx = v.find(up + "/")
         if idx >= 0:
-            return base + "/" + v[idx:]
-    return None
+            tail = v[idx:]
+            if not is_repo and not has_tag(tail):
+                return None          # image 占位(无 tag, 如 driver.image 构建仓库)
+            return base + "/" + tail
+    if is_repo or not has_tag(v):
+        return None
+    # 短名: rocm/foo:tag -> docker.io/rocm/foo:tag; busybox:tag -> docker.io/library/busybox:tag
+    if "/" in v:
+        return base + "/docker.io/" + v
+    return base + "/docker.io/library/" + v
 def walk(o, p):
     if isinstance(o, dict):
         for k, v in list(o.items()):
-            if (k == "repository" or k.endswith("Image")) and isinstance(v, str) and v:
-                nv = norm(v)
+            is_repo = (k == "repository")
+            if (is_repo or k == "image" or k.lower().endswith("image")) \
+                    and isinstance(v, str) and v:
+                nv = norm(v, is_repo)
                 if nv is not None and nv != v:
                     ch.append("/".join(p + [k])); o[k] = nv
             else:
