@@ -85,6 +85,9 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 离线环境**不支持集群内构建**(需要 repo.radeon.com 包源)。预编译镜像准备流程见
 [AMD 官方文档](https://instinct.docs.amd.com/projects/gpu-operator/en/latest/drivers/precompiled-driver.html)。
 
+> `AMD_GPU_DRIVER_VERSION` 必须与预编译镜像 tag 中的**驱动版本**一致(如 `6.2.2`),
+> 不一定等于 chart 默认的 `30.20.1`(ROCm release 编号)。设置错误会在安装前被 tag 门禁拦下。
+
 > **黑名单**: 使用 out-of-tree 驱动时, 需按 AMD 文档把 inbox `amdgpu` 加入
 > `/etc/modprobe.d/blacklist-amdgpu.conf` 并重建 initramfs/重启; 本模块不自动修改节点。
 
