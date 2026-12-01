@@ -88,9 +88,14 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 
 三条纪律:
 
-1. **内核×OS 覆盖预检(仅无宿主驱动的节点)**: 这些节点的内核×OS 必须恰在 NGC 预编译列表(NGC 随 Ubuntu 内核更新陆续构建)。
+1. **驱动可获取性预检(仅无宿主驱动的节点)**: 这些节点的内核×OS 必须有**实际可获取**的预编译驱动
+   (离线=offline-dir 内匹配的 driver tar; 在线=Harbor mirrors/上游镜像源可探测到该 tag)。
    备料侧: 外部打包流程在物化版本树前做存在性预检;
-   部署侧: 模块对**需要容器驱动**的有卡节点 `uname -r` + VERSION_ID 做白名单门禁(fail-fast + 补拉指令)。
+   部署侧: 模块对**需要容器驱动**的有卡节点 `uname -r` + VERSION_ID 做门禁(fail-fast + 补拉指令)。
+   `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 是版本树/配置的**声明口径**: 命中但材料缺失失败;
+   未命中但材料存在只告警并继续(版本树 pin 落后于节点内核时不误杀, 2026-12-01 实机 6.8.0-151)。
+   ⚠ 版本树 `release.env` 的内核 pin 在 load_config 中**晚于 cluster.conf** source, 会覆盖同名变量;
+   改 cluster.conf 不生效时应直接补材料/更新版本树 pin。
    速查: `skopeo list-tags docker://nvcr.io/nvidia/driver | grep '"595-'`。
 2. **内核升级 = 一次变更**: 升级节点内核前, 先确认新内核×OS 有对应预编译镜像 → 补拉 tar → 更新
    `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` → 重跑模块。**不允许**"先升内核、再碰运气"。
@@ -144,7 +149,7 @@ NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 | `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR` | false | 在线/离线部署模式(2026-10-16 起在 cluster.conf 主文件"附加组件开关"区) |
 | `NVIDIA_GPU_OPERATOR_VERSION` | v26.7.2 | chart 版本(★ 升级只改这里) |
 | `NVIDIA_GPU_DRIVER_BRANCH` | 595 | 驱动**分支号**(预编译模式) |
-| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 5.15.0-186-generic | 有卡节点内核白名单(逗号分隔) |
+| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 5.15.0-186-generic,6.8.0-136-generic | 内核声明(逗号分隔); 门禁以实际 tar/镜像源为准(命中但缺失=失败, 未命中但存在=告警继续) |
 | `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL` | (白名单首项) | 镜像清单登记用单内核 |
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |

@@ -15,9 +15,10 @@
 #     NVIDIA_GPU_DRIVER_BRANCH / NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS / NVIDIA_GPU_DRIVER_OS /
 #     REGISTRY_* / NODES), 无硬编码。
 #   · 驱动策略 = **预编译驱动容器**(driver.usePrecompiled=true + driver.version=<分支>):
-#     operator 依 NFD 的**内核/OS 标签**在运行期组合实际镜像 driver:<分支>-<内核>-<OS>(内核×OS
-#     必须恰在 NGC 预编译覆盖列表; 本模块对有卡节点做**内核白名单门禁**, 不覆盖即 fail-fast
-#     并给出补拉指令)。支持 Ubuntu 22.04/24.04(逐节点从 /etc/os-release 推导 OS 后缀);
+#     operator 依 NFD 的**内核/OS 标签**在运行期组合实际镜像 driver:<分支>-<内核>-<OS>。
+#     本模块对有卡节点做**驱动可获取性门禁**(权威判定=离线 tar/在线镜像源真的存在;
+#     版本树 pin 的 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS 只是声明, 落后时给告警不误杀),
+#     不可获取即 fail-fast 并给出补拉指令。支持 Ubuntu 22.04/24.04(逐节点从 /etc/os-release 推导 OS 后缀);
 #     真机验收必须确认 driver DaemonSet Ready + nvidia-smi; 退路见 docs/nvidia-gpu-operator.md。
 #   · 离线 / 在线模式(2026-10-14):
 #       false(默认/离线): 镜像集 = chart 渲染提取(tools/images/nvidia-chart-images.sh, 唯一来源)
@@ -118,6 +119,22 @@ _driver_os_suffix() {
         24.04) echo "ubuntu24.04" ;;
         *) return 1 ;;
     esac
+}
+
+# 驱动镜像在**实际来源**上是否可获取 —— 内核门禁的权威判定(白名单只是声明):
+#   · 离线: OFFLINE_DIR 内存在匹配 tag 的 driver tar(可推入集群 registry);
+#   · 在线: 生效镜像前缀(Harbor base 或 nvcr.io 上游)可匿名探测到该 tag(operator 可拉)。
+# 背景(2026-12-01 实机): 版本树 release.env 的 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS
+#   pin 会覆盖 cluster.conf/镜像默认值; pin 落后于节点实际内核(如 6.8.0-151)时,
+#   只要材料/镜像源真的存在就不应被静态白名单卡死; 反之白名单命中但材料缺失也要 fail-fast。
+_driver_source_available() {  # <kernel> <os-suffix>
+    local _k="$1" _os="$2" _ref="nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_k}-${_os}" _probe
+    if [ "${ONLINE_DEPLOY}" = "true" ]; then
+        if [ -n "${_MIRROR}" ]; then _probe="${_MIRROR}/${_ref}"; else _probe="${_ref}"; fi
+        timeout 20 skopeo inspect --raw "docker://${_probe}" >/dev/null 2>&1
+    else
+        [ -n "$(find_offline_tar "${_ref}" "*driver*${_k}-${_os}*.tar" "${OFFLINE_DIR}" 2>/dev/null || true)" ]
+    fi
 }
 
 # ---------------- 镜像列表模式(NVIDIA_LIST_IMAGES=true 仅打印备料清单, 不部署) ----------------
@@ -289,8 +306,10 @@ for _line in "${NODES[@]:-}"; do
     fi
 done
 
-# 内核白名单门禁(仅对**没有可用宿主驱动**的节点): 这些节点由 operator 部署预编译驱动容器,
-# 内核必须在列表内且对应镜像可获取(离线=离线集/tar, 在线=registry 已有或可拉)。
+# 驱动可获取性门禁(仅对**没有可用宿主驱动**的节点): 这些节点由 operator 部署预编译驱动容器,
+# 对应内核×OS 的驱动镜像必须**实际可获取**(离线=offline-dir 内有匹配 tar; 在线=镜像源可探测),
+# 否则 fail-fast。版本树 pin 的 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS 是声明口径:
+#   命中但材料缺失 → 失败(防 pin 漂移); 未命中但材料存在 → 告警后继续(pin 落后不误杀)。
 #   · 宿主驱动可用 → operator 会打 pre-installed 标签并跳过 driver DS, 不需要预编译镜像;
 #   · 无宿主驱动 → 记入 KERNELS_NEEDED, 只准备这些内核的驱动镜像(不推送用不到的)。
 IFS=',' read -r -a _KLIST <<< "${KERNELS}"
@@ -309,14 +328,38 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
             _k="$(printf '%s' "${_k}" | tr -d '[:space:]')"
             [ -n "${_k}" ] && [ "${_k}" = "${_gk}" ] && _hit=1
         done
-        [ "${_hit}" = "1" ] \
-            || { err "  有卡节点 ${_ghost} 无可用宿主驱动, 且内核 ${_gk} 不在 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(${KERNELS}) 内"; \
-                 err "  → 先核实 NGC 是否**真的**发布了该内核×OS 的预编译驱动(很多新内核尚未覆盖):"; \
-                 err "      skopeo inspect docker://nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_gk}-${_gos}"; \
-                 err "      skopeo list-tags docker://nvcr.io/nvidia/driver | grep '\"${DRIVER_BRANCH}-${_gk}-\"   # 看该内核的 22.04/24.04 tag"; \
-                 err "  → 镜像存在: 版本树补入离线集后再重跑;"; \
-                 err "  → 镜像不存在: 把节点启动到白名单内核(${KERNELS}), 或按 docs/nvidia-gpu-operator.md §5 自制带包驱动镜像;"; \
-                 err "  → ⚠ 不要直接把未覆盖内核写进白名单 —— operator 运行期会拉不到驱动镜像(ImagePullBackOff)"; exit 1; }
+        # 权威判定 = 实际来源可获取(离线 tar / 在线镜像源); 静态白名单只用于提示口径。
+        if ! _driver_source_available "${_gk}" "${_gos}"; then
+            err "  有卡节点 ${_ghost} 无可用宿主驱动, 内核 ${_gk}(${_gos}) 的驱动镜像不可获取:"
+            if [ "${_hit}" = "1" ]; then
+                err "   · 白名单 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(${KERNELS}) 已声明该内核, 但实际来源缺失"
+            else
+                err "   · 白名单 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(${KERNELS}) 未声明该内核"
+            fi
+            err "  → 先核实 NGC 是否**真的**发布了该内核×OS 的预编译驱动(很多新内核尚未覆盖):"
+            err "      skopeo inspect docker://nvcr.io/nvidia/driver:${DRIVER_BRANCH}-${_gk}-${_gos}"
+            err "      skopeo list-tags docker://nvcr.io/nvidia/driver | grep '\"${DRIVER_BRANCH}-${_gk}-\"   # 看该内核的 22.04/24.04 tag"
+            if [ "${ONLINE_DEPLOY}" = "true" ]; then
+                err "  → 镜像存在: 同步到 Harbor mirrors(container-image-mirror 增加该 tag),"
+                err "            或设 NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream 按 chart 上游直拉;"
+            else
+                err "  → 镜像存在: 拉取 nvcr.io_nvidia_driver_${DRIVER_BRANCH}-${_gk}-${_gos}.tar 放入 ${OFFLINE_DIR}/,"
+                err "            并重签版本树(verify-offline-files.sh --root <树根> --seal --force --update-success);"
+            fi
+            err "  → 镜像不存在: 把节点启动到白名单内核(${KERNELS}), 或按 docs/nvidia-gpu-operator.md §5 自制带包驱动镜像;"
+            err "  → ⚠ 不要把未覆盖内核直接写进白名单 —— 没有对应 tar/镜像时 operator 必然 ImagePullBackOff"
+            exit 1
+        fi
+        if [ "${_hit}" != "1" ]; then
+            if [ "${ONLINE_DEPLOY}" = "true" ]; then
+                _src_desc="在线镜像源 ${_MIRROR:-nvcr.io}"
+            else
+                _src_desc="离线 tar(${OFFLINE_DIR})"
+            fi
+            warn "  有卡节点 ${_ghost} 内核 ${_gk}(${_gos}) 未在 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(${KERNELS}) 内"
+            warn "    但${_src_desc}存在对应驱动镜像 → 继续(建议更新版本树内核 pin 保持一致)"
+            unset _src_desc
+        fi
         _ko="${_gk}|${_gos}"
         case " ${KERNELS_NEEDED[*]:-} " in
             *" ${_ko} "*) : ;;
@@ -326,7 +369,7 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
     if [ "${_n_host}" -eq "${#GPU_NODES[@]}" ]; then
         ok "  所有有卡节点宿主驱动可用(pre-installed), 无需预编译驱动镜像/内核门禁"
     else
-        ok "  内核门禁通过(需要容器驱动的节点内核均在预编译覆盖列表内)"
+        ok "  内核门禁通过(所需驱动镜像均可在实际来源获取: 离线 tar / 在线镜像源)"
         _need_desc=""
         for _ko in "${KERNELS_NEEDED[@]:-}"; do
             [ -n "${_ko}" ] || continue
