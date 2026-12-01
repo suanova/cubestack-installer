@@ -23,8 +23,9 @@
 #       false(默认/离线): 镜像集 = chart 渲染提取(tools/images/nvidia-chart-images.sh, 唯一来源)
 #             + 预编译驱动镜像(逐内核×OS) → 从离线 tar 推入集群内置 registry 的 mirrors/nvcr.io/**
 #             → 各组件 repository 覆盖为集群 registry(节点只从 registry 拉);
-#       true(在线): 不推不搬, 镜像按 chart 定义(nvcr.io)直拉; 若集群只可达 Harbor 镜像,
-#             NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=<Harbor>/mirrors 一键切换取源前缀。
+#       true(在线): 不推不搬, 默认从 Harbor 镜像前缀(HARBOR_MIRROR_REGISTRY/HARBOR_MIRROR_PROJECT,
+#             container-image-mirror 同步的 mirrors/**, 含 22.04/24.04 驱动与 NFD)拉取;
+#             NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream 时回退 chart 上游(nvcr.io)直拉。
 #   · chart: vendored 副本恒用(cubestack-addon/nvidia-gpu-operator/<tgz>+digest 边车);
 #     NVIDIA_GPU_OPERATOR_CHART_SYNC=auto 探测 nvcr.io 可达 → online 比对刷新 / offline 纯本地。
 #   · NFD: cluster.conf NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
@@ -97,6 +98,11 @@ KERNELS="${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-5.15.0-186-generic}"
 # 备料清单模式用的 OS 后缀(逗号分隔; 部署时按每个节点的 VERSION_ID 自动推导)
 DRIVER_OSES="${NVIDIA_GPU_DRIVER_OS:-ubuntu22.04}"
 ONLINE_IMAGE_BASE="${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
+# 在线镜像源前缀: 默认 Harbor(container-image-mirror 同步的 mirrors/**);
+# upstream/none/- = 按 chart 上游直拉(nvcr.io/registry.k8s.io), 仅当节点可直连上游时使用。
+case "${ONLINE_IMAGE_BASE}" in
+    upstream|none|-) ONLINE_IMAGE_BASE="" ;;
+esac
 OFFLINE_DIR="${NVIDIA_GPU_OPERATOR_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/nvidia-gpu-operator}"
 IMG_SRC_MODE="${NVIDIA_GPU_OPERATOR_IMAGE_SOURCE:-auto}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"

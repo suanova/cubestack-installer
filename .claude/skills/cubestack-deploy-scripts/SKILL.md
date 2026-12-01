@@ -542,10 +542,11 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
 > 完整文档 `docs/nvidia-gpu-operator.md`; 设计记录 `docs/superpowers/specs/2026-10-14-nvidia-gpu-operator-design.md`。
 
 - **双模式**: `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR`(默认 false=离线: 镜像集推入集群内置 registry 的
-  `mirrors/nvcr.io/**`; true=在线按 chart 定义直拉, 或 `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE` 切 Harbor 前缀)。
-- **驱动策略 = 预编译驱动容器**(`usePrecompiled` + 分支号): 实际镜像 `driver:<分支>-<内核>-ubuntu22.04`
-  由 operator 依 **NFD 内核标签**在运行期组合 —— 有卡节点内核必须恰在 NGC 覆盖列表(模块有内核门禁);
-  v26.7.2 标注 tech-preview(仅 ubuntu22.04); 退路=自制带包驱动镜像(文档已述)。
+  `mirrors/nvcr.io/**`; true=在线默认从 Harbor mirrors 拉取(含 22.04/24.04 驱动与 NFD),
+  `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream` 回退 chart 上游直拉)。
+- **驱动策略 = 预编译驱动容器**(`usePrecompiled` + 分支号): 实际镜像 `driver:<分支>-<内核>-<OS>`
+  由 operator 依 **NFD 内核标签**在运行期组合 —— 有卡节点内核×OS 必须恰在 NGC 覆盖列表(模块有内核门禁);
+  支持 Ubuntu 22.04/24.04; 退路=自制带包驱动镜像(文档已述)。
 - **镜像集唯一来源** `tools/images/nvidia-chart-images.sh`(渲染提取 + enabled 过滤 + 完整性绊线;
   模块与备料工具共用, 安装与提取同参 → 零漂移); 备料 `tools/images/nvidia-save-images.sh`
   (skopeo 直拉免 root; 内置 NGC 内核覆盖预检)。

@@ -60,11 +60,18 @@ sudo ./deploy-cluster.sh --steps verify_nvidia_gpu
 
 ```bash
 # cluster.conf: ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR=true
-#   镜像按 chart 定义从 nvcr.io 直拉(不推集群 registry);
-#   若集群只可达 Harbor 镜像(CI 已同步 mirrors/nvcr.io/**):
-#     NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE="harbor.isuanova.com/mirrors"
+#   默认从 Harbor 镜像拉取(不推集群 registry):
+#     NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE 默认 "${HARBOR_MIRROR_REGISTRY}/${HARBOR_MIRROR_PROJECT}"
+#     (= harbor.isuanova.com/mirrors; container-image-mirror 同步的 mirrors/**, 含 22.04/24.04 驱动与 NFD)
+#   节点可直连上游、想绕过 Harbor 时:
+#     NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE="upstream"   # 按 chart 定义直拉 nvcr.io/registry.k8s.io
 sudo ./deploy-cluster.sh --steps nvidia_gpu
 ```
+
+在线安装不推集群 registry; 各组件的 repository 覆盖为 Harbor 前缀(与离线同布局
+`mirrors/<上游域名>/<路径>`), 包括预编译驱动 `driver:<分支>-<内核>-<OS>`
+(如 `595-6.8.0-136-generic-ubuntu24.04`)与 operator 自带 NFD `v0.19.0`。
+两者均已由 container-image-mirror 同步到 Harbor(tag 固定), 部署机/节点只需可达 Harbor。
 
 chart 刷新: `NVIDIA_GPU_OPERATOR_CHART_SYNC=auto`(默认)探测 nvcr.io 可达 → 比对 digest 刷新
 vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBESTACK.md`。
@@ -141,7 +148,7 @@ NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 | `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL` | (白名单首项) | 镜像清单登记用单内核 |
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |
-| `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE` | 空 | 仅在线: 镜像前缀(如 Harbor mirrors) |
+| `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE` | `${HARBOR_MIRROR_REGISTRY}/${HARBOR_MIRROR_PROJECT}` | 仅在线: 镜像前缀(默认 Harbor mirrors); `upstream` = 按 chart 上游直拉 |
 | `NVIDIA_GPU_OPERATOR_OFFLINE_DIR` | offline-files/nvidia-gpu-operator | 离线 tar 目录 |
 
 ## 7. 验证与边界

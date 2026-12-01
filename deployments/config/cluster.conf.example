@@ -130,7 +130,7 @@ METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-true}}"  # 沐�
 # 两者都显式写且冲突时以新名 METAX_GPU_ENABLED 为准(load_config 归一, 保证调度与模块自检一致)
 GPU_OPERATOR_ENABLED="${GPU_OPERATOR_ENABLED:-${METAX_GPU_ENABLED}}"
 NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU Operator(默认启用; 显式 false 关闭; 离线树需含 nvidia-gpu-operator 物料; 见 4.7b)
-ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR="${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}"  # NVIDIA 部署模式: false=离线(tar→内置 registry; 默认) / true=在线(chart 直拉; 只可达 Harbor 时配 NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE, 见 4.7b)
+ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR="${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}"  # NVIDIA 部署模式: false=离线(tar→内置 registry; 默认) / true=在线(默认从 Harbor 镜像 ${HARBOR_MIRROR_REGISTRY}/${HARBOR_MIRROR_PROJECT} 拉取; 设 NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream 回退 nvcr.io, 见 4.7b)
 KEYCLOAK_ENABLED="${KEYCLOAK_ENABLED:-false}"           # 统一认证(占位; 见 4.4)
 KUEUE_ENABLED="${KUEUE_ENABLED:-false}"                 # 队列治理(占位; 见 4.4)
 KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"           # 虚拟机能力(占位; 见 4.4)
