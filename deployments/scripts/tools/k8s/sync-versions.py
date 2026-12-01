@@ -179,8 +179,21 @@ def render_defaults(base: dict) -> str:
             lines.append(f'{key}="${{{key}:-}}"')
             continue
         lines.append(f'{key}="${{{key}:-{shell_value(str(value))}}}"')
-    if "NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL" in env:
-        value = shell_value(str(env["NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL"]))
+    # 默认声明口径 = Ubuntu 24.04 内核槽位(_2404 与 _2404_*); 22.04 的
+    # NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL 仍保留为独立钉子与离线条目
+    # (base.yaml images 里的 22.04 driver), 但不再进入默认 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS。
+    # 需要 22.04 时在 cluster.conf 显式覆盖该列表(或放对应 tar)即可。
+    kernels = []
+    if "NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404" in env:
+        kernels.append(
+            shell_value(str(env["NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404"])))
+    # 额外 24.04 内核槽位(_2404_2/_2404_3...): 按名称排序保证生成顺序稳定,
+    # 汇总进 NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS(模块的声明口径/备料清单用)。
+    for key in sorted(k for k in env
+                      if k.startswith("NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_")):
+        kernels.append(shell_value(str(env[key])))
+    if kernels:
+        value = ",".join(kernels)
         lines.append(
             'NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS='
             f'"${{NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-{value}}}"')
