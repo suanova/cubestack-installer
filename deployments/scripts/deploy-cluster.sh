@@ -89,7 +89,7 @@ usage() {
 $(_component_meta_list)
   · 规划中未实现(伪代码占位, 打开开关也只有伪代码流程):
 $(_component_meta_list stub)
-  · GPU operator 命名: <vendor>_gpu(metax_gpu / nvidia_gpu; 未来 amd_gpu / t_head_gpu);
+  · GPU operator 命名: <vendor>_gpu(metax_gpu / nvidia_gpu / amd_gpu; t_head_gpu 规划中);
     旧名 gpu_operator / nvidia_gpu_operator 仍兼容
   · 重跑已装过的组件(REPEAT:0 会被断点续跑跳过): --steps <组件> --fresh
   · 部署后验证: sudo ./deploy-cluster.sh --steps verify_<组件>
