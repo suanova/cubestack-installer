@@ -135,9 +135,12 @@ env:
   NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL_2404_2: 6.8.0-151-generic # ubuntu24.04 槽位 2(可再加 _3...)
 ```
 
-每个槽位对应 images 里一条独立条目(同 catalog_id `gpu/nvidia-driver`, 不同 key/tar), 生成默认值会把
-全部内核汇总为逗号列表 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS`。YAML 不能重复同名 key, 因此用
-`_2404_2` 这类后缀区分槽位。
+每个槽位对应 images 里一条独立条目(同 catalog_id `gpu/nvidia-driver`, 不同 key/tar)。生成默认值时
+**只把 24.04 槽位(`_2404` 与 `_2404_*`)汇总**为 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS`
+(默认 = `6.8.0-136-generic,6.8.0-151-generic`)。`NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL`(22.04)
+仍保留为独立钉子和离线条目(版本树仍分发 22.04 驱动 tar), 但不再进入默认支持列表; 需要 22.04
+默认声明时在 cluster.conf 显式覆盖 `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` 即可。YAML 不能重复
+同名 key, 因此用 `_2404_2` 这类后缀区分槽位。
 
 NGC 还覆盖 `595-6.8.0-{124,134,136,137,147,149,151}-generic-ubuntu24.04`(截至 2026-11-30)。
 备料(联网机, 推荐按节点内核自动下载):
@@ -180,7 +183,7 @@ NVIDIA_GPU_DRIVER_OS="ubuntu24.04"
 | `ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR` | false | 在线/离线部署模式(2026-10-16 起在 cluster.conf 主文件"附加组件开关"区) |
 | `NVIDIA_GPU_OPERATOR_VERSION` | v26.7.2 | chart 版本(★ 升级只改这里) |
 | `NVIDIA_GPU_DRIVER_BRANCH` | 595 | 驱动**分支号**(预编译模式) |
-| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 5.15.0-186-generic,6.8.0-136-generic,6.8.0-151-generic | 内核声明(逗号分隔; 由 base.yaml 各槽位汇总); 门禁以实际 tar/镜像源为准(命中但缺失=失败, 未命中但存在=告警继续) |
+| `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS` | 6.8.0-136-generic,6.8.0-151-generic | 内核声明(逗号分隔; 默认只汇总 24.04 槽位); 门禁以实际 tar/镜像源为准(命中但缺失=失败, 未命中但存在=告警继续; 22.04 需显式覆盖) |
 | `NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL` | (白名单首项) | 镜像清单登记用单内核 |
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |

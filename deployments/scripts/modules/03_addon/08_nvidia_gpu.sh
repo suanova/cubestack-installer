@@ -95,9 +95,9 @@ CHART_TGZ="${CHART_DIR}/gpu-operator-${CHART_VER}.tgz"
 SYNC_MODE="${NVIDIA_GPU_OPERATOR_CHART_SYNC:-auto}"
 ONLINE_DEPLOY="${ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR:-false}"
 DRIVER_BRANCH="${NVIDIA_GPU_DRIVER_BRANCH:-595}"
-KERNELS="${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-5.15.0-186-generic}"
+KERNELS="${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNELS:-6.8.0-136-generic,6.8.0-151-generic}"
 # 备料清单模式用的 OS 后缀(逗号分隔; 部署时按每个节点的 VERSION_ID 自动推导)
-DRIVER_OSES="${NVIDIA_GPU_DRIVER_OS:-ubuntu22.04}"
+DRIVER_OSES="${NVIDIA_GPU_DRIVER_OS:-ubuntu24.04}"
 ONLINE_IMAGE_BASE="${NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
 # 在线镜像源前缀: 默认 Harbor(container-image-mirror 同步的 mirrors/**);
 # upstream/none/- = 按 chart 上游直拉(nvcr.io/registry.k8s.io), 仅当节点可直连上游时使用。
