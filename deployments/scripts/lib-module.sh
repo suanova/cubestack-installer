@@ -64,6 +64,7 @@ MODULES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/modules"
 cs_merge_modules_dirs() {
     local _cs_base="${CS_BASE_MODULES_DIR:-${MODULES_DIR}}"
     local _cs_want="${CUBESTACK_EXTRA_MODULES_DIRS:-}"
+    local _cs_platform_root=""
     local _cs_self_dir
     _cs_self_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -134,6 +135,25 @@ cs_merge_modules_dirs() {
             case "$(basename "${_cs_root}")" in
                 [0-9][0-9]_*) _cs_phase_dirs=("${_cs_root}") ;;
                 *)
+                    # 版本树私有模块自 2026-11-26 起采用**自包含安装器**布局: 扁平模块 +
+                    # 顶层 deploy.sh(执行顺序由模块头 # ORDER 决定), 不再软链进公共框架
+                    # (扁平目录没有 NN_* 阶段目录)。这里只记录位置, 由
+                    # modules/03_addon/54_platform_modules.sh 适配模块调用它的入口;
+                    # 公共框架其余行为不变。
+                    # 只支持**一个**自包含平台根: 出现第二个直接报错 —— 否则后一个会静默
+                    # 覆盖 CUBESTACK_PLATFORM_MODULES_DIR, 第一个安装器永远不会被执行。
+                    if [ -f "${_cs_root}/deploy.sh" ]; then
+                        if [ -n "${_cs_platform_root}" ]; then
+                            echo "error: multiple standalone platform modules dirs: ${_cs_platform_root} and ${_cs_root}" >&2
+                            echo "       only one dir with a top-level deploy.sh is supported; remove the other from CUBESTACK_EXTRA_MODULES_DIRS" >&2
+                            exit 1
+                        fi
+                        _cs_platform_root="${_cs_root}"
+                        CUBESTACK_PLATFORM_MODULES_DIR="${_cs_root}"
+                        export CUBESTACK_PLATFORM_MODULES_DIR
+                        echo "note: standalone platform modules detected: ${_cs_root} (deploy.sh; not merged)" >&2
+                        continue
+                    fi
                     echo "error: extra modules dir has no NN_* phase dir: ${_cs_root}" >&2
                     exit 1
                     ;;

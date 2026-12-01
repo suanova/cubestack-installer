@@ -75,6 +75,9 @@ chk_plan_module "旧别名 nvidia_gpu_operator → nvidia_gpu" "${out}" "nvidia_
 chk_plan_module "计划不再出现旧 key(nvidia)" "${out}" "nvidia_gpu_operator" 0
 out="$(run_deploy --list)"
 chk_plan_module "旧开关 GPU_OPERATOR_ENABLED=true 仍调度 metax_gpu" "${out}" "metax_gpu"
+chk_plan_module "默认全量包含 platform_modules 适配层" "${out}" "platform_modules"
+out="$(run_deploy --steps platform_modules --list)"
+chk_plan_module "--steps platform_modules 可单独调度私有平台层" "${out}" "platform_modules"
 
 echo "== ⑤ 无开关模块不触发部署 =="
 out="$(run_deploy --enable verify_metallb)"
@@ -152,6 +155,7 @@ echo "== ⑩ --with-k8s = 仅基座: 排除全部 addon operator(自动派生) =
 out="$(CLUSTER_CONF="${CONF}" bash "${DEPLOY}" --with-k8s --enable nvidia_gpu --list 2>&1)"
 chk_plan_module "--with-k8s --enable nvidia_gpu 不含 nvidia_gpu" "${out}" "nvidia_gpu" 0
 chk_plan_module "--with-k8s 不含 cluster.conf 启用的 metax_gpu" "${out}" "metax_gpu" 0
+chk_plan_module "--with-k8s 不含 platform_modules(默认启用也须跳过)" "${out}" "platform_modules" 0
 chk_plan_module "--with-k8s 保留 k8s_deploy 基座" "${out}" "k8s_deploy"
 chk_contains "被 --with-k8s 排除的 --enable 有告警" "排除" "${out}"
 

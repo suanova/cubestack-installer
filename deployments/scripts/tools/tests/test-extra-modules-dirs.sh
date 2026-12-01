@@ -55,6 +55,34 @@ chk_not "child reuses merged root" "-1" "${out}"
 out="$(bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1"; source "$2" >/dev/null 2>&1; source "$3"; discover_modules; module_index test_extra' _ "${TMP}/extra/03_addon" "${LIB_COMMON}" "${LIB_MODULE}")"
 chk_not "extra phase dir discovers module" "-1" "${out}"
 
+# 自包含平台安装器(扁平布局 + 顶层 deploy.sh; 2026-11-26 refactor): 不合并、不报错,
+# 记录 CUBESTACK_PLATFORM_MODULES_DIR 供 54_platform_modules 适配模块调用; 内置模块照常发现。
+mkdir -p "${TMP}/platform"
+printf '#!/bin/bash\nexit 0\n' > "${TMP}/platform/deploy.sh"
+chmod +x "${TMP}/platform/deploy.sh"
+plat="$(bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1"; source "$2" >/dev/null 2>&1; source "$3"; discover_modules; printf "%s\t%s\t%s" "${CUBESTACK_PLATFORM_MODULES_DIR:-}" "$(module_index k8s_deploy)" "$( [ -f "${MODULES_DIR}/deploy.sh" ] && echo yes || echo no )"' _ "${TMP}/platform" "${LIB_COMMON}" "${LIB_MODULE}")"
+IFS=$'\t' read -r _pdir _pidx _pdeploy <<<"${plat}"
+chk "platform dir recorded" "${TMP}/platform" "${_pdir}"
+chk_not "platform dir keeps built-in modules discoverable" "-1" "${_pidx}"
+chk "platform deploy.sh not merged into module root" "no" "${_pdeploy}"
+# 混合: 阶段布局 extra + 自包含平台目录 —— 前者合并, 后者只记录。
+plat2="$(bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1:$2"; source "$3" >/dev/null 2>&1; source "$4"; discover_modules; printf "%s\t%s\t%s" "$(module_index test_extra)" "${CUBESTACK_PLATFORM_MODULES_DIR:-}" "$( [ -f "${MODULES_DIR}/deploy.sh" ] && echo yes || echo no )"' _ "${TMP}/extra" "${TMP}/platform" "${LIB_COMMON}" "${LIB_MODULE}")"
+IFS=$'\t' read -r _midx _mpdir _mdeploy <<<"${plat2}"
+chk_not "mixed extra roots keep phase module" "-1" "${_midx}"
+chk "mixed extra roots record platform dir" "${TMP}/platform" "${_mpdir}"
+chk "mixed extra roots do not merge deploy.sh" "no" "${_mdeploy}"
+# 第二个自包含平台根必须显式失败: 只记录单个 CUBESTACK_PLATFORM_MODULES_DIR, 后一个会静默
+# 覆盖前一个, 适配模块于是永远不调用第一个安装器, 而部署仍报成功。
+mkdir -p "${TMP}/platform2"
+printf '#!/bin/bash\nexit 0\n' > "${TMP}/platform2/deploy.sh"
+chmod +x "${TMP}/platform2/deploy.sh"
+if bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1:$2"; source "$3" >/dev/null 2>&1; source "$4"' _ "${TMP}/platform" "${TMP}/platform2" "${LIB_COMMON}" "${LIB_MODULE}" >"${TMP}/twoplat.log" 2>&1; then
+    echo "  FAIL second standalone platform root should fail"; fail=1
+else
+    echo "  ok  second standalone platform root rejected"
+    chk_contains "second platform root message" "multiple standalone platform modules dirs" "${TMP}/twoplat.log"
+fi
+
 # 重复合并(load_config 之后路径才确定, 同一进程会合并两次): 幂等, 不自我嵌套。
 first="$(bash -c 'CUBESTACK_EXTRA_MODULES_DIRS="$1"; source "$2" >/dev/null 2>&1; source "$3"; discover_modules; a=$(module_index test_extra); cs_merge_modules_dirs; discover_modules; b=$(module_index test_extra); printf "%s %s %s" "${a}" "${b}" "${#MODULE_KEY[@]}"' _ "${TMP}/extra" "${LIB_COMMON}" "${LIB_MODULE}")"
 chk "重复合并后模块仍在且总数不变" "${first%% *} ${first%% *} ${first##* }" "${first}"

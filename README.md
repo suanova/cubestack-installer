@@ -49,6 +49,16 @@ installer 只消费本地树，不访问 MinIO/Harbor。
   cubestack-installer-cli.tar
 ```
 
+> **版本树 `modules/` 采用自包含安装器布局（2026-11-26 起）**：扁平模块 + 顶层
+> `deploy.sh`（执行顺序由模块头 `# ORDER` 决定）。整个目录挂到 `deployments/modules`
+> 即可，无需与镜像内模块做 overlay 比较；全量部署时 `03_addon/54_platform_modules`
+> 适配模块会先 `source`/`export` `deployments/config/cluster.conf` 与 `release.env`，
+> 再调用该 `deploy.sh`。私有 `modules/` 运行期只依赖自带的
+> `tools/lib/lib-common.sh`，**不依赖 installer 代码**。适配层可单独执行：
+> `--steps platform_modules`；`--with-k8s`（仅基座）会跳过它。
+>
+> 旧 `NN_*` 阶段布局不再作为版本树 modules 模式支持。
+
 ### 直接部署
 
 ```bash
@@ -96,50 +106,29 @@ sudo ./deployments/scripts/tools/docker/build-cli-image.sh --push
 
 运行：
 
-**版本树包含 `modules/`：按完整 phase 路径比较，只挂载镜像缺失的模块**
+**自包含安装器（`modules/` 顶层有 `deploy.sh`）：整目录只读挂载**
 
 ```bash
-set -euo pipefail
-
 OFFLINE_ROOT=/data/offline-files
-MODULES_DIR=/data/modules
-EXTRA_MODULES=/tmp/cubestack-modules-extra
+MODULES_DIR=/data/modules          # 版本树的 modules/（含 deploy.sh + 扁平模块）
 CLI_IMAGE="harbor.isuanova.com/suanova/cubestack-installer-cli:sha-<commit>"
 
-[ -d "${MODULES_DIR}" ] || { echo "modules not found: ${MODULES_DIR}"; exit 1; }
-
-# 1) 版本树 modules/<NN_*> 的模块清单（保留相对 phase 路径）
-( cd "${MODULES_DIR}" && find . -mindepth 2 -maxdepth 2 -type f -name '*.sh' \
-    -path './[0-9][0-9]_*/*' -printf '%P\n' | sort ) > /tmp/release-modules.txt
-# 2) 镜像内置 deployments/scripts/modules/<NN_*> 的模块清单
-#    与最终启动命令使用同样的 Docker 访问方式；set -e 保证清单失败即中止
-sudo docker run --rm --entrypoint sh "${CLI_IMAGE}" -c \
-  'cd /opt/cubestack-installer/deployments/scripts/modules && find . -mindepth 2 -maxdepth 2 -type f -name "*.sh" -path "./[0-9][0-9]_*/*" -printf "%P\n" | sort' \
-  > /tmp/image-modules.txt
-# 3) 版本树有、镜像没有的模块
-comm -23 /tmp/release-modules.txt /tmp/image-modules.txt > /tmp/release-only-modules.txt
-
-# 4) 只把缺失模块复制到独立 overlay；镜像已有的同名模块不进入
-rm -rf "${EXTRA_MODULES}"
-while IFS= read -r rel; do
-  mkdir -p "${EXTRA_MODULES}/$(dirname "${rel}")"
-  cp -a "${MODULES_DIR}/${rel}" "${EXTRA_MODULES}/${rel}"
-done < /tmp/release-only-modules.txt
-
-# 5) 有缺失模块才双挂载；没有则只挂 offline-files
-if [ -s /tmp/release-only-modules.txt ]; then
-  MODULES_MOUNT=(-v "${EXTRA_MODULES}":/opt/cubestack-installer/deployments/modules:ro)
-else
-  MODULES_MOUNT=()
-fi
+[ -f "${MODULES_DIR}/deploy.sh" ] || { echo "not a standalone platform installer: ${MODULES_DIR}"; exit 1; }
 
 sudo docker run --rm -it --network host \
   -v "${OFFLINE_ROOT}":/opt/cubestack-installer/deployments/offline-files \
-  ${MODULES_MOUNT[@]+"${MODULES_MOUNT[@]}"} \
+  -v "${MODULES_DIR}":/opt/cubestack-installer/deployments/modules:ro \
   -v $PWD/deployments/config/cluster.conf:/opt/cubestack-installer/deployments/config/cluster.conf \
   -v $HOME/.ssh:/root/.ssh \
   "${CLI_IMAGE}"
 ```
+
+> 适配层在调用私有 `deploy.sh` 前会 **find** 实际的 `cubestack-operator.conf`
+> （默认 `deployments/modules/config/cubestack-operator.conf`，也支持版本树或其他挂载路径），
+> 并通过 `CUBESTACK_OPERATOR_CONF` 把实际路径传给私有层。`cubestack-operator.conf` 保持随
+> 私有 `modules/config/` **独立分发，不在 installer 配置目录建软链/副本**。
+> 适配层还会 `source`/`export` `cluster.conf` 与 `release.env`；私有 `modules/` 只依赖自带的
+> `tools/lib/lib-common.sh`，不依赖 installer 代码。
 
 **公开 release 没有 `modules/` 时只用单挂载：**
 
@@ -155,8 +144,8 @@ sudo docker run --rm -it --network host \
 ```
 
 > 不要对不存在的 `modules/` 目录执行 `docker -v`：Docker 会在宿主机创建空目录，
-> release 模式会把它当成已挂载的 modules 目录，`cs_merge_modules_dirs` 因其中没有
-> `NN_*` 阶段而退出。
+> release 模式会把它当成已挂载的 modules 目录 —— 目录里没有顶层 `deploy.sh` 时，
+> `cs_merge_modules_dirs` 会直接报错退出。
 
 > **SSH key 挂载**：只读挂载（`-v $HOME/.ssh:/root/.ssh:ro`）要求**私钥和公钥都已存在**；
 > 只读文件系统上 installer 无法补写公钥。缺少 `.pub` 时先在宿主机执行
@@ -166,15 +155,19 @@ sudo docker run --rm -it --network host \
 容器内已是 root，直接运行部署脚本。离线文件挂载复用，不进入镜像。
 
 **为什么要挂 `modules/`**：installer 在 release 模式下把
-`dirname(OFFLINE_FILES_ROOT)/modules` 作为私有平台模块目录
-（`cubestack_operator`、`dev_lab`、`model_images`、`lws`、`envoy_gateway`、
-`ai_gateway`、`prometheus`、`perses`、`bmc`、`metax`、`cuberouter` 等）。
-只挂 `offline-files/` 时这些模块不会出现在 `--list-steps` 中。
+`dirname(OFFLINE_FILES_ROOT)/modules` 作为私有平台模块目录。
+`54_platform_modules` 适配层调用其顶层 `deploy.sh`，由私有安装器调度
+`cubestack_operator`、`dev_lab` 等模块
+（`--steps platform_modules`；全量部署时自动末尾执行）。
+平台组件的 master placement 已改为 operator 声明式注入（chart values +
+CR `spec.global`），不再有独立 placement 模块；组件启停/单独升级只改
+`CubeStackCluster` CR，不再提供组件级步骤。
 
-> **重叠规则**：同一 phase 下与镜像同名的 release 模块**不会**进入
-> `${EXTRA_MODULES}` overlay，以镜像内置版本为准。`cs_merge_modules_dirs` 先链接
-> 镜像模块，遇到同名文件会直接报 `duplicate module file` 并退出；若 release 需要
-> 覆盖镜像模块，必须改名或重建镜像，不能通过挂载同名文件实现。
+只挂 `offline-files/` 时私有平台层不会部署（适配模块 no-op）。
+
+> 私有 `modules/` 不参与 installer 的模块合并：整目录挂载即可，模块顺序与
+> 依赖由私有 `deploy.sh` 自己调度（`# ORDER`），运行期只依赖自带的
+> `tools/lib/lib-common.sh`。
 
 ## 目录
 
