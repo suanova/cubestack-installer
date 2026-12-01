@@ -224,14 +224,19 @@ for _pair in "${PAIRS[@]}"; do
         continue
     fi
     say "    下载 ← ${_src}"
-    rm -f "${_tar}"
+    # ⚠ 先写临时文件, 校验通过后再原子替换目标: 直接 rm 目标再下载时, --force 下
+    #   一旦 copy 失败(网络/磁盘/中断)会丢失已有的可用归档。临时名带 .part.<pid>,
+    #   校验器 TEMP_RE 会拒绝残留的 .part. 文件(异常退出后按提示清理)。
+    _tmp="${_tar}.part.$$"
+    rm -f "${_tmp}"
     if skopeo copy --retry-times 3 --override-arch amd64 --override-os linux \
-        "docker://${_src}" "docker-archive:${_tar}" >/dev/null 2>&1 && _tar_ok "${_tar}"; then
+        "docker://${_src}" "docker-archive:${_tmp}" >/dev/null 2>&1 && _tar_ok "${_tmp}"; then
+        mv -f "${_tmp}" "${_tar}"
         ok "    完成: $(basename "${_tar}") ($(du -h "${_tar}" | cut -f1))"
         _down=$((_down + 1))
     else
-        err "    下载失败: ${_ref}"
-        rm -f "${_tar}"
+        err "    下载失败: ${_ref}(已有归档保留不变)"
+        rm -f "${_tmp}"
         _fail=$((_fail + 1))
     fi
 done
