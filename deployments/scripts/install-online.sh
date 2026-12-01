@@ -26,6 +26,7 @@ DRY_RUN=0
 INCLUDE_OPTIONAL=0
 INCLUDE_GROUPS=()
 WITH_METAX=0
+WITH_AMD=0
 CHECK_MATERIALS=0
 PROFILE_ARG=""
 PASSTHRU=()
@@ -61,6 +62,8 @@ Online options:
   --include-optional       also materialize optional base images (for example netshoot)
   --with-metax             require MetaX vendor materials, materialize MetaX
                            images, and enable GPU operator
+  --with-amd               materialize AMD GPU Operator images and enable
+                           the amd_gpu module
   --check-materials        report missing vendor materials (warn only)
   --require-materials      fail when a declared vendor material is missing
   --force-index            re-download the mirror index
@@ -86,6 +89,7 @@ while [ $# -gt 0 ]; do
         --no-materialize) MATERIALIZE=0; shift ;;
         --include-optional) INCLUDE_OPTIONAL=1; shift ;;
         --with-metax) WITH_METAX=1; CHECK_MATERIALS=2; INCLUDE_GROUPS+=("metax-gpu-operator"); shift ;;
+        --with-amd) WITH_AMD=1; INCLUDE_GROUPS+=("amd-gpu-operator"); shift ;;
         --check-materials) CHECK_MATERIALS=1; shift ;;
         --require-materials) CHECK_MATERIALS=2; shift ;;
         --force-index) FORCE_INDEX=1; shift ;;
@@ -263,6 +267,7 @@ export CUBESTACK_OS_CHECK_DONE=1
 export CUBESTACK_ONLINE=1
 export CUBESTACK_OPERATOR_ENABLED=false
 [ "${WITH_METAX}" = "1" ] && export METAX_GPU_ENABLED=true
+[ "${WITH_AMD}" = "1" ] && export AMD_GPU_OPERATOR_ENABLED=true
 
 say "starting deploy-cluster.sh (online mode)"
 if [ "${DRY_RUN}" = "1" ]; then
