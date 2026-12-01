@@ -10,7 +10,7 @@
 #   system_packages 的 "Manage packages"(报错只提 udev, 根因在几轮之前, 极难定位)。
 #
 # 设计(用户 2026-09-28 定案):
-#   · **模块化**: 逻辑在本工具, 模块 12_node_pkgs 只做壳; 部署前由 06 的 REQUIRES 保证先跑。
+#   · **模块化**: 逻辑在本工具; 由手动脚本 tools/manual/install-os-packages.sh 调用。
 #   · **旧版本先卸后装**: 不手写"配对/闭包"逻辑, 交给 **apt 求解器**(它自己会先摘旧兄弟再装新的),
 #     我们只负责把离线 .deb 放到它能看见的地方(`Dir::Cache::archives`, 且 `--no-download` 全程离线)。
 #   · **不引入新问题**: ① 先跑 `apt-get -s -f install` 打印计划再执行; ② 只碰"我们带的包";
@@ -407,7 +407,7 @@ APT=( -o "Dir::Cache::archives=${D}" --no-download -y --no-install-recommends
 #   背景: cephfs_mount 把 CephFS 挂到宿主机 /mnt/cephfs/models; 非优雅拆除(集群直接消失/
 #   未走 uninstall)时该挂载会残留。mons 已不可达 → 内核 ceph 客户端无限重试;
 #   `fuser /var/lib/dpkg/lock-frontend` 会遍历 /proc 并撞上该挂载 → **D 状态**
-#   (ceph_mdsc_wait_request), 永不返回 ⇒ node_pkgs 在第一个节点永久 pending。
+#   (ceph_mdsc_wait_request), 永不返回 ⇒ 装包/对账在第一个节点永久 pending。
 #   旧 rbd 映射同理(jbd2/rbd0 / rbd remove D 状态)。
 # 处置策略(2026-10-19 用户口径):
 #   · D 状态进程 / fuser 超时 = 僵尸态, SIGKILL 无效 → **只有这种情况**才提示重启;
@@ -631,7 +631,7 @@ REMOTE_EOF
 
 FAIL=0
 # 远端对账硬超时(默认 30min): 即使节点在装包中途卡死(ceph/rbd/initramfs), 也不能让**整轮部署**
-# 永久挂起; 超时后记失败并继续下一节点。2026-10-19 实机: 无超时导致 node_pkgs 在首个节点 pending。
+# 永久挂起; 超时后记失败并继续下一节点。2026-10-19 实机: 无超时导致对账在首个节点 pending。
 RECONCILE_SSH_TIMEOUT="${RECONCILE_SSH_TIMEOUT:-1800}"
 for ip in "${IPS[@]}"; do
     say "── ${ip} ──"

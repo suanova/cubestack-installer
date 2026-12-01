@@ -251,8 +251,6 @@ print_layout() {
     echo "    $0 --install --with-helm --os-version ${OS_VER} [--ip <节点IP> ...]"
     echo
     echo "  安装排除模式: ${EXCLUDE_PATTERNS:-<无>}"
-    echo "  提示: 手动模式请在 cluster.conf 关闭 CHRONY_PKGS_ENABLED，"
-    echo "        否则 deploy-cluster.sh 仍会自动装 chrony 包。"
 }
 
 # 可选 helm 目录/源（与 OS 版本无关）

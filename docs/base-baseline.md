@@ -75,17 +75,15 @@ images:
   由 OS 黄金镜像/运维预装，installer **不下载、不安装**；`packages_check` 指向的
   `.lock` 是**仅预检**清单（不是安装清单），installer 只验证节点上是否已存在这些包，
   缺失时列清单并提示运行手动脚本 `tools/manual/install-os-packages.sh`。
-- `NODE_PKGS_ENABLED` 已移除：installer **不自动安装通用 OS 包**。节点 helm 为可选项，
-  通过 `tools/manual/install-os-packages.sh --with-helm` 手动安装（`offline-files/os/helm/`，
-  旧 `os/helm-nodejs/` 兼容）；nodejs 已移除，不再安装。
-- `NODE_PKGS_ENABLED` / `WORKER_PKGS_ENABLED` / `CHRONY_PKGS_ENABLED` 均已停用
-  （2026-11-23）：置 `true` 也不会安装任何包，仅为兼容旧配置保留。所有 OS 包安装走
-  OS 镜像预装或手动脚本；worker 运行时如需手动安装用
+- 自动装包相关开关/模块（`NODE_PKGS_ENABLED` / `WORKER_PKGS_ENABLED` /
+  `CHRONY_PKGS_ENABLED` 及三个空操作模块）已移除：installer **不自动安装任何 OS 包**。
+  所有 OS 包安装走 OS 镜像预装或手动脚本；节点 helm 为可选项，通过
+  `tools/manual/install-os-packages.sh --with-helm` 手动安装（`offline-files/os/helm/`，
+  旧 `os/helm-nodejs/` 兼容）；nodejs 已移除。worker 运行时如需手动安装用
   `tools/node/install-worker-packages.sh`。
-- 公开在线安装不启用这些路径。
-- chrony 专用安装集（`offline-files/os/packages/chrony/`）由**独立可选模块** `chrony_pkgs`
-  安装（`CHRONY_PKGS_ENABLED=true` / `--steps chrony_pkgs`）；装包与 NTP 同步解耦，
-  `k8s_ntp` 只做同步且为必选步骤（默认假设节点镜像已预装 chrony）。
+- chrony 专用安装集（`offline-files/os/packages/chrony/`）用
+  `tools/node/install-chrony-packages.sh` 手动安装；`k8s_ntp` 只做同步且为必选步骤
+  （默认假设节点镜像已预装 chrony）。
 - 包安装后的配置与服务操作仍由 installer 负责：chrony 配置与同步、LVM/Ceph 准备、
   k8s 运行时配置等不属于 OS 包安装。
 - K8s 二进制（kubelet/kubeadm/kubectl/crictl/CNI 等）仍由 installer 准备；商业离线版由

@@ -165,9 +165,6 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 | `NODE_POOL_MASTER_CORDON` | `false` | master 是否 cordon（默认 false=可调度；true=cordon；**无可用 worker 时自动跳过 cordon**） |
 | `NODE_POOL_MASTER_SCHEDULABLE` | `true` | 是否移除 master 的 control-plane/master NoSchedule 污点（默认 true=可调度；false=保留 kubespray 默认污点） |
 | `NODE_POOL_PLATFORM_PLACEMENT` | `false` | 是否把 CoreDNS/metrics/registry/MetalLB 等系统组件也钉 master |
-| `NODE_POOL_GPU_LABEL` | `node-pool=gpu` | 阶段二使用 |
-| `NODE_POOL_GPU_TAINT` | `dedicated=gpu:NoSchedule` | 阶段二使用 |
-| `NODE_POOL_GPU_NODES` | 空 | 阶段二使用（hostname 列表） |
 
 ## 验证
 

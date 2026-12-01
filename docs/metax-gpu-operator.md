@@ -105,7 +105,8 @@ deployments/
 
 ## 3. 配置变更(`cluster.conf` METAX_* 段)
 
-> 已加入 `cluster.conf` 与 `cluster.conf.example`。关键项:
+> 开关与版本在 `cluster.conf` / `cluster.conf.example`; 下列**路径**由
+> `lib-common.sh` 在 `load_config` 中派生(需要时在 `cluster.conf` 写同名变量覆盖)。关键项:
 
 ```bash
 METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-${GPU_OPERATOR_ENABLED:-true}}"    # 总开关(新名), **默认 true**(见 cluster.conf.example); 旧名 GPU_OPERATOR_ENABLED 仍识别
@@ -117,8 +118,6 @@ METAX_CHART_DIR="${METAX_CHART_DIR:-${REPO_ROOT}/deployments/cubestack-addon/met
 METAX_IMAGE_MODE="${METAX_IMAGE_MODE:-tar}"             # tar(默认, 加载离线 tar) | run(.run 内嵌镜像)
 METAX_IMAGE_DIR="${METAX_IMAGE_DIR:-${LOCAL_REPO_DIR}/images}"   # 额外 tar 目录(可配)
 METAX_TAR_PATTERN="${METAX_TAR_PATTERN:-metax}"         # tar 匹配文件名
-METAX_SAVE_PATTERN="${METAX_SAVE_PATTERN:-^harbor\.isuanova\.com/metax/}"  # 保存源仓库
-METAX_SAVE_EXCLUDE="${METAX_SAVE_EXCLUDE:-sglang}"      # 保存排除(sglang 等大推理镜像)
 METAX_REGISTRY="${METAX_REGISTRY:-${REGISTRY_DOMAIN}:${REGISTRY_PORT}/metax}"
 METAX_NAMESPACE="${METAX_NAMESPACE:-metax-operator}"
 METAX_RELEASE_NAME="${METAX_RELEASE_NAME:-metax-gpu-operator}"

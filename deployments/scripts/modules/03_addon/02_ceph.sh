@@ -8,7 +8,7 @@
 # REPEAT: 0
 # TOGGLE: CEPH_MODE=internal,external
 # UNINSTALL: 1
-# REQUIRES: k8s_deploy k8s_passwordless k8s_workerbm k8s_ntp
+# REQUIRES: k8s_deploy k8s_passwordless k8s_ntp
 # 说明:
 #   · 断点续跑: REPEAT:0 → 安装成功写入状态; --fresh 清状态重装。
 #   · 方式: Rook Operator(离线 manifest, deployments/cubestack-addon/rook, 需先联网跑

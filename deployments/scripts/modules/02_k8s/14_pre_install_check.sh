@@ -12,11 +12,10 @@
 #   · 检查项: SSH 免密/密码可达、sudo、chronyd 运行与偏差、CPU/内存//var/lib 空间、
 #     节点前置包存在性(warn-only)。关键项任一失败 → 非零退出, 部署在 kubespray 之前中止;
 #     建议项只告警。
-#   · 前置包默认**只检查不安装**; 通用 OS 包缺失时按提示运行
-#     tools/manual/install-os-packages.sh。k8s_workerbm(WORKER_PKGS_ENABLED=true)
-#     负责 worker 离线包; 节点 helm 为可选项(manual --with-helm), nodejs 不再安装。
+#   · 前置包默认**只检查不安装**; 通用 OS 包/chrony 缺失时按提示运行
+#     tools/manual/install-os-packages.sh。节点 helm 为可选项(manual --with-helm), nodejs 不再安装。
 #   · 定序: k8s_deploy 的 REQUIRES 显式声明本模块, 保证在真正安装之前执行
-#     (14 > 06, 与 node_pkgs 同一手法: 序号不足以定序, 补 REQUIRES)。
+#     (14 > 06: 序号不足以定序, 补 REQUIRES)。
 #   · 2026-11-17(CodeRabbit): deploy-cluster 在**优雅卸载/覆盖安装之前**提前执行本模块
 #     (若在计划中); 关键项失败会中止, 现有组件不会被 cluster-teardown 拆除。
 #     模块循环会跳过重复执行。只读检查, 节点已运行集群时结果与循环内一致。

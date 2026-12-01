@@ -27,7 +27,7 @@ EOF
 
 run_load() {  # run_load <env...> —— 输出 OFFLINE_FILES_ROOT 等关键变量
     env CLUSTER_CONF="${TMP}/cluster.conf" "$@" \
-        bash -c 'source "$1"; load_config; printf "%s\n" "$CUBESTACK_RELEASE" "$OFFLINE_FILES_ROOT" "$CUBESTACK_RELEASE_ROOT" "$CUBESTACK_OPERATOR_OFFLINE_DIR" "$MODEL_IMAGES_SAVE_DIR" "$CEPH_IMAGE_DIR" "$NETSHOOT_BASE_TAR"' _ "${LIB}" 2>/dev/null
+        bash -c 'source "$1"; load_config; printf "%s\n" "$CUBESTACK_RELEASE" "$OFFLINE_FILES_ROOT" "$CUBESTACK_RELEASE_ROOT" "$MODEL_IMAGES_SAVE_DIR" "$CEPH_IMAGE_DIR" "$NETSHOOT_BASE_TAR"' _ "${LIB}" 2>/dev/null
 }
 rc_of() {  # rc_of <env...> —— 只取退出码/错误输出
     env CLUSTER_CONF="${TMP}/cluster.conf" "$@" \

@@ -108,7 +108,6 @@ vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBEST
 | `NVIDIA_GPU_OPERATOR_NAMESPACE` | gpu-operator | 命名空间 |
 | `NVIDIA_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |
 | `NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE` | 空 | 仅在线: 镜像前缀(如 Harbor mirrors) |
-| `NVIDIA_GPU_OPERATOR_OFFLINE_DIR` | offline-files/nvidia-gpu-operator | 离线 tar 目录 |
 
 ## 7. 验证与边界
 
