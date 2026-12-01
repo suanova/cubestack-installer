@@ -2,7 +2,7 @@
 
 > 模块: `modules/03_addon/16_amd_gpu.sh` + `31_verify_amd_gpu.sh`(2026-12-01 新增)
 > 版本基线: GPU Operator **v1.5.1**(chart vendored:`deployments/cubestack-addon/amd-gpu-operator/`)、
-> device plugin **1.31.0.12**、chart 自带 NFD **v0.18.3**、验证样例 `rocm/rocm-terminal:6.4`。
+> device plugin **1.31.0.12**、chart 自带 NFD **v0.18.3**、验证样例 `rocm/rocm-terminal:6.4`。 <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 > 支持面: **Ubuntu 22.04 / 24.04 x86_64**、Kubernetes 1.29+。
 
 ---
@@ -98,7 +98,7 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 | `AMD_GPU_OPERATOR_ENABLED` | false | 总开关(`--enable amd_gpu` / `--steps amd_gpu`) |
 | `ONLINE_DEPLOY_AMD_GPU_OPERATOR` | false | false=离线(tar→内网 registry) / true=在线 |
 | `AMD_GPU_OPERATOR_VERSION` | v1.5.1 | chart 与组件版本(★ 升级只改 `versions/base.yaml`) |
-| `AMD_GPU_DEVICE_PLUGIN_VERSION` | 1.31.0.12 | device plugin tag(labeller = `labeller-<ver>`) |
+| `AMD_GPU_DEVICE_PLUGIN_VERSION` | 1.31.0.12 | device plugin tag(labeller = `labeller-<ver>`) <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 | `AMD_GPU_NFD_VERSION` | v0.18.3 | chart 自带 NFD tag |
 | `AMD_GPU_BUSYBOX_TAG` | 1.36 | init container |
 | `AMD_GPU_ROCM_TERMINAL_TAG` | 6.4 | 验证样例 |
