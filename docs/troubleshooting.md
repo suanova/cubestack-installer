@@ -619,7 +619,7 @@ kubectl get clusterrole,clusterrolebinding -o name | grep metax   # 看残留
 
 **症状**
 ```
-initializing source docker-daemon:harbor.isuanova.com/metax/maca:...: loading image from docker engine:
+initializing source docker-daemon:harbor.isuanova.com/metax/driver-image:...: loading image from docker engine:
 Error response from daemon: client version 1.22 is too old. Minimum supported API version is 1.44
 ```
 
@@ -630,11 +630,16 @@ Error response from daemon: client version 1.22 is too old. Minimum supported AP
 docker save <img> -o /tmp/x.tar && skopeo copy docker-archive:/tmp/x.tar docker://registry.cubestack.io:5000/metax/<name>:<tag> --dest-tls-verify=false --dest-no-creds
 ```
 
-#### 3.4 `metax-k8s-images.<ver>.run push` 报 `ctr: image "--plain-http": not found`
+#### 3.4 `metax-k8s-images.<ver>.run push` 报 `ctr: image "--plain-http": not found`(历史)
+
+> ⚠ 本节仅历史参考: installer 已移除 `.run` 镜像加载模式与
+> `metax-gpu-k8s-package` / `metax-k8s-images.<ver>.run` 物料, 默认只走离线 tar +
+> `skopeo docker-archive` 推送。独立驱动包 `metax-k8s-driver-image.*.run` 仍可通过其自带
+> `ctr push` 使用, 失败不影响 tar 路径。
 
 **根因** 工具的 ctr 分支把 `--plain-http` 放在镜像 ref **之后**(`push <ref> --plain-http`), 新版 ctr 把 flag 当镜像名。
 
-**解法(根治)** 不用工具自带 push: `.run ctr load` 把内嵌镜像加载进宿主 ctr, 再逐组件
+**当时解法** 不用工具自带 push: `.run ctr load` 把内嵌镜像加载进宿主 ctr, 再逐组件
 `ctr -n k8s.io images tag <src> registry.cubestack.io:5000/metax/<comp>:<ver>` + `ctr -n k8s.io images push --plain-http <dst>`(flag 在前)。
 
 #### 3.5 宿主机 curl `registry.cubestack.io:5000` / helm 连 `k8s-api.cubestack.io` 失败(EOF / no route to host)
@@ -653,9 +658,9 @@ k8s-api.cubestack.io → API_ENTRY_IP(kube-vip 已绑 → VIP; 否则第一个 m
 > 而 API 域名的解析地址是 `api_entry_ip()` —— kube-vip 已绑时取 VIP。把 API 域名指向 `API_IP`
 > 会让 kube-vip 的高可用形同虚设(入口仍是单台 master)。详见 `docs/kube-vip-api-ha.md`。
 
-#### 3.6 driver / maca 镜像拉不到(`ErrImagePull: ... not found`)
+#### 3.6 driver 镜像拉不到(`ErrImagePull: ... not found`)
 
-**根因** `driver-image` 与 `maca` **不在** `metax-k8s-images.<ver>.run` 包内, 需单独推送; 即使 PreferHost 驱动 DS 的 init 容器也要拉 `driver-image`(解包内核模块)。
+**根因** `driver-image` **不在**核心组件离线 tar 内, 需单独推送; 即使 PreferHost 驱动 DS 的 init 容器也要拉 `driver-image`(解包内核模块)。MACA 镜像已不再随版本树提供, 平台默认 `maca.deploy=false`, 不安装 `metax-maca`。
 
 **解法(根治)** 模块 `push_extra` 按 本地 docker(`docker save`+skopeo) → 离线 tar(METAX_OFFLINE_DIR) → 在线 逐级推送; `METAX_DRIVER_VERSION` 须与本地可用镜像匹配(如 `3.8.1.6-amd64`)。
 

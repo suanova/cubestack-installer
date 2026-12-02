@@ -6,10 +6,10 @@ registry 拉取的制品，以及从哪里获取。它不存字节，只存身�
 
 ```yaml
 materials:
-- key: metax:k8s-images
+- key: metax:k8s-driver-image
   module: metax_gpu
-  version: ${METAX_VERSION}
-  file: metax-k8s-images.${METAX_VERSION}.run
+  version: ${METAX_DRIVER_VERSION}
+  file: metax-k8s-driver-image.${METAX_DRIVER_VERSION}.run
   dest: offline-files/metax-gpu
   optional: true
   source:
@@ -18,6 +18,10 @@ materials:
     portal: https://metax-tech.com
     account_required: true
 ```
+
+> MetaX 核心组件镜像（gpu-label/gpu-device/...）登记在 `images:` 的
+> `metax-gpu-operator` 组，不属于 `materials:`；MACA 镜像不再随版本树提供，
+> operator 默认 `maca.deploy=false`，不安装 MACA。
 
 ## 字段
 
@@ -50,10 +54,10 @@ sudo ./deployments/scripts/install-online.sh --with-metax
 
 ```yaml
 materials:
-- key: metax:k8s-images
+- key: metax:k8s-driver-image
   source:
     type: local
-    path: /path/to/vendor/metax-k8s-images.0.15.3.run
+    path: /path/to/vendor/metax-k8s-driver-image.3.8.1.6-amd64.run
 ```
 
 release 打包时按同一份清单把物料放进 base 树，并记录 sha256。厂商是否允许再分发
@@ -61,6 +65,6 @@ release 打包时按同一份清单把物料放进 base 树，并记录 sha256�
 
 ## 当前条目
 
-- MetaX：`metax-gpu-k8s-package`、`metax-k8s-images`、`metax-k8s-driver-image`
+- MetaX：`metax-k8s-driver-image`（可选；PreferHost/宿主驱动场景不需要）
 
 其他模块的厂商物料按同样格式逐步加入，不再各自维护隐式清单。

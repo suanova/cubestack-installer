@@ -127,6 +127,8 @@ driver:
 
 # maca config
 maca:
+  # 平台默认不部署 MACA 组件(镜像不随版本树提供); 需要时显式 --set maca.deploy=true 并自备镜像。
+  deploy: false
   # payload contains the UMD package
   payload:
     registry: cr.metax-tech.com/library

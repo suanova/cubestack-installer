@@ -14,17 +14,17 @@ pass() { echo "ok - $*"; }
 cat > "${TMP}/base.yaml" <<'YAML'
 schema: 1
 env:
-  METAX_VERSION: "0.15.3"
+  VENDOR_VERSION: "1.2.3"
 materials:
-  - key: metax:k8s-images
-    module: metax_gpu
-    version: ${METAX_VERSION}
-    file: metax-k8s-images.${METAX_VERSION}.run
-    dest: offline-files/metax-gpu
+  - key: vendor:package
+    module: vendor_module
+    version: ${VENDOR_VERSION}
+    file: vendor-package.${VENDOR_VERSION}.tar.gz
+    dest: offline-files/vendor
     optional: true
     source:
       type: vendor-portal
-      provider: metax
+      provider: vendor
       account_required: true
 YAML
 
@@ -39,13 +39,13 @@ if ! "${CHECK}" --baseline "${TMP}/base.yaml" --offline-root "${TMP}/offline" \
 fi
 pass "warn-only reports missing material without failing"
 
-mkdir -p "${TMP}/offline/metax-gpu"
-printf 'vendor bytes\n' > "${TMP}/offline/metax-gpu/metax-k8s-images.0.15.3.run"
+mkdir -p "${TMP}/offline/vendor"
+printf 'vendor bytes\n' > "${TMP}/offline/vendor/vendor-package.1.2.3.tar.gz"
 "${CHECK}" --baseline "${TMP}/base.yaml" --offline-root "${TMP}/offline" >/dev/null \
     || fail "present material should pass"
 pass "present material passes"
 
-digest="$(sha256sum "${TMP}/offline/metax-gpu/metax-k8s-images.0.15.3.run" | awk '{print $1}')"
+digest="$(sha256sum "${TMP}/offline/vendor/vendor-package.1.2.3.tar.gz" | awk '{print $1}')"
 python3 - "$TMP/base.yaml" "$digest" <<'PY'
 import sys
 from pathlib import Path
@@ -59,7 +59,7 @@ PY
     || fail "matching digest should pass"
 pass "matching digest passes"
 
-printf 'tampered\n' > "${TMP}/offline/metax-gpu/metax-k8s-images.0.15.3.run"
+printf 'tampered\n' > "${TMP}/offline/vendor/vendor-package.1.2.3.tar.gz"
 if "${CHECK}" --baseline "${TMP}/base.yaml" --offline-root "${TMP}/offline" >/dev/null 2>&1; then
     fail "digest mismatch should fail"
 fi

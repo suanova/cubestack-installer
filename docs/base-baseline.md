@@ -91,8 +91,8 @@ images:
 
 ## 物料清单
 
-`materials:` 记录无法从公共 registry 拉取的厂商制品（当前为 MetaX 资源包/镜像包/
-驱动包）。开源用户按 `source.portal` 自行下载，商业打包在 overlay 里用同一个 key
+`materials:` 记录无法从公共 registry 拉取的厂商制品（当前为 MetaX 驱动包）。
+开源用户按 `source.portal` 自行下载，商业打包在 overlay 里用同一个 key
 提供本地来源。字段与流程见 [`materials.md`](materials.md)。
 
 ## 节点前置包体检清单

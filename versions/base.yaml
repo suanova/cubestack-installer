@@ -88,29 +88,6 @@ checksums:
 # an index item: the open-source flow points users at the vendor portal, and the
 # commercial packaging overlay supplies a local source for the same key.
 materials:
-# version 是厂商物料版本(0.15.3); -amd64 只用于镜像 tag, 不要加到物料版本。
-- key: metax:gpu-k8s-package
-  module: metax_gpu
-  version: ${METAX_VERSION}
-  file: metax-gpu-k8s-package.${METAX_VERSION}.tar.gz
-  dest: offline-files/metax-gpu
-  optional: true
-  source:
-    type: vendor-portal
-    provider: metax
-    portal: https://metax-tech.com
-    account_required: true
-- key: metax:k8s-images
-  module: metax_gpu
-  version: ${METAX_VERSION}
-  file: metax-k8s-images.${METAX_VERSION}.run
-  dest: offline-files/metax-gpu
-  optional: true
-  source:
-    type: vendor-portal
-    provider: metax
-    portal: https://metax-tech.com
-    account_required: true
 - key: metax:k8s-driver-image
   module: metax_gpu
   version: ${METAX_DRIVER_VERSION}
@@ -486,12 +463,6 @@ images:
   optional: true
   dest: offline-files/metax-gpu
   tar: harbor.isuanova.com_metax_gpu-scheduler_${METAX_VERSION}-amd64.tar
-- key: metax-gpu-operator:cr.metax-tech.com/public-library/maca
-  catalog_id: metax/metax-maca
-  version: 3.8.1.2-ubuntu22.04-amd64
-  optional: true
-  dest: offline-files/metax-gpu
-  tar: harbor.isuanova.com_metax_maca_3.8.1.2-ubuntu22.04-amd64.tar
 - key: metax-gpu-operator:cr.metax-tech.com/cloud/driver-image
   catalog_id: metax/metax-driver-image
   version: ${METAX_DRIVER_VERSION}
