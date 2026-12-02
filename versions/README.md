@@ -114,9 +114,9 @@ pin PR 还没合并，先等它合并再提交只改 `env` 的 PR，避免 pinne
 `optional: true` 表示默认不物化，例如 netshoot 和 MetaX GPU operator 镜像。
 商业 release 可以按 package/profile 选择是否带上；开源在线安装只有显式开关才物化。
 
-MetaX 的 11 个镜像属于 `metax-gpu-operator` 组：`install-online.sh --with-metax`
-会通过 `--include-group metax-gpu-operator` 物化它们；`--include-optional` 包含
-所有 optional 镜像。
+MetaX 的核心组件镜像(以及可选 driver-image / mx-exporter)属于 `metax-gpu-operator` 组：
+`install-online.sh --with-metax` 会通过 `--include-group metax-gpu-operator` 物化它们；
+`--include-optional` 包含所有 optional 镜像。MACA 镜像不再列入该组(平台默认不安装 maca)。
 
 ## materials 与 os
 

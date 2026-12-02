@@ -16,16 +16,14 @@
 #   · 断点续跑: REPEAT:0 → 安装成功写入状态, 重跑部署自动跳过(不重复重装); --fresh 清状态后重装。
 #     (幂等的就绪检查类模块(metallb/local_path/k8s_registry)用 REPEAT:1 每次执行)
 #   · 版本不硬编码: 全部版本/路径由 cluster.conf METAX_* 配置派生, 升级只改 METAX_VERSION。
-#   · 镜像加载两种方式(METAX_IMAGE_MODE, 默认 auto):
-#       run = 用包内 metax-k8s-images.<ver>.run 内嵌镜像直接 push(无需预存 tar, 离线可用;
-#             本机容器运行时用 ctr, 支持 --plain-http 免 daemon 配置)
-#       tar = 从 METAX_OFFLINE_DIR(默认 offline-files/metax-gpu)加载离线 tar 逐镜像 skopeo
-#             推送到集群内置 registry(tar 由版本树提供)
+#   · 镜像加载方式: tar —— 从 METAX_OFFLINE_DIR(默认 offline-files/metax-gpu)加载离线 tar,
+#             逐镜像 skopeo 推送到集群内置 registry(tar 由版本树提供)。
 #   · 镜像目标: 集群内置 registry 的 METAX_REGISTRY(默认 registry.cubestack.io:5000/metax);
 #     模块自动把宿主机 /etc/hosts 的 registry.cubestack.io/k8s-api 解析到正确 IP(registry VIP / API 入口,
 #     不留 192.0.2.37 这类过期条目), 宿主机即可按域名 push 与 helm 连集群(外部机器同理改 /etc/hosts)。
 #   · METAX_LIST_IMAGES=true 可仅打印所需镜像的 docker pull+save 命令(离线 tar 预置清单), 不部署。
-#   · MACA SDK 与内核驱动镜像不在资源包内: 优先本地 docker / METAX_OFFLINE_DIR 离线 tar,
+#   · MACA 默认不安装: 不推送 maca 镜像, helm 显式 maca.deploy=false(不再需要 maca 离线 tar)。
+#   · 内核驱动镜像不在核心组件 tar 内: 优先本地 docker / METAX_OFFLINE_DIR 离线 tar,
 #     否则尝试在线从 cr.metax-tech.com 拉取推送(best-effort, 缺省仅 warn 不阻塞)。
 #   · 安装: 修复官方 chart 的已知 bug(deployment 缺 namespace / openshift.deploy 默认 false)后
 #     用 helm upgrade --install 原生安装(helm 自动装 CRD + 命名空间); 每次重部署先清理残留
@@ -44,7 +42,7 @@
 #     6.8.0-139-generic 的 kernel_module, driver-init.sh 会先 build_kernel_module 再启动
 #     driver-manager → 旧行为下 metax-driver 必然 CrashLoop。无 GPU 的 master 的 mx-smi
 #     不可用不参与该判断; 有 PCI 但 mx-smi 不可用的节点才需要容器驱动(镜像须含对应内核模块)。
-#   · 参考: Kubernetes 沐曦GPU Operator部署文档(metax-gpu-k8s 0.15.3, MXMACA 3.7.0.7)  # secret-scan: allow(MXMACA 版本号)
+#   · 参考: Kubernetes 沐曦GPU Operator部署文档(metax-gpu-k8s 0.15.3)
 # 数据源: cluster.conf (METAX_GPU_ENABLED / METAX_* / METAX_DRIVER_DEPLOY / REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --enable metax_gpu  或  METAX_GPU_ENABLED=true
 # ============================================================
@@ -189,16 +187,15 @@ if [ "${METAX_LIST_IMAGES:-false}" = "true" ]; then
     }
     echo "=============================================="
     echo "沐曦 GPU Operator 所需镜像(版本 v${METAX_VERSION}, 目标仓库 ${METAX_REGISTRY})"
-    echo "  核心组件(内嵌于 metax-k8s-images.${METAX_VERSION}.run, run 方式无需手动 save; tar 方式用 .run dump 生成):"
+    echo "  核心组件(离线 tar 由版本树/镜像组提供, 见 versions/base.yaml 的 metax-gpu-operator 组):"
     for c in ${METAX_IMAGE_COMPONENTS}; do
         echo "    cr.metax-tech.com/cloud/${c}:${METAX_VERSION}"
     done
-    echo "  MXMACA SDK(不在资源包, 需手动 pull+save):"
-    _save_cmd "cr.metax-tech.com/public-library/${METAX_MACA_IMAGE}"
-    echo "  内核驱动(不在资源包, 需手动 pull+save; 或 METAX_DRIVER_DEPLOY_POLICY=PreferHost 用宿主机驱动免该镜像):"
+    echo "  内核驱动(不在核心组件 tar 内, 需手动 pull+save; 或 METAX_DRIVER_DEPLOY=false 用宿主机驱动免该镜像):"
     _save_cmd "cr.metax-tech.com/public-cloud-release/driver-image:${METAX_DRIVER_VERSION}"
     echo "=============================================="
-    echo "  说明: tar 由版本树提供, 放入 METAX_OFFLINE_DIR=${METAX_OFFLINE_DIR}, tar 模式按 METAX_TAR_PATTERN=${METAX_TAR_PATTERN} 自动推送"
+    echo "  说明: tar 由版本树提供, 放入 METAX_OFFLINE_DIR=${METAX_OFFLINE_DIR}, 按 METAX_TAR_PATTERN=${METAX_TAR_PATTERN} 自动推送"
+    echo "  MACA 默认不安装(helm maca.deploy=false), 不需要 maca 镜像 tar。"
     exit 0
 fi
 
@@ -209,9 +206,6 @@ fi
 init_remote_kubectl || exit 1
 
 # ---------------- 派生变量(全部来自 cluster.conf, 无硬编码) ----------------
-PKG_TGZ="${METAX_PKG_DIR}/${METAX_PKG_TGZ}"
-RUN_TOOL="${METAX_PKG_DIR}/metax-k8s-images.${METAX_VERSION}.run"
-CHART_TGZ="${METAX_PKG_DIR}/metax-operator-${METAX_VERSION}.tgz"
 CHART_DIR="${METAX_CHART_DIR:-${METAX_PKG_DIR}/metax-operator}"   # 修复后的 chart 目录(直接 helm 安装, 不重新解包)
 WORK_DIR="${METAX_PKG_DIR}/_work"
 RENDER_YAML="${WORK_DIR}/metax-render.yaml"
@@ -220,7 +214,7 @@ REGISTRY_BASE="${REGISTRY_DOMAIN}:${REGISTRY_PORT}"    # 集群内置 registry(r
 #   REGISTRY_DIRECT = metallb→VIP:PORT / nodeport→首个 master:REGISTRY_NODEPORT(见 lib-common)
 PUSH_REGISTRY="${REGISTRY_DIRECT}/metax"
 
-# 推送 skopeo(脚本级重试 3 次): 大 blob(如 maca 5.5G)连接中途断开时, skopeo 的 --retry-times
+# 推送 skopeo(脚本级重试 3 次): 大 blob(如 driver-image)连接中途断开时, skopeo 的 --retry-times
 # 不覆盖 blob 上传阶段的失败, 这里整体重试 skopeo copy。用法: _push_skopeo <src> <dst>
 _push_skopeo() {
     local src="$1" dst="$2" n=1 err
@@ -245,7 +239,7 @@ _push_skopeo() {
 # registry 是否已有该 tag? 优先 skopeo inspect 目标 tag(与 push 同通道 PUSH_REGISTRY、同 repo,
 # 大镜像只拉 manifest/config 不传 blob); skopeo 缺失时退回 curl 查 tags/list。
 # 注意: tags/list 路径必须带命名空间 /metax(与 PUSH_REGISTRY 的仓库路径一致),
-#       旧实现漏掉它打到 /v2/maca 404, 误判不存在 → 已推过的镜像又被重推(如 maca 5.5G)。
+#       旧实现漏掉它打到 /v2/<comp> 404, 误判不存在 → 已推过的镜像又被重推(如大镜像 driver-image)。
 _reg_has_tag() {   # <comp> <ver>
     local comp="$1" ver="$2" repo="${PUSH_REGISTRY#*/}"
     if command -v skopeo >/dev/null 2>&1; then
@@ -257,9 +251,8 @@ _reg_has_tag() {   # <comp> <ver>
 # ---------------- 前置检查 ----------------
 say "检查沐曦 GPU Operator 前置条件..."
 [ -d "${CHART_DIR}" ] || { err "修复后的 helm chart 目录不存在: ${CHART_DIR}(应放在 deployments/cubestack-addon/metax-gpu-operator/metax-operator)"; exit 1; }
-[ -f "${PKG_TGZ}" ] || warn "未找到资源包 ${PKG_TGZ}(tar 模式不需要; run 模式需 metax-k8s-images.*.run 在 METAX_PKG_DIR)"
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); 请先安装 Helm"; exit 1; }
-command -v skopeo >/dev/null 2>&1 || { warn "未找到 skopeo(tar 模式推送将不可用)"; }
+command -v skopeo >/dev/null 2>&1 || { warn "未找到 skopeo(离线 tar 推送将不可用)"; }
 # skopeo 所需最小 trust policy 已在 lib-common.sh source 时自动生成(ensure_skopeo_policy)
 # 宿主机 /etc/hosts 每次部署统一更新为正确 IP(不允许遗留 192.0.2.37 等过期条目):
 #   REGISTRY_DOMAIN → REGISTRY_IP(集群内置 registry VIP, 供宿主按域名 push)
@@ -302,7 +295,7 @@ ok "前置检查通过(registry=${REGISTRY_BASE}, API=${API_DOMAIN}→${API_ENTR
 #   · 沐曦:   mx-smi 'Attached GPUs'(依赖驱动); mx-smi 不可用 → 状态未知, 不判定纯 CPU
 #   · 有沐曦 GPU 节点 → 完整等待: 全部组件 DaemonSet Ready + 解除 master 污点 + allocatable 验证
 #   · 无沐曦 GPU(即使有 NVIDIA GPU) → 快速路径: 只等 metax-gpu-operator deployment 与
-#     metax-gpu-label DaemonSet Ready(不再等 driver/maca/gpu-device/scheduler/topo)
+#     metax-gpu-label DaemonSet Ready(不再等 driver/gpu-device/scheduler/topo)
 say "检测集群 GPU 厂商(逐节点: NVIDIA PCI + 沐曦 mx-smi + 沐曦 PCI 0x9999)..."
 HAS_GPU_NODE="0"; GPU_BOARD_COUNT="0"
 HAS_NVIDIA_GPU="0"; METAX_UNKNOWN="0"
@@ -399,11 +392,10 @@ else
     say "  无沐曦 GPU 节点, 跳过设备属主前置(集群不跑 Metax 工作负载)"
 fi
 
-# ---------------- 1. 确认资源(修复后的 chart + 镜像加载源) ----------------
-say "[1/5] 确认资源: 修复后的 helm chart + 镜像加载源 ..."
+# ---------------- 1. 确认资源(修复后的 chart + 镜像 tar 来源) ----------------
+say "[1/5] 确认资源: 修复后的 helm chart + 镜像 tar 来源 ..."
 [ -f "${CHART_DIR}/Chart.yaml" ] || { err "修复后的 helm chart 不存在: ${CHART_DIR}(应放在 deployments/cubestack-addon/metax-gpu-operator/metax-operator)"; exit 1; }
 mkdir -p "${WORK_DIR}"
-[ -x "${RUN_TOOL}" ] || warn "未找到 ${RUN_TOOL}(tar 模式不需要; run 模式需在 METAX_PKG_DIR 放置 metax-k8s-images.*.run)"
 
 # 修复官方 chart 的已知 bug(幂等; 修正后 helm install 才正确):
 #   ① deployment 模板缺显式 namespace → 补 .Release.Namespace
@@ -440,89 +432,57 @@ PY
 }
 # chart 为修复版(cubestack-addon/metax-gpu-operator/metax-operator), 幂等补丁兜底(重新解包/未修复场景自动修复)
 _patch_chart
-ok "资源就绪: chart=${CHART_DIR}(已修复) + 镜像加载方式=${METAX_IMAGE_MODE:-tar}"
+ok "资源就绪: chart=${CHART_DIR}(已修复) + 镜像来源=离线 tar"
 
 # ---------------- 2. 镜像推送 ----------------
-# 大 blob(如 maca 5.5G)推送前先应用宿主 TCP 调优, 缓解 "connection reset by peer"(幂等, 失败不阻塞)
+# 大 blob(如 driver-image)推送前先应用宿主 TCP 调优, 缓解 "connection reset by peer"(幂等, 失败不阻塞)
 bash "${SCRIPT_DIR}/tools/node/net-tune.sh" >/dev/null 2>&1 \
     && say "  已应用宿主 TCP 网络调优(tools/node/net-tune.sh)" || true
-# 模式判定(auto: 有 .run 用 run, 否则 tar)
-_MODE="${METAX_IMAGE_MODE:-auto}"
-[ "${_MODE}" = "auto" ] && { [ -x "${RUN_TOOL}" ] && _MODE="run" || _MODE="tar"; }
-say "[2/5] 推送沐曦镜像 → ${METAX_REGISTRY}(方式: ${_MODE}) ..."
+say "[2/5] 推送沐曦镜像 → ${METAX_REGISTRY}(方式: 离线 tar) ..."
 
 _PUSHED=0
-if [ "${_MODE}" = "run" ]; then
-    # run 方式: .run 把内嵌镜像 load 进宿主 ctr(离线), 再逐组件打标推送到 ${METAX_REGISTRY}(域名, 宿主 /etc/hosts 已解析到 VIP)。
-    # 注: 不用 .run 自带的 push(其 --plain-http 置于镜像 ref 之后, 新版 ctr 会当作镜像名报错),
-    #     由本脚本 tag + ctr push --plain-http(flag 在前)完成。
-    say "  用 .run 加载内嵌镜像到宿主 ctr ..."
-    ( cd "${METAX_PKG_DIR}" && "${RUN_TOOL}" ctr load ) \
-        || { err "metax-k8s-images load 失败(检查宿主机 containerd 是否运行)"; exit 1; }
-    ARCH="$(uname -m)"; case "${ARCH}" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
-    say "  逐组件推送(arch=${ARCH}, 目标=${METAX_REGISTRY}) ..."
-    while IFS= read -r _img; do
-        [ -n "${_img}" ] || continue
-        case "${_img}" in
-            cr.metax-tech.com/cloud/*:${METAX_VERSION}-${ARCH})
-                _comp="${_img#cr.metax-tech.com/cloud/}"; _comp="${_comp%:${METAX_VERSION}-${ARCH}}"
-                _dst="${PUSH_REGISTRY}/${_comp}:${METAX_VERSION}"
-                sudo ctr -n k8s.io images tag "${_img}" "${_dst}" >/dev/null 2>&1 || true
-                sudo ctr -n k8s.io images push --plain-http "${_dst}" >/dev/null 2>&1 \
-                    || { err "推送失败 ${_dst}(检查: 宿主机能否达 ${REGISTRY_BASE}、registry 磁盘空间)"; exit 1; }
-                ok "  ${_comp}:${METAX_VERSION} ✓"
-                _PUSHED=$((_PUSHED+1))
-                ;;
-        esac
-    done < <(sudo ctr -n k8s.io images ls -q 2>/dev/null | grep 'cr.metax-tech.com/cloud/' || true)
-    [ "${_PUSHED}" -gt 0 ] || { err "ctr 中未找到 cr.metax-tech.com/cloud/*:${METAX_VERSION}-${ARCH} 镜像(.run load 未生效?)"; exit 1; }
-else
-    # tar 方式: 从 METAX_OFFLINE_DIR(优先)/METAX_IMAGE_DIR 找匹配 tar, 逐镜像 skopeo 推送到集群内置 registry
-    ARCH="$(uname -m)"; case "${ARCH}" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
-    shopt -s nullglob
-    _TARS=("${METAX_OFFLINE_DIR}"/*.tar "${METAX_IMAGE_DIR}"/*.tar)
-    shopt -u nullglob
-    for t in "${_TARS[@]:-}"; do
-        [ -f "${t}" ] || continue
-        case "$(basename "${t}")" in *"${METAX_TAR_PATTERN}"*) ;; *) continue ;; esac
-        src="$(tar_first_image_tag "${t}")"
-        [ -n "${src}" ] || { warn "  跳过 $(basename "${t}"): 无法读取源镜像名(manifest.json)"; continue; }
-        comp="${src%%:*}"; comp="${comp##*/}"     # .../cloud/gpu-label → gpu-label
-        ver="${src##*:}"
-        # 只推当前 gpu operator 需要的版本: maca/driver 只推配置版本, 核心组件只推本机架构的 METAX_VERSION
-        case "${comp}" in
-            maca)
-                [ "${ver}" = "${METAX_MACA_IMAGE#*:}" ] || { say "  跳过非当前所需 ${comp}:${ver}"; continue; }
-                ;;
-            driver-image)
-                [ "${ver}" = "${METAX_DRIVER_VERSION}" ] || { say "  跳过非当前所需 ${comp}:${ver}"; continue; }
-                ;;
-            *)
-                case "${ver}" in
-                    ${METAX_VERSION}-${ARCH}|${METAX_VERSION}) ;;
-                    *) say "  跳过非当前所需 ${comp}:${ver}"; continue ;;
-                esac
-                ;;
-        esac
-        # 核心组件镜像带架构后缀(如 0.15.3-amd64 / 0.15.3-arm64): 单 arch 集群只推本机架构, 并去掉后缀
-        # (chart 引用的是无后缀 ref: metax/gpu-label:0.15.3); maca/driver 的版本后缀是 tag 一部分, 不处理。
-        case "${ver}" in
-            ${METAX_VERSION}-amd64|${METAX_VERSION}-arm64)
-                _arch="${ver##*-}"
-                [ "${_arch}" = "${ARCH}" ] || { say "  跳过非本机架构 ${comp}:${ver}"; continue; }
-                ver="${METAX_VERSION}"
-                ;;
-        esac
-        say "  推 ${comp}:${ver} ← $(basename "${t}")"
-        _push_skopeo "docker-archive:${t}" "docker://${PUSH_REGISTRY}/${comp}:${ver}" \
-            || { err "推送失败(3 次重试后) ${t} → ${PUSH_REGISTRY}/${comp}:${ver}"; exit 1; }
-        _PUSHED=$((_PUSHED+1))
-    done
-    [ "${_PUSHED}" -gt 0 ] || { err "METAX_OFFLINE_DIR=${METAX_OFFLINE_DIR} / METAX_IMAGE_DIR=${METAX_IMAGE_DIR} 未找到匹配 ${METAX_TAR_PATTERN} 的 tar(请检查版本树, 或改 METAX_TAR_PATTERN)"; exit 1; }
-fi
+# 从 METAX_OFFLINE_DIR(优先)/METAX_IMAGE_DIR 找匹配 tar, 逐镜像 skopeo 推送到集群内置 registry
+ARCH="$(uname -m)"; case "${ARCH}" in x86_64|amd64) ARCH=amd64;; aarch64|arm64) ARCH=arm64;; *) ARCH=amd64;; esac
+shopt -s nullglob
+_TARS=("${METAX_OFFLINE_DIR}"/*.tar "${METAX_IMAGE_DIR}"/*.tar)
+shopt -u nullglob
+for t in "${_TARS[@]:-}"; do
+    [ -f "${t}" ] || continue
+    case "$(basename "${t}")" in *"${METAX_TAR_PATTERN}"*) ;; *) continue ;; esac
+    src="$(tar_first_image_tag "${t}")"
+    [ -n "${src}" ] || { warn "  跳过 $(basename "${t}"): 无法读取源镜像名(manifest.json)"; continue; }
+    comp="${src%%:*}"; comp="${comp##*/}"     # .../cloud/gpu-label → gpu-label
+    ver="${src##*:}"
+    # 只推当前 gpu operator 需要的版本: driver 只推配置版本, 核心组件只推本机架构的 METAX_VERSION
+    case "${comp}" in
+        driver-image)
+            [ "${ver}" = "${METAX_DRIVER_VERSION}" ] || { say "  跳过非当前所需 ${comp}:${ver}"; continue; }
+            ;;
+        *)
+            case "${ver}" in
+                ${METAX_VERSION}-${ARCH}|${METAX_VERSION}) ;;
+                *) say "  跳过非当前所需 ${comp}:${ver}"; continue ;;
+            esac
+            ;;
+    esac
+    # 核心组件镜像带架构后缀(如 0.15.3-amd64 / 0.15.3-arm64): 单 arch 集群只推本机架构, 并去掉后缀
+    # (chart 引用的是无后缀 ref: metax/gpu-label:0.15.3); driver 的版本后缀是 tag 一部分, 不处理。
+    case "${ver}" in
+        ${METAX_VERSION}-amd64|${METAX_VERSION}-arm64)
+            _arch="${ver##*-}"
+            [ "${_arch}" = "${ARCH}" ] || { say "  跳过非本机架构 ${comp}:${ver}"; continue; }
+            ver="${METAX_VERSION}"
+            ;;
+    esac
+    say "  推 ${comp}:${ver} ← $(basename "${t}")"
+    _push_skopeo "docker-archive:${t}" "docker://${PUSH_REGISTRY}/${comp}:${ver}" \
+        || { err "推送失败(3 次重试后) ${t} → ${PUSH_REGISTRY}/${comp}:${ver}"; exit 1; }
+    _PUSHED=$((_PUSHED+1))
+done
+[ "${_PUSHED}" -gt 0 ] || { err "METAX_OFFLINE_DIR=${METAX_OFFLINE_DIR} / METAX_IMAGE_DIR=${METAX_IMAGE_DIR} 未找到匹配 ${METAX_TAR_PATTERN} 的 tar(请检查版本树, 或改 METAX_TAR_PATTERN)"; exit 1; }
 
-# MACA + 驱动镜像(不在 .run 包内): registry 已有 → 本地 docker → 离线 tar → 在线, 逐级尝试
-push_extra() {   # <comp> <源镜像>  (如 maca cr.metax-tech.com/public-library/maca:<tag>)
+# 驱动镜像(不在核心组件 tar 内): registry 已有 → 本地 docker → 离线 tar → 在线, 逐级尝试
+push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/public-cloud-release/driver-image:<tag>)
     local comp="$1" src="$2" t found="" docker_src=""
     # ⓪ registry 已有该 tag → 跳过(避免重复推送大镜像); 只有确认不存在才走下方 docker/tar/在线重试链
     if _reg_has_tag "${comp}" "${src##*:}"; then
@@ -557,22 +517,19 @@ push_extra() {   # <comp> <源镜像>  (如 maca cr.metax-tech.com/public-librar
             && { ok "  ${comp} 已就绪(离线 tar)"; return 0; }
         warn "  ${comp} tar 推送失败, 尝试在线..."
     fi
-    # ③ 在线 skopeo(需 cr.metax-tech.com 可访问/有凭据)
-    if [ "${_MODE}" = "run" ]; then
-        say "  尝试在线拉取推送 ${src} → ${PUSH_REGISTRY}/${comp}:${src##*:}"
-        if _push_skopeo "docker://${src}" "docker://${PUSH_REGISTRY}/${comp}:${src##*:}" 2>/dev/null; then
-            ok "  ${comp} 已在线就绪"; return 0
-        fi
+    # ③ 在线 skopeo(需 cr.metax-tech.com 可访问/有凭据; 离线环境失败仅 warn)
+    say "  尝试在线拉取推送 ${src} → ${PUSH_REGISTRY}/${comp}:${src##*:}"
+    if _push_skopeo "docker://${src}" "docker://${PUSH_REGISTRY}/${comp}:${src##*:}" 2>/dev/null; then
+        ok "  ${comp} 已在线就绪"; return 0
     fi
     warn "  ${comp} 镜像未就绪(本地 docker/tar 均无且在线不可达)。请先 docker pull ${src} 或放离线 tar 到 ${METAX_IMAGE_DIR}"
     return 0
 }
-push_extra "maca" "cr.metax-tech.com/public-library/${METAX_MACA_IMAGE}"
 if [ "${_DRIVER_DEPLOY}" = "true" ]; then
     push_extra "driver-image" "cr.metax-tech.com/public-cloud-release/driver-image:${METAX_DRIVER_VERSION}"
     # 兼容独立驱动包 metax-k8s-driver-image.*.run
     DRV_RUN="$(ls "${METAX_PKG_DIR}"/metax-k8s-driver-image*.run 2>/dev/null | head -1 || true)"
-    if [ -n "${DRV_RUN}" ] && [ "${_MODE}" = "run" ]; then
+    if [ -n "${DRV_RUN}" ]; then
         say "  发现驱动包 ${DRV_RUN}, 执行 push ..."
         ( cd "${METAX_PKG_DIR}" && "${DRV_RUN}" ctr push "${METAX_REGISTRY}" -- --plain-http ) 2>/dev/null \
             && ok "  驱动包镜像已推送" || warn "  驱动包推送失败(忽略, 可改 METAX_DRIVER_DEPLOY_POLICY=PreferHost 用宿主机驱动)"
@@ -604,8 +561,7 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     --set "driver.deploy=${_DRIVER_DEPLOY}" \
     --set "driver.deployPolicy=${METAX_DRIVER_DEPLOY_POLICY}" \
     --set "driver.payload.version=${METAX_DRIVER_VERSION}" \
-    --set "maca.payload.registry=${METAX_REGISTRY}" \
-    --set "maca.payload.images[0]=${METAX_MACA_IMAGE}" \
+    --set "maca.deploy=false" \
     --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain=" \
     --set "vendor.charDev=" --set "vendor.virtDriver=" \
     --wait --timeout 300s \
@@ -721,14 +677,14 @@ else
 fi
 echo "  资源查看:    kubectl get pods,ds -n ${METAX_NAMESPACE}"
 echo "  节点 GPU:    kubectl get nodes -o json | jq '.items[].status.allocatable | with_entries(select(.key|startswith(\"metax\")))'"
-echo "  GPU 任务测试: 参考文档 §5 gpu-task.yaml(vectorAdd), 需 MACA 镜像就绪"
+echo "  GPU 任务测试: 参考文档 §5 gpu-task.yaml(vectorAdd), 需工作负载镜像自带 MXMACA 运行时(平台默认不部署 metax-maca)"
 echo "  卸载:        删除 ${METAX_NAMESPACE} 与 CRD(gpu.metax-tech.com) 后重跑本模块"
 
 # ───────────────── 无沐曦 GPU 节点: 快速路径等待 ─────────────────
 else
 say "[5/5] 等待 GPU Operator 核心组件就绪(快速路径, 无沐曦 GPU 节点)..."
 # 只需 operator deployment + metax-gpu-label DaemonSet Ready, 不再等 driver/container-runtime/
-# maca/gpu-device/gpu-scheduler/topo 等组件(它们依赖沐曦 GPU 卡, 无沐曦 GPU 的集群不会就绪)。
+# gpu-device/gpu-scheduler/topo 等组件(它们依赖沐曦 GPU 卡, 无沐曦 GPU 的集群不会就绪)。
 # 注: gpu-label DaemonSet 名实测为 metax-gpu-label(部分版本/环境可能是 gpu-label),
 #     用正则匹配结尾 gpu-label 的 DS, 兼容两种命名。
 SSH "${K} rollout status deployment -n ${METAX_NAMESPACE} ${METAX_RELEASE_NAME}-metax-operator --timeout=120s" >/dev/null 2>&1 \
@@ -761,7 +717,7 @@ else
     echo "  驱动:        容器驱动 driver-image:${METAX_DRIVER_VERSION}(driver.deploy=true)"
 fi
 echo "  资源查看:    kubectl get pods,ds -n ${METAX_NAMESPACE}"
-echo "  说明:       当前集群无沐曦 GPU 节点, 已跳过 driver/maca/device/scheduler 等 GPU 组件等待;"
+echo "  说明:       当前集群无沐曦 GPU 节点, 已跳过 driver/device/scheduler 等 GPU 组件等待;"
 [ "${HAS_NVIDIA_GPU}" = "1" ] && echo "              检测到 NVIDIA GPU: 本集群不是纯 CPU 环境; 沐曦 GPU 资源仍不可用。"
 echo "              后续插入沐曦 GPU 卡并确保驱动就绪后, 用 --steps verify_metax_gpu 复查节点是否发现 GPU 资源"
 fi

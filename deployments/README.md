@@ -207,7 +207,7 @@ deployments/offline-files/
 │       ├── images/             #   容器镜像(.tar, 由 cubestack-offline.sh download 下载)
 │       ├── <二进制文件>          #   kubeadm/kubelet/etcd/calicoctl/cni-plugins 等
 │       └── packages/           #   系统 .deb 包(iputils-ping/rsync/iptables/curl/ca-certificates)
-├── metax-gpu/                  # 沐曦 GPU Operator 离线文件(镜像 tar/资源包/驱动)
+├── metax-gpu/                  # 沐曦 GPU Operator 离线文件(镜像 tar/驱动包)
 └── virtual-machine/            # 虚拟机黄金镜像(体积大, 仅创建虚拟机时用; 默认拉取脚本排除)
     └── cloud-images/ubuntu2204-k8s-base.qcow2
 ```

@@ -1448,20 +1448,17 @@ load_config() {
     # 布局路径在代码里派生(配置层不再声明; 在 cluster.conf 写同名变量仍然优先):
     #   KUBESPRAY_INV_DIR/KUBESPRAY_DIR 被若干模块**裸引用**(${VAR}, 无 :-), 必须在 load_config 就有值。
     #   METAX_* 由 06_metax_gpu.sh 消费且该模块无本地 fallback:
-    #     · METAX_CHART_DIR 必须指向 vendored 修复版 chart(不是 ${METAX_PKG_DIR}/metax-operator);
-    #     · METAX_IMAGE_MODE 保持历史默认 tar(模块内 fallback 是 auto, 有 .run 时会静默换模式)。
+    #     · METAX_CHART_DIR 必须指向 vendored 修复版 chart(不是 ${METAX_PKG_DIR}/metax-operator)。
     KUBESPRAY_INV_DIR="${KUBESPRAY_INV_DIR:-${REPO_ROOT}/deployments/kubespray/inventory/${CLUSTER_NAME}}"
     KUBESPRAY_DIR="${KUBESPRAY_DIR:-${REPO_ROOT}/deployments/kubespray/kubespray}"
     METAX_OFFLINE_DIR="${METAX_OFFLINE_DIR:-${OFFLINE_FILES_ROOT}/metax-gpu}"
     METAX_PKG_DIR="${METAX_PKG_DIR:-${METAX_OFFLINE_DIR}}"
-    METAX_PKG_TGZ="${METAX_PKG_TGZ:-metax-gpu-k8s-package.${METAX_VERSION:-}.tar.gz}"
     METAX_IMAGE_DIR="${METAX_IMAGE_DIR:-${LOCAL_REPO_DIR}/images}"
     METAX_CHART_DIR="${METAX_CHART_DIR:-${REPO_ROOT}/deployments/cubestack-addon/metax-gpu-operator/metax-operator}"
-    METAX_IMAGE_MODE="${METAX_IMAGE_MODE:-tar}"
     export OFFLINE_FILES_ROOT KUBESPRAY_VERSION OFFLINE_FILES_DIR LOCAL_REPO_DIR KUBESPRAY_BASE_DIR \
            OFFLINE_VERIFY_MODE OFFLINE_VERIFY_JOBS \
-           KUBESPRAY_INV_DIR KUBESPRAY_DIR METAX_OFFLINE_DIR METAX_PKG_DIR METAX_PKG_TGZ \
-           METAX_IMAGE_DIR METAX_CHART_DIR METAX_IMAGE_MODE
+           KUBESPRAY_INV_DIR KUBESPRAY_DIR METAX_OFFLINE_DIR METAX_PKG_DIR \
+           METAX_IMAGE_DIR METAX_CHART_DIR
     # 全局派生变量(续): REGISTRY_IP 留空时从 METALLB_POOL 自动取池内首地址作为 LoadBalancer VIP
     # (cluster.conf 约定 "留空 = 自动派生", 与 sync-kubespray-config.sh 写入 addons.yml 的规则一致;
     #  centralized 于此, 让 deploy-registry.sh / setup-registry-expose.sh 等所有消费者拿到同一值)

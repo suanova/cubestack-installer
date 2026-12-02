@@ -816,12 +816,12 @@ metax-operator (Deployment, 带 master 容忍+偏好亲和)
       │  按 ClusterOperator CR 生成 ↓
       ├── metax-gpu-label         ① 给节点打标(metax-tech.com/gpu.installed 等)
       ├── metax-driver            ② 驱动管理(默认策略 PreferHost = 用宿主驱动)
-      ├── metax-maca              ③ 分发 MXMACA SDK/UMD 包到节点
+      ├── metax-maca              ③ 分发 MXMACA SDK/UMD 包到节点(**平台默认关闭**: maca.deploy=false)
       ├── metax-container-runtime ④ 把 metax 运行时注册进 containerd ⚠ 只支持 containerd 配置版本 ≤3
       └── metax-gpu-device        ⑤ 设备插件 → 注册扩展资源 metax-tech.com/gpu
 ```
 
-【实机】本环境 8 台节点上:上述 5 个 DaemonSet **全部 8/8 Ready**;节点 `metax-tech.com/gpu.installed=true`;单节点 allocatable `metax-tech.com/gpu: 8`。
+【实机】本环境 8 台节点上:除 `metax-maca`(默认不部署)外的 4 个 DaemonSet **全部 8/8 Ready**;节点 `metax-tech.com/gpu.installed=true`;单节点 allocatable `metax-tech.com/gpu: 8`。
 
 ### 5.2 前置条件(装之前必须确认)
 
@@ -831,7 +831,7 @@ metax-operator (Deployment, 带 master 容忍+偏好亲和)
 | 2 | **不需要 NFD** | `NFD_ENABLED=false`(默认);节点打标由沐曦自带 `gpu-label` 完成。日志里出现 `NFD volume is not mounted` 是**镜像自带提示**,不是故障 |
 | 3 | 宿主机驱动 | 节点已装沐曦内核驱动(`lsmod \| grep metax`),默认 `METAX_DRIVER_DEPLOY_POLICY=PreferHost`(**不要改成 PreferCloud** —— 它会尝试卸载宿主驱动,失败即 CrashLoop) |
 | 4 | 集群内置 registry 可达 | `REQUIRES: k8s_deploy k8s_registry`;镜像默认推到 `registry.cubestack.io:5000/metax/*` |
-| 5 | 离线镜像 | 版本树 `offline-files/metax-gpu/`(tar 约 27 个 / ~19G,**不入库**) |
+| 5 | 离线镜像 | 版本树 `offline-files/metax-gpu/`(核心组件 + driver-image 的 tar,**不入库**; 不含 maca) |
 | 6 | `METAX_CLUSTER_TYPE=k8s` | 否则 operator 会去探测 OpenShift API 报 `clusterversions ... is forbidden` |
 
 ### 5.3 启用步骤
@@ -869,7 +869,7 @@ spec:
     metax-tech.com/gpu.installed: "true"          # 只调度到有沐曦卡的节点
   containers:
     - name: gpu-task
-      image: registry.cubestack.io:5000/metax/maca:<版本>   # MXMACA 运行时镜像(版本见 cluster.conf 的 METAX_MACA_IMAGE)
+      image: registry.cubestack.io:5000/suanova/maca-pytorch:<tag>   # 需自带 MXMACA 运行时(平台默认不部署 metax-maca)
       command: ["mx-smi"]                          # 容器内自检:应列出本 Pod 可见的卡
       env:
         - name: MACA_VISIBLE_DEVICES               # 选卡:MACA 侧变量(如 "0" / "0,2" / GPU UUID / socket ID)
@@ -923,7 +923,7 @@ kubectl -n metax-operator get ds -o custom-columns=NAME:.metadata.name,SEL:.spec
 | 1 | **containerd 配置版本 4 → metax-container-runtime CrashLoop** | 保持 `CONTAINERD_CONFIG_VERSION=3`(默认);该键**留空也按 3 处理**(留空回落 4 会让沐曦组件崩,故平台不提供"留空=随上游"模式) |
 | 2 | operator 探测 OpenShift 被拒 | `METAX_CLUSTER_TYPE=k8s` + 修复版 chart(平台已内置) |
 | 3 | helm 报 `ClusterRole "metax-pre-delete" missing key managed-by` | 每次重部署前清集群级 metax ClusterRole/RoleBinding(模块已自动做) |
-| 4 | 大镜像(maca ~5.5G)推送断连 | 先 `tools/node/net-tune.sh`,模块对 skopeo 整包重试 3 次 |
+| 4 | 大镜像(driver-image)推送断连 | 先 `tools/node/net-tune.sh`,模块对 skopeo 整包重试 3 次 |
 | 5 | 宿主机连不上 `registry.cubestack.io` | `/etc/hosts` 残留旧 IP 或 DNAT 被旧规则遮蔽 → 模块每轮重写 hosts |
 | 6 | driver CrashLoop `could not unload metax` | 驱动策略被改成 `PreferCloud` → 改回 `PreferHost` 并重跑部署 |
 | 7 | 改完配置不生效 | 模块 `REPEAT:0`(装成功即跳过),重装要 `--fresh` |

@@ -520,20 +520,18 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
 
 > 完整部署/镜像准备/故障见 `docs/metax-gpu-operator.md` 与 `docs/troubleshooting.md` §三.3。
 
-- **镜像来源**: 驱动与 maca **不在** `.run` 包内, 需单独推送; 离线 tar 用 `tools/images/metax-save-images.sh`
-  在已有镜像的机器上生成到 `METAX_OFFLINE_DIR`(默认 `deployments/offline-files/metax-gpu`, gitignore)。
-- **默认 tar 加载**: `METAX_IMAGE_MODE=tar` → 模块从 offline 目录逐 tar `skopeo docker-archive` 推送
-  到集群内置 registry; 核心组件去架构后缀(`0.15.3-amd64 → 0.15.3`), maca/driver 原样。
+- **镜像来源**: 核心组件与 driver-image 由版本树 `offline-files/metax-gpu/` 的离线 tar 提供
+  (base.yaml `metax-gpu-operator` 组); 模块逐 tar `skopeo docker-archive` 推到集群内置 registry,
+  核心组件去架构后缀(`0.15.3-amd64 → 0.15.3`), driver-image 原样。
+- **MACA 默认不安装**: 不再需要/推送 maca 镜像; helm 安装显式 `maca.deploy=false`。
 - **helm 原生安装**(不是 kubectl apply): 官方 chart 有 3 处 bug 需修(deployment 缺 namespace /
   openshift.deploy 无默认 / vendor 字段未加引号), 修复版 chart 放在 `deployments/cubestack-addon/metax-gpu-operator/metax-operator`。
-- **`.run` push 有 flag 顺序 bug**(`--plain-http` 置于 ref 后): 用 `.run ctr load` + 自行 `ctr tag`+`ctr push --plain-http`。
+- **独立驱动包可选**: `metax-k8s-driver-image.*.run` 放入 `METAX_PKG_DIR` 时由工具推送; 默认 PreferHost 用宿主驱动, 不推送 driver-image。
 - **master 有 GPU 时**: 用 `sudo mx-smi | grep "Attached GPUs"` 检测, 检测到的 master 自动移除 control-plane 污点并 uncordon。
 - **常用命令**:
   ```bash
   sudo ./deploy-cluster.sh --steps metax_gpu            # 只装该组件(精确模式; 不重跑基座)
   sudo ./deploy-cluster.sh --steps verify_metax_gpu          # 验证 GPU 识别(或 --steps verify)
-  sudo ./deployments/scripts/tools/images/metax-save-images.sh   # 保存镜像 → 离线 tar
-  sudo ./deployments/scripts/tools/images/metax-load-images.sh   # 加载 tar → 集群 registry(手动)
   METAX_LIST_IMAGES=true bash modules/03_addon/06_metax_gpu.sh   # 打印所需镜像 pull/save 命令
   ```
 
