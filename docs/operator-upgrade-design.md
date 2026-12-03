@@ -248,6 +248,12 @@ PG/Redis/cubepilot 的存储值没有统一锁定。
 >
 > Storage Manager 的目标是：正常升级保持 release/CR/PVC identity 不变；即使异常路径发生，
 > 也不得删数据 PVC。
+>
+> **reclaimPolicy 的触发时机**：`Delete` 只在 PVC/PV 被释放或删除时生效。同 release、
+> 同 PVC 名称的纯 `helm upgrade` 不会删除 PVC/PV，因此 `Delete` 也不会触发，数据不会因为
+> “仅仅 upgrade”被删。数据安全的前提是 upgrade 不导致 PVC 对象被 prune/重建；一旦新 chart
+> 删除/改名 PVC、operator 用 uninstall+install/删 CR、或人为删 CSC，`Delete` 才会销毁后端
+> 数据；`Retain` 则保留 PV（Released），但 PVC 仍需手工恢复/重新绑定。
 
 operator 侧建议：
 
