@@ -121,10 +121,27 @@ case "${_platform_action}" in
     install|*) _platform_args=() ;;
 esac
 
+# 升级步骤白名单由 installer 决定: 默认只跑 cubestack_operator, 不跑 dev_lab/model_images。
+if [ "${_platform_action}" = "upgrade" ] && [ -n "${CUBESTACK_PLATFORM_STEPS:-}" ]; then
+    _platform_args+=( --steps "${CUBESTACK_PLATFORM_STEPS}" )
+fi
+
+# 升级契约变量必须显式导出给私有层(即使父进程只设置了未 export 的版本)。
+for _v in CUBESTACK_UPGRADE_FROM_VERSION CUBESTACK_UPGRADE_TO_VERSION \
+          CUBESTACK_UPGRADE_BACKUP_DIR CUBESTACK_UPGRADE_ALLOW_DB_MAJOR \
+          CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT \
+          CUBESTACK_DATA_STORAGE_CLASS CUBESTACK_DATA_RWX_STORAGE_CLASS; do
+    [ -n "${!_v:-}" ] && export "${_v?}"
+done
+
 say "调用私有平台安装器: ${PLATFORM_DEPLOY} ${_platform_args[*]:-}(action=${_platform_action})"
-if ! ( cd "${PLATFORM_DIR}" && bash "${PLATFORM_DEPLOY}" ${_platform_args[@]+"${_platform_args[@]}"} ); then
-    err "私有平台安装器失败: ${PLATFORM_DEPLOY}(日志见私有安装器输出)"
-    exit 1
+_rc=0
+( cd "${PLATFORM_DIR}" && bash "${PLATFORM_DEPLOY}" ${_platform_args[@]+"${_platform_args[@]}"} ) || _rc=$?
+if [ "${_rc}" -ne 0 ]; then
+    err "私有平台安装器失败: ${PLATFORM_DEPLOY}(rc=${_rc})"
+    # 契约 §3: 2=预检阻塞 3=需确认 4=缺备份 5=升级失败; 其他非 0 归一为 1。
+    [ "${_rc}" -ge 2 ] && [ "${_rc}" -le 5 ] || _rc=1
+    exit "${_rc}"
 fi
 
 ok "私有平台安装器完成(${PLATFORM_DEPLOY})"

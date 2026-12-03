@@ -11,8 +11,9 @@
 #   ② install: 收到 cluster.conf 变量(含未 export 的)、离线根、SSH 键名、私有 conf; LOG_FILE 不传
 #   ③ 环境变量优先于 cluster.conf(cluster.conf 一律 ${VAR:-默认})
 #   ④ CUBESTACK_MODULE_ACTION=uninstall/upgrade 转交对应参数
-#   ⑤ 私有 cubestack-operator.conf 保持独立: 适配层直接传实际路径, 不建软链
-#   ⑥ 其他路径: 非 config/ 位置也能 find 到并传递实际路径
+#   ⑤ 升级: CUBESTACK_PLATFORM_STEPS → --steps; 升级契约 env 透传; rc 2-5 透传/其他归一
+#   ⑥ 私有 cubestack-operator.conf 保持独立: 适配层直接传实际路径, 不建软链
+#   ⑦ 其他路径: 非 config/ 位置也能 find 到并传递实际路径
 #
 # 用法: bash deployments/scripts/tools/tests/test-platform-modules-adapter.sh
 # ============================================================
@@ -51,8 +52,11 @@ fi
     printf 'CUBESTACK_OPERATOR_ENABLED=%s\n' "${CUBESTACK_OPERATOR_ENABLED:-}"
     printf 'PRIVATE_CONF_VAR=%s\n' "${PRIVATE_CONF_VAR:-}"
     printf 'LOG_FILE=%s\n' "${LOG_FILE:-<unset>}"
+    printf 'CUBESTACK_UPGRADE_BACKUP_DIR=%s\n' "${CUBESTACK_UPGRADE_BACKUP_DIR:-}"
+    printf 'CUBESTACK_UPGRADE_ALLOW_DB_MAJOR=%s\n' "${CUBESTACK_UPGRADE_ALLOW_DB_MAJOR:-}"
     printf 'PWD=%s\n' "${PWD}"
 } > "${ADAPTER_DUMP:?ADAPTER_DUMP required}"
+exit "${ADAPTER_RC:-0}"
 EOF
 chmod +x "${TMP}/platform/deploy.sh"
 cat > "${TMP}/cluster.conf" <<'EOF'
@@ -118,7 +122,25 @@ chk "uninstall → --uninstall" "--uninstall" "$(dumpval args)"
 run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade >/dev/null 2>&1
 chk "upgrade → --upgrade" "--upgrade" "$(dumpval args)"
 
-echo "== ⑤ cubestack-operator.conf 保持独立(不建软链) =="
+echo "== ⑤ 升级步骤、环境与退出码透传 =="
+: > "${TMP}/dump.txt"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade CUBESTACK_PLATFORM_STEPS=cubestack_operator >/dev/null 2>&1
+chk "upgrade + steps → --upgrade --steps cubestack_operator" \
+    "--upgrade --steps cubestack_operator" "$(dumpval args)"
+
+: > "${TMP}/dump.txt"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade \
+    CUBESTACK_UPGRADE_BACKUP_DIR=/tmp/backup CUBESTACK_UPGRADE_ALLOW_DB_MAJOR=true >/dev/null 2>&1
+chk "upgrade env 透传 backup dir" "/tmp/backup" "$(dumpval CUBESTACK_UPGRADE_BACKUP_DIR)"
+chk "upgrade env 透传 allow db major" "true" "$(dumpval CUBESTACK_UPGRADE_ALLOW_DB_MAJOR)"
+
+: > "${TMP}/dump.txt"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade ADAPTER_RC=4 >/dev/null 2>&1; rc=$?
+chk "upgrade rc=4 原样透传" "4" "${rc}"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade ADAPTER_RC=7 >/dev/null 2>&1; rc=$?
+chk "非契约 rc=7 归一为 1" "1" "${rc}"
+
+echo "== ⑥ cubestack-operator.conf 保持独立(不建软链) =="
 if [ ! -e "${REPO_ROOT}/deployments/config/cubestack-operator.conf" ]; then
     echo "  ok  仓库内无 conf 软链/文件"
 else
@@ -130,7 +152,7 @@ else
     echo "  FAIL 适配层仍包含 CUBESTACK_OPERATOR_CONF_LINK"; fail=1
 fi
 
-echo "== ⑥ 其他路径: 非 config/ 位置也能 find 并传实际路径 =="
+echo "== ⑦ 其他路径: 非 config/ 位置也能 find 并传实际路径 =="
 mkdir -p "${TMP}/nested/platform/modules/custom/conf" "${TMP}/nested/offline"
 cp "${TMP}/platform/deploy.sh" "${TMP}/nested/platform/modules/deploy.sh"
 cat > "${TMP}/nested/platform/modules/custom/conf/cubestack-operator.conf" <<'EOF'
