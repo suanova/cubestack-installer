@@ -659,7 +659,7 @@ _topo_sort_requires() {
 }
 
 # ---------------- 调度: 执行单个模块(断点续跑感知) ----------------
-# run_module <key>  成功/跳过返回 0; 失败返回 1
+# run_module <key>  成功/跳过返回 0; 失败返回模块的真实退出码(升级契约 2-5 透传)
 run_module() {
     local key="$1" idx script repeat
     idx="$(module_index "${key}")"
@@ -699,8 +699,9 @@ run_module() {
         ok "模块 [${key}] 完成"
         return 0
     else
-        err "模块 [${key}] 执行失败(${script}),退出码 $?"
-        return 1
+        local rc=$?
+        err "模块 [${key}] 执行失败(${script}, rc=${rc})"
+        return "${rc}"
     fi
 }
 

@@ -155,6 +155,15 @@ $(_component_meta_list stub)
   --no-verify-offline   跳过离线文件完整性校验(逃生口; 会打印醒目提示)
   --fresh, --refresh    默认流程 + **先清断点状态**(REPEAT:0 的模块强制重跑); 在已有集群上重装基座时
                         这是唯一授权 kubeadm reset 的开关(见"三种使用方式"②)
+  --upgrade-operator    只升级 operator/平台组件(不碰 k8s/Ceph/节点); 与 --fresh 互斥
+  --upgrade-dry-run     只做只读预检并打印计划, 不做任何修改
+  --from-release <ver>  可选: 期望的当前版本(缺失时由 release 模块从 helm 读取)
+  --to-release <ver>    目标版本(默认取版本树 release.env 的 RELEASE_VERSION)
+  --backup-dir <dir>    升级备份目录(默认 /var/lib/cubestack/upgrade-backup/<ts>)
+  --allow-db-major-upgrade  显式允许 PG/Redis major 变化(仍需独立 runbook)
+  --accept-storage-change   显式接受存储变更(默认拒绝)
+  --accept-config-drift     显式接受配置漂移(默认拒绝)
+  --destroy-platform-data   允许 --fresh/清理路径删除平台数据 PVC(危险)
   --yes, -y             免交互: 所有 [Y/n] 确认自动回答 Y(无人值守/CI 必须显式给);
                         不会授权在已有集群上重装基座 —— 交互 [Y/n] 同样不会，必须 --fresh
   --list                仅打印集群规划(只读)
@@ -206,9 +215,24 @@ ONLY_HOSTS=""
 RELEASE_ARG=""
 VERIFY_OFFLINE_ARG=""
 NO_VERIFY_OFFLINE=0
+# --upgrade-operator: 平台升级模式(只升级 operator/平台组件, 不碰 k8s/Ceph/节点)
+UPGRADE_OPERATOR=0; UPGRADE_DRY_RUN=0
+UPGRADE_FROM_RELEASE=""; UPGRADE_TO_RELEASE=""; UPGRADE_BACKUP_DIR=""
+UPGRADE_ALLOW_DB_MAJOR=0; UPGRADE_ACCEPT_STORAGE_CHANGE=0; UPGRADE_ACCEPT_CONFIG_DRIFT=0
+DESTROY_PLATFORM_DATA=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --fresh|--refresh) FRESH=1; shift ;;
+        # --upgrade-operator 系列: 平台升级专用(见 load_config 之后的升级门禁段)
+        --upgrade-operator)   UPGRADE_OPERATOR=1; shift ;;
+        --upgrade-dry-run)    UPGRADE_OPERATOR=1; UPGRADE_DRY_RUN=1; shift ;;
+        --from-release)       UPGRADE_FROM_RELEASE="${2:?--from-release 需要版本号}"; shift 2 ;;
+        --to-release)         UPGRADE_TO_RELEASE="${2:?--to-release 需要版本号}"; shift 2 ;;
+        --backup-dir)         UPGRADE_BACKUP_DIR="${2:?--backup-dir 需要目录}"; shift 2 ;;
+        --allow-db-major-upgrade) UPGRADE_ALLOW_DB_MAJOR=1; shift ;;
+        --accept-storage-change)  UPGRADE_ACCEPT_STORAGE_CHANGE=1; shift ;;
+        --accept-config-drift)    UPGRADE_ACCEPT_CONFIG_DRIFT=1; shift ;;
+        --destroy-platform-data)  DESTROY_PLATFORM_DATA=1; shift ;;
         # --yes = 免交互确认: 导出 CUBESTACK_ASSUME_YES=1 让所有 [Y/n] 确认自动 Y
         #   不含"在已有集群上重装基座": 那条路必须显式 --fresh(issue #205)。
         #   不给 --yes 时: 交互终端逐个询问 [Y/n]; 非交互环境 reset 类确认**拒绝执行**(避免无人值守误清集群)。
@@ -288,6 +312,53 @@ load_config
 if [ -n "${CUBESTACK_EXTRA_MODULES_DIRS:-}" ]; then
     cs_merge_modules_dirs
     discover_modules || exit 1
+fi
+
+# ---------------- 平台升级模式(--upgrade-operator) ----------------
+# 只升级 operator/平台组件: 不重装 k8s/Ceph/节点, 不删数据 PVC。
+# 与破坏性/其他计划选择互斥; --steps 仅允许 platform_modules(版本树私有安装器适配层)。
+if [ "${UPGRADE_OPERATOR}" = "1" ]; then
+    _up_err=0
+    [ "${FRESH}" = "1" ] && { err "--upgrade-operator 与 --fresh 互斥: --fresh 是破坏性覆盖安装"; _up_err=1; }
+    [ "${WITH_K8S}" = "1" ] && { err "--upgrade-operator 不支持 --with-k8s"; _up_err=1; }
+    [ "${SCALE_ONLY}" = "1" ] && { err "--upgrade-operator 不支持 --with-scale"; _up_err=1; }
+    [ -n "${PHASE_ARG}" ] && { err "--upgrade-operator 不接受 --phase"; _up_err=1; }
+    [ -n "${ONLY_HOSTS}" ] && { err "--upgrade-operator 不接受 --only"; _up_err=1; }
+    [ -n "${ENABLE_PERSIST_ARG}" ] && { err "--upgrade-operator 不接受 --enable"; _up_err=1; }
+    [ -n "${SKIP_ARG}" ] && { err "--upgrade-operator 不接受 --skip"; _up_err=1; }
+    if [ -n "${STEPS_ARG}" ] && [ "${STEPS_ARG}" != "platform_modules" ]; then
+        err "--upgrade-operator 只允许 --steps platform_modules(当前: ${STEPS_ARG})"; _up_err=1
+    fi
+    [ "${_up_err}" = "1" ] && exit 1
+    unset _up_err
+
+    STEPS_ARG="platform_modules"; ENABLE_ARG=""
+    PLATFORM_DEPLOY_PATH="${CUBESTACK_PLATFORM_MODULES_DIR:-${REPO_ROOT}/deployments/modules}/deploy.sh"
+    if [ ! -f "${PLATFORM_DEPLOY_PATH}" ]; then
+        err "--upgrade-operator 需要版本树私有安装器: ${PLATFORM_DEPLOY_PATH} 不存在"
+        err "  请用 --release <版本> 或挂载版本树 modules/ 后重试"
+        exit 2
+    fi
+
+    export CUBESTACK_MODULE_ACTION=upgrade
+    export CUBESTACK_UPGRADE_MODE=operator
+    export CUBESTACK_UPGRADE_FROM_VERSION="${UPGRADE_FROM_RELEASE}"
+    if [ -z "${UPGRADE_TO_RELEASE}" ]; then
+        UPGRADE_TO_RELEASE="$(sed -nE 's/^RELEASE_VERSION=["'\'']?([^"'\'']+)["'\'']?$/\1/p' "${OFFLINE_FILES_ROOT}/release.env" 2>/dev/null | head -1 || true)"
+    fi
+    if [ -z "${UPGRADE_TO_RELEASE}" ]; then
+        err "--upgrade-operator 需要 --to-release 或版本树 release.env 的 RELEASE_VERSION"
+        exit 2
+    fi
+    export CUBESTACK_UPGRADE_TO_VERSION="${UPGRADE_TO_RELEASE}"
+    export CUBESTACK_UPGRADE_BACKUP_DIR="${UPGRADE_BACKUP_DIR:-/var/lib/cubestack/upgrade-backup/$(date +%Y%m%d-%H%M%S)}"
+    export CUBESTACK_UPGRADE_ALLOW_DB_MAJOR="$([ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE="$([ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT="$([ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_PLATFORM_STEPS="cubestack_operator"
+    export CUBESTACK_DATA_STORAGE_CLASS="${CUBESTACK_DATA_STORAGE_CLASS:-ceph-rbd-durable}"
+    export CUBESTACK_DATA_RWX_STORAGE_CLASS="${CUBESTACK_DATA_RWX_STORAGE_CLASS:-cephfs-durable}"
+    say "升级模式: ${UPGRADE_FROM_RELEASE:-<自动识别>} → ${UPGRADE_TO_RELEASE}; 备份目录 ${CUBESTACK_UPGRADE_BACKUP_DIR}"
 fi
 
 # --with-k8s = 仅基座: 排除**全部 addon 阶段 operator**(自动派生, 新增 operator 无需改列表,
@@ -470,6 +541,15 @@ if ! resolve_run_steps "${STEPS_ARG}" "${SKIP_ARG}" "${_RESOLVE_ENABLE_ARG}" "${
     exit 1
 fi
 
+# 升级模式: platform_modules 的 REQUIRES 闭包会把 k8s_deploy/k8s_registry 拉进 RUN_STEPS,
+# 升级绝不能重装基座 —— 强制裁剪为只跑适配层。
+# 同时关闭 --steps 单组件模式提示: 升级是专用计划, 不是"只装某组件", 避免计划输出
+# 混入基座类(k8s_deploy 等)说明。
+if [ "${UPGRADE_OPERATOR}" = "1" ]; then
+    RUN_STEPS=(platform_modules)
+    STEPS_PRECISE_MODE=0
+fi
+
 # ★ 扩容专用模式(--with-scale): 只执行 k8s_scale 模块(内部自包含: 登录首 master 核对集群 →
 #   自动 diff 新节点 → 仅对新节点环境准备/装包/NTP/registry → 重生成 inventory(new_node 组)
 #   → cubestack-offline.sh scale)。
@@ -544,6 +624,24 @@ LOG_FILE="/tmp/cubestack-cluster-install.log"
 rm -f "${LOG_FILE}" 2>/dev/null || true
 export LOG_FILE
 say "完整部署日志: ${LOG_FILE}"
+
+# ---------------- 升级: 预检 → 备份 → 交给 release ----------------
+# 只读预检与强制备份必须在调用版本树 deploy.sh 之前完成; release 侧只验证备份 READY。
+# --upgrade-dry-run: 预检通过即退出, 不做任何修改(--list/--list-steps 已在上面提前退出)。
+if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${LIST}" != "1" ] && [ "${LIST_STEPS}" != "1" ]; then
+    _pf=( --to-release "${CUBESTACK_UPGRADE_TO_VERSION}" --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" )
+    [ -n "${CUBESTACK_UPGRADE_FROM_VERSION}" ] && _pf+=( --from-release "${CUBESTACK_UPGRADE_FROM_VERSION}" )
+    [ "${CUBESTACK_UPGRADE_ALLOW_DB_MAJOR}" = "true" ] && _pf+=( --allow-db-major )
+    [ "${CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE}" = "true" ] && _pf+=( --accept-storage-change )
+    bash "${SCRIPT_DIR}/tools/k8s/operator-upgrade-preflight.sh" "${_pf[@]}" || exit $?
+    if [ "${UPGRADE_DRY_RUN}" = "1" ]; then
+        ok "预检通过(--upgrade-dry-run): 未做任何修改"
+        exit 0
+    fi
+    bash "${SCRIPT_DIR}/tools/k8s/platform-backup.sh" create \
+        --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" || exit $?
+    unset _pf
+fi
 
 # ★ SSH 免密提前就绪(2026-11-17 用户要求): 必须在**所有安装预检之前**完成 ——
 #   典型问题: Ceph 预检的磁盘检测要 SSH 到节点, 但原来 k8s_passwordless 在模块循环里,
@@ -1039,7 +1137,7 @@ fi
 
 # ---------------- 调度: 按模块文件顺序执行选中的模块 ----------------
 say "==== 开始一键部署(共 ${#RUN_STEPS[@]} 个模块) ===="
-FAILED=0
+FAILED=0; FAILED_RC=0
 for key in "${RUN_STEPS[@]:-}"; do
     # 安装前 NTP 阶段已执行过的步骤, 循环里跳过(避免重复同步; 不影响 scale 模块的直接调用)。
     if [ "${CUBESTACK_EARLY_NTP_DONE:-0}" = "1" ] && [ "${key}" = "k8s_ntp" ]; then
@@ -1050,14 +1148,22 @@ for key in "${RUN_STEPS[@]:-}"; do
         say "[${key}] 已在安装前就绪检查阶段完成, 跳过重复执行"
         continue
     fi
-    run_module "${key}" || { FAILED=1; break; }
+    # run_module 原样返回模块退出码(升级契约 2-5); 用 || 捕获, 避免 set -e 提前退出丢掉码。
+    _rc=0
+    run_module "${key}" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then FAILED=1; FAILED_RC="${_rc}"; break; fi
 done
 
 # ---------------- 汇总 ----------------
 echo "============================================="
 if [ "${FAILED}" = "1" ]; then
     warn_unhealthy_pods   # 2026-10-12: 失败也巡检一眼(仅告警; 不可达静默跳过)
-    err "部署中断: 模块 ${key} 失败(可用 --skip ${key} 跳过或修复后重跑, --fresh 清状态重跑)"
+    err "部署中断: 模块 ${key} 失败(rc=${FAILED_RC}; 可用 --skip ${key} 跳过或修复后重跑, --fresh 清状态重跑)"
+    # 只有升级模式透传 release 退出码(契约 3: 2 预检阻塞 / 3 需人工确认 / 4 缺备份 / 5 升级失败);
+    # 普通安装保持历史行为(统一 1), 避免改变既有 CI/脚本语义。
+    if [ "${UPGRADE_OPERATOR:-0}" = "1" ]; then
+        exit "${FAILED_RC}"
+    fi
     exit 1
 fi
 echo -e "\033[32m✅ 一键部署流程完成(配置: ${CLUSTER_CONF})\033[0m"
