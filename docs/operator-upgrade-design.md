@@ -144,6 +144,50 @@ operator 侧建议：
 | aiGateway | AI Gateway CRDs（operator 内置 asset） | 是 |
 | lws | LWS CRDs（operator 内置 asset） | 是 |
 
+##### Helm 的 CRD 语义（为什么必须手工 apply）
+
+这是 **Helm 的设计决策/特性，不是某个 Helm 版本的 bug**。升级 Helm 小版本或大版本都不会
+改变这个行为；也没有 `--upgrade-crds` 之类的开关。
+
+| 操作 | Helm 对 `crds/` 的行为 |
+|---|---|
+| `helm install` | 在渲染模板前安装 `crds/`；已存在的 CRD 跳过（只告警），**不比较版本** |
+| `helm upgrade` | **不创建、不更新、不删除** `crds/`；即使新 chart 新增了 CRD，也不会被安装 |
+| `helm upgrade --install`（release 已存在） | 走 upgrade 路径，同上；只有 release 不存在时才走 install 路径 |
+| `helm uninstall` | 不删除 CRD |
+| `--dry-run` | 不处理 `crds/` |
+
+Helm 官方文档原话：
+
+> "There is no support at this time for upgrading or deleting CRDs using Helm. This was
+> an explicit decision after much community discussion due to the danger for unintentional
+> data loss."
+
+设计原因是：CRD 是集群级 API，Helm 不想在 upgrade/uninstall 时自动改 schema 或删除 CRD，
+避免误删数据/破坏其他使用该 CRD 的组件。该机制从 Helm 3 引入 `crds/` 目录（PR #6243）
+时就定下；截至 Helm 4 仍沿用相同的 CRD 生命周期语义。
+
+对本项目的影响：
+
+- `cubestack_operator.sh:1186-1205` 的注释和做法正是对这个特性的规避：顶层 operator chart
+  的 `crds/` 手工 `kubectl apply --server-side`；
+- 但 `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml` 和
+  `cuberouter-chart/charts/redis-operator/crds/crds.yaml` 属于组件子 chart，当前没有显式
+  apply → 新版本 CRD 不会生效；
+- **换 Helm 版本不能修复这个问题**；`--skip-crds` 只影响 install，`--force` 也不处理 CRD。
+
+常见修复方式：
+
+| 方案 | 做法 | 适用性 |
+|---|---|---|
+| **升级前手工 apply（当前设计采用）** | `kubectl apply --server-side -f <chart>/crds/`，包括 subchart `crds/` | 已有 release 的最小改动；需自行处理版本/转换 Webhook 顺序 |
+| **独立 CRD-only chart（长期推荐）** | 把 CRD 拆成单独 chart/release，独立管理安装/升级/删除 | 最干净；需要改造 chart 打包与发布流程 |
+| **CRD 放进 `templates/` + `keep`** | 用 `helm.sh/resource-policy: keep`，让 `helm upgrade` 像普通资源一样更新，`uninstall` 不删除 | 可随 chart 升级；需处理模板渲染、dry-run、安装顺序与 CRD 校验 |
+| **Hook Job** | 用 pre-upgrade hook Job 执行 `kubectl apply` | 注意 CRD 与 CR 的 chicken-and-egg；权限/镜像/失败重试复杂 |
+
+本项目建议：**Phase 1 采用手工 apply（覆盖 operator + 所有组件 subchart），Phase 3 再把
+组件 CRD 抽成独立 CRD chart**，避免长期依赖安装脚本里的解包逻辑。
+
 #### 2.1.3 Storage Manager
 
 问题：默认 SC 是 `ceph-rbd-ephemeral`（`reclaimPolicy: Delete`），durable 类存在但不用；
@@ -851,4 +895,5 @@ CUBESTACK_OFFLINE_ROOT=<path>
 | PG/Redis 版本 | `/data/releases/2.1.0/offline-files/release.yaml:53-87` |
 | cuberouter 存储/备份默认值 | `cuberouter-chart.tgz` 内 `values.yaml:21,183-200,225-236,273-276` |
 | 子 chart CRD 不随 Helm upgrade | `cuberouter-chart.tgz` 内 `README.md:462-469` |
+| Helm CRD 语义（设计而非版本 bug） | [Helm Chart Best Practices — CRDs](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/)；[Helm PR #6243](https://github.com/helm/helm/pull/6243) |
 | helm uninstall 删 PVC | `cuberouter-chart.tgz` 内 `README.md:493-495` |
