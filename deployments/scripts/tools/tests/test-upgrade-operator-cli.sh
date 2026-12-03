@@ -73,5 +73,25 @@ grep -q 'return "${rc}"' "${REPO_ROOT}/deployments/scripts/lib-module.sh" \
 grep -q 'exit "${FAILED_RC}"' "${REPO_ROOT}/deployments/scripts/deploy-cluster.sh" \
     && echo "  ok  deploy-cluster 透传 FAILED_RC" \
     || { echo "  FAIL deploy-cluster 未透传 FAILED_RC"; fail=1; }
+out="$(grep -q '2|3|4|5) exit "${FAILED_RC}"' "${REPO_ROOT}/deployments/scripts/deploy-cluster.sh" \
+    && echo yes || echo no)"; chk "FAILED_RC 仅透传 2-5" "yes" "${out}"
+
+echo "== ⑥ 计划含 Ceph 才进入部署前确认(升级模式跳过) =="
+grep -qF '[ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ]' "${DEPLOY}" \
+    && echo "  ok  Ceph 确认块按计划相关性守卫" \
+    || { echo "  FAIL Ceph 确认块未按计划相关性守卫"; fail=1; }
+out="$(CEPH_MODE=external run --upgrade-operator --list 2>&1)"; rc=$?
+chk "CEPH_MODE=external 升级 --list rc=0" "0" "${rc}"
+chk_not_contains "无外部 Ceph 确认横幅" "接入外部已有 Ceph 集群" "${out}"
+chk_not_contains "无 Ceph 继续确认" "继续部署?" "${out}"
+
+echo "== ⑦ 升级预检/备份在集群接入引导之后 =="
+_pf_line="$(grep -n 'operator-upgrade-preflight.sh' "${DEPLOY}" | head -1 | cut -d: -f1)"
+_ea_line="$(grep -n 'ensure_cluster_access || exit 1' "${DEPLOY}" | head -1 | cut -d: -f1)"
+if [ -n "${_pf_line}" ] && [ -n "${_ea_line}" ] && [ "${_pf_line}" -gt "${_ea_line}" ]; then
+    echo "  ok  预检块位于 ensure_cluster_access 之后"
+else
+    echo "  FAIL 预检块应在 ensure_cluster_access 之后(pf=${_pf_line:-?} ea=${_ea_line:-?})"; fail=1
+fi
 
 exit "${fail}"

@@ -622,24 +622,6 @@ rm -f "${LOG_FILE}" 2>/dev/null || true
 export LOG_FILE
 say "完整部署日志: ${LOG_FILE}"
 
-# ---------------- 升级: 预检 → 备份 → 交给 release ----------------
-# 只读预检与强制备份必须在调用版本树 deploy.sh 之前完成; release 侧只验证备份 READY。
-# --upgrade-dry-run: 预检通过即退出, 不做任何修改(--list/--list-steps 已在上面提前退出)。
-if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${LIST}" != "1" ] && [ "${LIST_STEPS}" != "1" ]; then
-    _pf=( --to-release "${CUBESTACK_UPGRADE_TO_VERSION}" --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" )
-    [ -n "${CUBESTACK_UPGRADE_FROM_VERSION}" ] && _pf+=( --from-release "${CUBESTACK_UPGRADE_FROM_VERSION}" )
-    [ "${CUBESTACK_UPGRADE_ALLOW_DB_MAJOR}" = "true" ] && _pf+=( --allow-db-major )
-    [ "${CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE}" = "true" ] && _pf+=( --accept-storage-change )
-    bash "${SCRIPT_DIR}/tools/k8s/operator-upgrade-preflight.sh" "${_pf[@]}" || exit $?
-    if [ "${UPGRADE_DRY_RUN}" = "1" ]; then
-        ok "预检通过(--upgrade-dry-run): 未做任何修改"
-        exit 0
-    fi
-    bash "${SCRIPT_DIR}/tools/k8s/platform-backup.sh" create \
-        --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" || exit $?
-    unset _pf
-fi
-
 # ★ SSH 免密提前就绪(2026-11-17 用户要求): 必须在**所有安装预检之前**完成 ——
 #   典型问题: Ceph 预检的磁盘检测要 SSH 到节点, 但原来 k8s_passwordless 在模块循环里,
 #   预检时还没有密钥, 只能回退节点密码并打印 "SSH 密钥不存在" 的误导性提示。
@@ -797,6 +779,26 @@ if [ -n "${STEPS_ARG}" ]; then
     fi
 fi
 
+# ---------------- 升级: 预检 → 备份 → 交给 release ----------------
+# 必须在 ensure_cluster_access 之后: 全新容器没有 SSH 密钥/kubeconfig 时, 先由 installer
+# 的接入引导(vm_sshkey/k8s_passwordless 或 sync_kubeconfig)就绪, 否则预检工具会先失败。
+# 只读预检与强制备份必须在调用版本树 deploy.sh 之前完成; release 侧只验证备份 READY。
+# --upgrade-dry-run: 预检通过即退出, 不做任何修改(--list/--list-steps 已在上面提前退出)。
+if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${LIST:-0}" != "1" ] && [ "${LIST_STEPS:-0}" != "1" ]; then
+    _pf=( --to-release "${CUBESTACK_UPGRADE_TO_VERSION}" --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" )
+    [ -n "${CUBESTACK_UPGRADE_FROM_VERSION}" ] && _pf+=( --from-release "${CUBESTACK_UPGRADE_FROM_VERSION}" )
+    [ "${CUBESTACK_UPGRADE_ALLOW_DB_MAJOR}" = "true" ] && _pf+=( --allow-db-major )
+    [ "${CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE}" = "true" ] && _pf+=( --accept-storage-change )
+    bash "${SCRIPT_DIR}/tools/k8s/operator-upgrade-preflight.sh" "${_pf[@]}" || exit $?
+    if [ "${UPGRADE_DRY_RUN}" = "1" ]; then
+        ok "预检通过(--upgrade-dry-run): 未做任何修改"
+        exit 0
+    fi
+    bash "${SCRIPT_DIR}/tools/k8s/platform-backup.sh" create \
+        --backup-dir "${CUBESTACK_UPGRADE_BACKUP_DIR}" || exit $?
+    unset _pf
+fi
+
 print_plan
 
 # ★ 安装前 NTP 阶段(2026-11-17 用户要求): 必须在 SSH 免密之后, 且早于 Ceph/其他 operator 的
@@ -875,10 +877,16 @@ fi
 # ⚠ Ceph 部署前强制确认([Y/n], 防覆盖磁盘 double-check 的兜底):
 #   print_plan 的红底提醒无确认(纯提示); 02_ceph 模块内部的确认在 k8s 部署之后,
 #   k8s_deploy 已被断点标记 done 跳过时会丢失 —— 这里在**真正开始部署前**再确认一次:
-#   CEPH_MODE=internal/external 且本次会执行 ceph 相关模块(k8s_deploy 或 ceph)时,
+#   CEPH_MODE=internal/external 且本次会执行 ceph 相关模块(k8s_deploy/ceph/ceph_csi)时,
 #   交互询问 [Y/n](CEPH_CONFIRM_SLEEP=0 跳过)供人工 double-check 存储节点/裸盘。
 #   (条件不足的回退已在更早的 ceph_apply_fallback_decision 处理; 这里只处理真正要装 Ceph 的情况)
-if [ "${CEPH_MODE:-internal}" != "none" ]; then
+#   计划无关时必须跳过: --upgrade-operator(RUN_STEPS=platform_modules)不触碰 Ceph,
+#   不能因 cluster.conf 写了 CEPH_MODE=external/internal 就弹确认(否则交互升级会被误停)。
+_ceph_plan_relevant=0
+for _ck in "${RUN_STEPS[@]:-}"; do
+    case "${_ck}" in k8s_deploy|ceph|ceph_csi) _ceph_plan_relevant=1; break ;; esac
+done
+if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ]; then
     # ★ CEPH_MODE=external(由 load_config 归一化): 接入外部已有 Ceph, 不涉及本地裸盘/
     #   覆盖确认 —— 跳过存储节点/裸盘检测、已有 CephCluster 清理, 仅提示外部连接。
     # ★ 2026-09-11(用户要求): external 模式部署前**[Y/n] 确认**(与 internal 裸盘确认对称)——
@@ -1129,7 +1137,7 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
         unset _ceph_cs _CEPH_CONFIRM_HOSTS _CEPH_CONFIRM_DISKS _CEPH_CONFIRM_TSV _CEPH_CONFIRM_DETECT_FAIL _h _ip _line _l _ds _hn _g _grp _norm _h2 _d
         fi   # if [ -n "${_ceph_confirm_in}" ](internal 模式确认块)
     fi   # else(external 模式跳过确认)
-    unset _ceph_confirm_in
+    unset _ceph_confirm_in _ck _ceph_plan_relevant
 fi
 
 # ---------------- 调度: 按模块文件顺序执行选中的模块 ----------------
