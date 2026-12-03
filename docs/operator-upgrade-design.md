@@ -570,6 +570,11 @@ kubectl patch pv <pv> --type=merge \
 
 记录 patch 前后的值；如果 PV 已 Retain，跳过。
 
+> **这不是“全局把 SC 改成 Retain”。** 策略是分层的：数据面用 durable SC（Retain）+
+> 备份 + 显式删除；临时/可重建卷继续用 Delete。Retain 只防“PVC 释放后自动删 PV”，不防
+> `kubectl delete pv`、Ceph 池/集群删除、数据损坏；备份和恢复演练仍是必需的。Retain 的
+> 代价是 Released PV/后端卷需要人工清理，且新 PVC 不会自动绑定旧 PV。
+
 #### 3.4.4 local-path 防护
 
 - 数据面 PVC 落在 local-path 时，预检给出 `LocalPathDataRisk`，默认阻止升级；
