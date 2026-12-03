@@ -76,21 +76,94 @@ db_major_blockers() {
 storage_change_blockers() {
     local live_sc="$1" tgt_sc="$2" live_size="$3" tgt_size="$4"
     local live_am="$5" tgt_am="$6" allow="${7:-false}"
-    local blockers="" l t
+    local blockers="" shrink="" l t
     [ -n "${tgt_sc}" ] && [ "${live_sc}" != "${tgt_sc}" ] \
         && blockers+="storageClass ${live_sc:-<default>}->${tgt_sc}; "
-    [ -n "${tgt_am}" ] && [ "${live_am}" != "${tgt_am}" ] \
+    # live accessModes 未知(没有对应 PVC 行)时不误报; 已知且与目标不一致才阻断。
+    [ -n "${tgt_am}" ] && [ -n "${live_am}" ] && [ "${live_am}" != "${tgt_am}" ] \
         && blockers+="accessModes ${live_am}->${tgt_am}; "
     l="${live_size%Gi}"; t="${tgt_size%Gi}"
     if [[ "${l}" =~ ^[0-9]+$ && "${t}" =~ ^[0-9]+$ ]] && [ "${t}" -lt "${l}" ]; then
-        blockers+="size shrink ${live_size}->${tgt_size}; "
+        shrink="size shrink ${live_size}->${tgt_size}"
     fi
-    [ -z "${blockers}" ] && return 0
+    [ -z "${blockers}${shrink}" ] && return 0
+    # 缩容不可通过 --accept-storage-change 放开(Ceph RBD/CNPG 均不支持在线缩容)。
+    if [ -n "${shrink}" ]; then
+        printf 'BLOCK %s%s (缩容不可放开)\n' "${blockers}" "${shrink}" >&2
+        return 3
+    fi
     if [ "${allow}" = "true" ]; then
         printf 'ALLOW %s\n' "${blockers}"; return 0
     fi
     printf 'BLOCK %s\n' "${blockers}" >&2
     return 3
+}
+
+select_operator_chart() {  # <chart-dir>; stdout=唯一匹配路径; 0=成功, 2=零/多匹配
+    local dir="$1" pattern="${CUBESTACK_OPERATOR_CHART_NAME:-cubestack-operator-chart*.tgz}"
+    local -a matches=()
+    local f
+    case "${pattern}" in
+        *.tgz|*'*'*|*'?'*|*'['*) ;;
+        *) pattern="${pattern}.tgz" ;;
+    esac
+    if [ -n "${dir}" ] && [ -d "${dir}" ]; then
+        while IFS= read -r f; do
+            [ -n "${f}" ] && matches+=("${f}")
+        done < <(find "${dir}" -maxdepth 1 -type f -size +0c -name "${pattern}" -print 2>/dev/null | sort)
+    fi
+    if [ "${#matches[@]}" -ne 1 ]; then
+        err "operator chart 无法确定: ${dir:-<空>} 中匹配 ${pattern} 得到 ${#matches[@]} 个(需要恰好 1 个)"
+        [ "${#matches[@]}" -gt 1 ] && printf '  候选: %s\n' "${matches[@]}" >&2
+        return 2
+    fi
+    printf '%s\n' "${matches[0]}"
+}
+
+select_cuberouter_chart() {  # <chart-dir>; stdout=唯一匹配路径; 0=成功, 3=无法确定(不能校验存储)
+    local dir="$1" pattern="${CUBESTACK_CUROUTER_CHART_NAME:-cuberouter-chart*.tgz}"
+    local -a matches=()
+    local f
+    case "${pattern}" in
+        *.tgz|*'*'*|*'?'*|*'['*) ;;
+        *) pattern="${pattern}.tgz" ;;
+    esac
+    if [ -n "${dir}" ] && [ -d "${dir}" ]; then
+        while IFS= read -r f; do
+            [ -n "${f}" ] && matches+=("${f}")
+        done < <(find "${dir}" -maxdepth 1 -type f -size +0c -name "${pattern}" -print 2>/dev/null | sort)
+    fi
+    if [ "${#matches[@]}" -ne 1 ]; then
+        err "cuberouter chart 无法确定: ${dir:-<空>} 中匹配 ${pattern} 得到 ${#matches[@]} 个(需要恰好 1 个); 无法校验目标存储"
+        [ "${#matches[@]}" -gt 1 ] && printf '  候选: %s\n' "${matches[@]}" >&2
+        return 3
+    fi
+    printf '%s\n' "${matches[0]}"
+}
+
+cuberouter_storage_fields() {  # <values-file>; stdout=pgSC|pgSize|redisSC|redisSize
+    python3 -c '
+import sys,yaml
+with open(sys.argv[1], encoding="utf-8") as fh:
+    d=yaml.safe_load(fh) or {}
+pg=d.get("postgresql") or {}
+p=((d.get("redis") or {}).get("persistence") or {})
+print("|".join(str(x or "") for x in (pg.get("storageClassName"), pg.get("storage"), p.get("storageClassName"), p.get("size"))))
+' "$1"
+}
+
+require_upgrade_contract() {  # <modules-dir>; release 版本树必须实现 Phase 1 升级契约
+    local dir="$1" marker
+    if [ -z "${dir}" ]; then
+        err "目标版本树未实现 Phase 1 upgrade 契约: 无法确定 modules 目录"
+        return 2
+    fi
+    marker="${dir}/upgrade-contract"
+    [ -f "${marker}" ] \
+        || { err "目标版本树未实现 Phase 1 upgrade 契约: ${marker} 不存在"; return 2; }
+    grep -qx 'version=1' "${marker}" \
+        || { err "目标版本树未实现 Phase 1 upgrade 契约: ${marker} 缺少 version=1"; return 2; }
+    return 0
 }
 
 csc_storage_fields() {
@@ -123,8 +196,16 @@ TARGET_VERSION="$(sed -nE 's/^RELEASE_VERSION=["'\'']?([^"'\'']+)["'\'']?$/\1/p'
 [ -n "${TO}" ] || TO="${TARGET_VERSION}"
 [ "${TO}" = "${TARGET_VERSION}" ] \
     || blocked "--to-release=${TO} 与版本树 release.env RELEASE_VERSION=${TARGET_VERSION} 不一致"
-CHART_TGZ="$(find "${CHART_DIR}" -maxdepth 1 -name '*.tgz' -print -quit 2>/dev/null || true)"
-[ -n "${CHART_TGZ}" ] || blocked "operator chart 缺失: ${CHART_DIR}/*.tgz"
+
+# ---- 升级契约握手(I4): 只有实现了 Phase 1 契约的 release 版本树才能作为升级目标 ----
+PLATFORM_MODULES_DIR="${CUBESTACK_PLATFORM_MODULES_DIR:-$(dirname "${OFFLINE}")/modules}"
+require_upgrade_contract "${PLATFORM_MODULES_DIR}" || exit $?
+
+# operator chart 从版本树 charts/ 中确定性选择(目录里有多个 chart, 不能取第一个 .tgz)。
+CHART_TGZ="$(select_operator_chart "${CHART_DIR}")" || exit $?
+# cuberouter chart 提供目标存储值; 选择失败在存储门禁处决定是否可显式接受。
+CUROUTER_CHART_RC=0
+CUROUTER_CHART="$(select_cuberouter_chart "${CHART_DIR}")" || CUROUTER_CHART_RC=$?
 
 init_remote_kubectl >/dev/null 2>&1 || blocked "无法建立集群访问(检查 SSH 密钥/kubeconfig)"
 # helm 需要本地 kubeconfig；从首个 master 取回 admin.conf（只写部署机 ~/.kube/config）。
@@ -179,6 +260,9 @@ LIVE_STORAGE="$(printf '%s' "${CSC_JSON}" | csc_storage_fields)" \
     || run_err "解析 CSC 存储字段失败"
 IFS='|' read -r LIVE_PG_SC LIVE_PG_SIZE LIVE_REDIS_SC LIVE_REDIS_SIZE <<<"${LIVE_STORAGE}" || true
 
+# 数据 PVC 行的实际值: CSC 缺失时作为 live 回退, accessModes 只能从这里取。
+LIVE_PG_PVC_NAME=""; LIVE_PG_PVC_SC=""; LIVE_PG_PVC_AM=""; LIVE_PG_PVC_SIZE=""
+LIVE_REDIS_PVC_NAME=""; LIVE_REDIS_PVC_SC=""; LIVE_REDIS_PVC_AM=""; LIVE_REDIS_PVC_SIZE=""
 while IFS='|' read -r ns name sc am size phase; do
     [ -n "${name}" ] || continue
     [ "${phase}" = "Bound" ] || blocked "数据 PVC 未 Bound: ${ns}/${name} (${phase})"
@@ -194,28 +278,68 @@ for i in json.load(sys.stdin).get("items",[]):
     [ -n "${sc}" ] || blocked "数据 PVC 没有 StorageClass 且集群无默认 SC: ${ns}/${name}"
     SSH "${K}" get sc "${sc}" >/dev/null 2>&1 || blocked "数据 PVC 的 SC 不存在: ${ns}/${name} -> ${sc}"
     case "${sc}" in
-        *local-path*) confirm "数据 PVC 落在 local-path: ${ns}/${name} (${sc}); 需迁移到 Ceph 后升级";;
+        *local-path*)
+            if [ "${ACCEPT_STORAGE_CHANGE}" = "true" ]; then
+                warn "数据 PVC 落在 local-path: ${ns}/${name} (${sc}); 已按 --accept-storage-change 继续(迁移风险自行承担)"
+            else
+                confirm "数据 PVC 落在 local-path: ${ns}/${name} (${sc}); 需迁移到 Ceph 后升级(或显式 --accept-storage-change 承担迁移风险)"
+            fi
+            ;;
+    esac
+    case "${name}" in
+        cuberouter-postgres-*)
+            if [ -z "${LIVE_PG_PVC_NAME}" ]; then
+                LIVE_PG_PVC_NAME="${name}"; LIVE_PG_PVC_SC="${sc}"
+                LIVE_PG_PVC_AM="${am}"; LIVE_PG_PVC_SIZE="${size}"
+            fi
+            ;;
+        cuberouter-redis-*)
+            if [ -z "${LIVE_REDIS_PVC_NAME}" ]; then
+                LIVE_REDIS_PVC_NAME="${name}"; LIVE_REDIS_PVC_SC="${sc}"
+                LIVE_REDIS_PVC_AM="${am}"; LIVE_REDIS_PVC_SIZE="${size}"
+            fi
+            ;;
     esac
 done <<<"${DATA_ROWS}"
 
-TARGET_STORAGE="$(helm show values "${CHART_TGZ}" 2>/dev/null | python3 -c '
-import sys,yaml
-d=yaml.safe_load(sys.stdin) or {}
-pg=d.get("postgresql") or {}; p=((d.get("redis") or {}).get("persistence") or {})
-print("|".join(str(x or "") for x in (pg.get("storageClassName"), pg.get("storage"), p.get("storageClassName"), p.get("size"))))
-')" || run_err "读取 chart values 失败"
-IFS='|' read -r TGT_PG_SC TGT_PG_SIZE TGT_REDIS_SC TGT_REDIS_SIZE <<<"${TARGET_STORAGE}" || true
-if [ -z "${LIVE_PG_SC}${LIVE_PG_SIZE}${LIVE_REDIS_SC}${LIVE_REDIS_SIZE}${TGT_PG_SC}${TGT_PG_SIZE}${TGT_REDIS_SC}${TGT_REDIS_SIZE}" ]; then
+# CSC values 为权威 live 值; 缺失字段回退到数据 PVC 行(升级前实际生效的 SC/容量)。
+[ -n "${LIVE_PG_SC}" ] || LIVE_PG_SC="${LIVE_PG_PVC_SC}"
+[ -n "${LIVE_PG_SIZE}" ] || LIVE_PG_SIZE="${LIVE_PG_PVC_SIZE}"
+[ -n "${LIVE_REDIS_SC}" ] || LIVE_REDIS_SC="${LIVE_REDIS_PVC_SC}"
+[ -n "${LIVE_REDIS_SIZE}" ] || LIVE_REDIS_SIZE="${LIVE_REDIS_PVC_SIZE}"
+
+# 目标存储值来自 cuberouter-chart(operator chart 没有 postgresql/redis 键)。
+TARGET_STORAGE_AVAILABLE=0
+TGT_PG_SC=""; TGT_PG_SIZE=""; TGT_REDIS_SC=""; TGT_REDIS_SIZE=""
+if [ "${CUROUTER_CHART_RC}" -eq 0 ] && [ -n "${CUROUTER_CHART}" ]; then
+    CUROUTER_VALUES="${_work}/cuberouter-values.yaml"
+    helm show values "${CUROUTER_CHART}" > "${CUROUTER_VALUES}" 2>/dev/null \
+        || run_err "读取 cuberouter chart values 失败: ${CUROUTER_CHART}"
+    TARGET_STORAGE="$(cuberouter_storage_fields "${CUROUTER_VALUES}")" \
+        || run_err "解析 cuberouter chart 存储字段失败"
+    IFS='|' read -r TGT_PG_SC TGT_PG_SIZE TGT_REDIS_SC TGT_REDIS_SIZE <<<"${TARGET_STORAGE}" || true
+    TARGET_STORAGE_AVAILABLE=1
+elif [ "${ACCEPT_STORAGE_CHANGE}" = "true" ]; then
+    warn "无法确定 cuberouter chart(rc=${CUROUTER_CHART_RC}); 无法校验目标存储变更; 已按 --accept-storage-change 继续"
+else
+    confirm "无法确定 cuberouter chart(${CHART_DIR}); 无法校验存储变更; 确认继续请显式加 --accept-storage-change"
+fi
+if [ "${TARGET_STORAGE_AVAILABLE}" = "1" ] \
+   && [ -z "${LIVE_PG_SC}${LIVE_PG_SIZE}${LIVE_REDIS_SC}${LIVE_REDIS_SIZE}${TGT_PG_SC}${TGT_PG_SIZE}${TGT_REDIS_SC}${TGT_REDIS_SIZE}" ]; then
     if [ "${ACCEPT_STORAGE_CHANGE}" = "true" ]; then
-        warn "无法从 CSC/chart 提取存储字段; 已按 --accept-storage-change 继续"
+        warn "无法从 CSC/cuberouter chart 提取存储字段; 已按 --accept-storage-change 继续"
     else
-        confirm "无法从 CSC/chart 提取存储字段; 存储变更门禁可能失效"
+        confirm "无法从 CSC/cuberouter chart 提取存储字段; 存储变更门禁可能失效"
     fi
 fi
-storage_change_blockers "${LIVE_PG_SC}" "${TGT_PG_SC}" "${LIVE_PG_SIZE}" "${TGT_PG_SIZE}" "" "" "${ACCEPT_STORAGE_CHANGE}" \
-    || exit $?
-storage_change_blockers "${LIVE_REDIS_SC}" "${TGT_REDIS_SC}" "${LIVE_REDIS_SIZE}" "${TGT_REDIS_SIZE}" "" "" "${ACCEPT_STORAGE_CHANGE}" \
-    || exit $?
+if [ "${TARGET_STORAGE_AVAILABLE}" = "1" ]; then
+    # 目标 chart 模板: PG(CNPG Cluster 默认)与 Redis 都是 ReadWriteOnce。
+    TGT_PG_AM="ReadWriteOnce"; TGT_REDIS_AM="ReadWriteOnce"
+    storage_change_blockers "${LIVE_PG_SC}" "${TGT_PG_SC}" "${LIVE_PG_SIZE}" "${TGT_PG_SIZE}" \
+        "${LIVE_PG_PVC_AM}" "${TGT_PG_AM}" "${ACCEPT_STORAGE_CHANGE}" || exit $?
+    storage_change_blockers "${LIVE_REDIS_SC}" "${TGT_REDIS_SC}" "${LIVE_REDIS_SIZE}" "${TGT_REDIS_SIZE}" \
+        "${LIVE_REDIS_PVC_AM}" "${TGT_REDIS_AM}" "${ACCEPT_STORAGE_CHANGE}" || exit $?
+fi
 
 # ---- 数据库 major ----
 if ! PG_JSON="$(SSH "${K}" get clusters.postgresql.cnpg.io -n "${NS}" -o json 2>/dev/null)"; then

@@ -15,6 +15,10 @@ sed -n '/^db_major_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^storage_change_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^backup_err() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^csc_storage_fields() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^select_operator_chart() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^select_cuberouter_chart() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^cuberouter_storage_fields() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^require_upgrade_contract() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 cat > "${TMP}/stub.sh" <<'EOS'
 err() { echo "ERR $*" >&2; }
 warn() { echo "WARN $*" >&2; }
@@ -57,5 +61,78 @@ chk "csc storage fields" "ceph-rbd-durable|10Gi|ceph-rbd-durable|5Gi" \
   "$(printf '%s' "${_csc}" | run csc_storage_fields)"
 chk "csc storage fields {}" "" "$(printf '%s' '{}' | run csc_storage_fields)"
 chk "csc storage fields items[]" "" "$(printf '%s' '{"items":[]}' | run csc_storage_fields)"
+
+echo "== C1: operator chart 确定性选择 =="
+mkdir -p "${TMP}/charts" "${TMP}/charts-zero" "${TMP}/charts-multi"
+printf 'portal' > "${TMP}/charts/cubestack-portal-chart.tgz"
+printf 'operator' > "${TMP}/charts/cubestack-operator-chart-2.1.0.tgz"
+printf 'router' > "${TMP}/charts/cuberouter-chart-2.1.0.tgz"
+chk "选中 operator chart(忽略 portal)" "${TMP}/charts/cubestack-operator-chart-2.1.0.tgz" \
+  "$(run select_operator_chart "${TMP}/charts")"
+printf 'portal' > "${TMP}/charts-zero/cubestack-portal-chart.tgz"
+out="$(run select_operator_chart "${TMP}/charts-zero" 2>&1)"; rc=$?
+chk "零匹配 rc=2" "2" "${rc}"
+chk_contains "零匹配提示" "无法确定" "${out}"
+printf 'operator-a' > "${TMP}/charts-multi/cubestack-operator-chart-a.tgz"
+printf 'operator-b' > "${TMP}/charts-multi/cubestack-operator-chart-b.tgz"
+out="$(run select_operator_chart "${TMP}/charts-multi" 2>&1)"; rc=$?
+chk "多匹配 rc=2" "2" "${rc}"
+chk_contains "多匹配提示" "需要恰好 1 个" "${out}"
+chk "名称覆盖(精确文件名)" "${TMP}/charts-multi/cubestack-operator-chart-b.tgz" \
+  "$( export CUBESTACK_OPERATOR_CHART_NAME='cubestack-operator-chart-b.tgz'; run select_operator_chart "${TMP}/charts-multi" )"
+chk "名称覆盖(免 .tgz 后缀)" "${TMP}/charts-multi/cubestack-operator-chart-a.tgz" \
+  "$( export CUBESTACK_OPERATOR_CHART_NAME='cubestack-operator-chart-a'; run select_operator_chart "${TMP}/charts-multi" )"
+
+echo "== C2: cuberouter chart 选择与目标存储提取 =="
+chk "选中 cuberouter chart" "${TMP}/charts/cuberouter-chart-2.1.0.tgz" \
+  "$(run select_cuberouter_chart "${TMP}/charts")"
+out="$(run select_cuberouter_chart "${TMP}/charts-zero" 2>&1)"; rc=$?
+chk "cuberouter 零匹配 rc=3" "3" "${rc}"
+chk_contains "cuberouter 零匹配提示" "无法校验目标存储" "${out}"
+printf 'router-a' > "${TMP}/charts-multi/cuberouter-chart-a.tgz"
+printf 'router-b' > "${TMP}/charts-multi/cuberouter-chart-b.tgz"
+out="$(run select_cuberouter_chart "${TMP}/charts-multi" 2>&1)"; rc=$?
+chk "cuberouter 多匹配 rc=3" "3" "${rc}"
+chk "cuberouter 名称覆盖" "${TMP}/charts-multi/cuberouter-chart-b.tgz" \
+  "$( export CUBESTACK_CUROUTER_CHART_NAME='cuberouter-chart-b.tgz'; run select_cuberouter_chart "${TMP}/charts-multi" )"
+cat > "${TMP}/cuberouter-values.yaml" <<'YAML'
+postgresql:
+  storageClassName: ceph-rbd-durable
+  storage: 10Gi
+redis:
+  persistence:
+    storageClassName: ceph-rbd-durable
+    size: 5Gi
+YAML
+chk "提取 cuberouter 目标存储" "ceph-rbd-durable|10Gi|ceph-rbd-durable|5Gi" \
+  "$(run cuberouter_storage_fields "${TMP}/cuberouter-values.yaml")"
+: > "${TMP}/empty-values.yaml"
+chk "空 values → 空字段" "|||" "$(run cuberouter_storage_fields "${TMP}/empty-values.yaml")"
+
+echo "== I2: 缩容始终阻断 / accessModes 参与比较 =="
+out="$(run storage_change_blockers ceph-rbd-durable ceph-rbd-durable 10Gi 5Gi ReadWriteOnce ReadWriteOnce true 2>&1)"; rc=$?
+chk "缩容 + accept 仍 rc=3" "3" "${rc}"
+chk_contains "缩容不可放开提示" "缩容不可放开" "${out}"
+out="$(run storage_change_blockers ceph-rbd-durable ceph-rbd-durable 10Gi 10Gi ReadWriteOnce ReadWriteMany false 2>&1)"; rc=$?
+chk "accessModes 变化 rc=3" "3" "${rc}"
+chk_contains "accessModes 变化提示" "accessModes" "${out}"
+out="$(run storage_change_blockers ceph-rbd-durable ceph-rbd-durable 10Gi 10Gi ReadWriteOnce ReadWriteMany true 2>&1)"; rc=$?
+chk "accessModes 变化 + accept rc=0" "0" "${rc}"
+chk_contains "accessModes 显式接受提示" "ALLOW" "${out}"
+out="$(run storage_change_blockers ceph-rbd-durable ceph-rbd-durable 10Gi 10Gi "" ReadWriteOnce false 2>&1)"; rc=$?
+chk "live accessModes 未知不误报" "0" "${rc}"
+
+echo "== I4: release 版本树 upgrade-contract 握手 =="
+mkdir -p "${TMP}/mod-ok" "${TMP}/mod-bad" "${TMP}/mod-missing"
+printf 'version=1\n' > "${TMP}/mod-ok/upgrade-contract"
+printf 'version=2\n' > "${TMP}/mod-bad/upgrade-contract"
+run require_upgrade_contract "${TMP}/mod-ok" >/dev/null 2>&1
+chk "version=1 rc=0" "0" "$?"
+out="$(run require_upgrade_contract "${TMP}/mod-missing" 2>&1)"; rc=$?
+chk "契约缺失 rc=2" "2" "${rc}"
+chk_contains "契约缺失提示" "目标版本树未实现 Phase 1 upgrade 契约" "${out}"
+out="$(run require_upgrade_contract "${TMP}/mod-bad" 2>&1)"; rc=$?
+chk "契约版本不匹配 rc=2" "2" "${rc}"
+chk_contains "契约版本提示" "version=1" "${out}"
 
 exit "${fail}"

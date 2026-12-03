@@ -58,6 +58,9 @@ CUBESTACK_OFFLINE_ROOT=<版本树 offline-files 绝对路径>
   `CUBESTACK_UPGRADE_BACKUP_DIR/READY`，缺失直接退出 4。
 - release 不得覆盖 `CUBESTACK_MODULE_ACTION`；它由 `deploy.sh` 统一导出给模块。
 - 所有布尔值使用小写 `true|false`。
+- 目标版本树必须提供 `<modules>/upgrade-contract`，内容至少包含一行 `version=1`；
+  installer 预检在调用 release 前校验该文件（缺失/版本不匹配退出 2）。
+  未实现该契约的版本树不能作为 Phase 1 升级目标。
 
 ---
 

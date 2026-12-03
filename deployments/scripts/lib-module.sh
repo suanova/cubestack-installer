@@ -688,9 +688,13 @@ run_module() {
         err "检测到已有集群且没有 --fresh 授权 → 中止部署"
         return 1
     fi
-    if [ "${key}" = "k8s_deploy" ] && ! teardown_before_overwrite; then
-        err "优雅覆盖被拒绝/失败 → 中止部署"
-        return 1
+    if [ "${key}" = "k8s_deploy" ]; then
+        local _te_rc=0
+        teardown_before_overwrite || _te_rc=$?
+        if [ "${_te_rc}" -ne 0 ]; then
+            err "优雅覆盖被拒绝/失败 → 中止部署"
+            return "${_te_rc}"
+        fi
     fi
     say "[${key}] ${MODULE_DESC[$idx]:-${MODULE_SCRIPT[$idx]}} ..."
     say "  执行: ${script}"
@@ -975,7 +979,9 @@ base_redeploy_needs_fresh() {
 # 与 notify_base_redeploy 同位的**动作版**: 新容器场景挂点 A(deploy-cluster.sh 预检)因还没有
 # SSH 密钥探测不到集群 → 到这里(vm_sshkey/k8s_passwordless 已跑完)密钥就绪, 补齐"优雅覆盖":
 # 按安装登记反序卸载已装组件(含 ceph 压轴)。CUBESTACK_TEARDOWN_DONE 防与挂点 A 双跑。
-# 恒返回 0(不拦停); 失败仅警告 —— 后续 ceph 安全序与 kubeadm reset 兜底。
+# 返回: 0=继续; 1=拒绝/未授权; 3=平台数据保护拒绝(致命, 不得继续覆盖)
+#   rc 3 由 cluster-teardown 的组件卸载保护产生; run_module 原样传播并中止部署。
+#   其他非 0(超时/网络)仅警告 —— 后续 ceph 安全序与 kubeadm reset 兜底。
 teardown_before_overwrite() {
     [ "${CUBESTACK_TEARDOWN_DONE:-0}" = "1" ] && return 0
     [ "$(module_get_state k8s_deploy)" = "done" ] && return 0   # 断点续跑完成 → 不会执行 → 不涉及(冗余防御)
@@ -991,7 +997,18 @@ teardown_before_overwrite() {
     # 计划感知(I1): 本函数在 deploy-cluster 进程内执行, RUN_STEPS 为全局; 引擎据此跳过
     # "非本次计划"的拆除(尤其不含 ceph 时保留 Ceph 集群/OSD 数据; 与覆盖预检 _RUN_CEPH 同源)
     export CUBESTACK_TEARDOWN_PLAN_STEPS="${RUN_STEPS[*]:-}"
-    bash "${_te}" --uninstall || warn "优雅卸载未完成(继续; ceph 安全序与 k8s 覆盖流程兜底)"
+    # rc 3 = 平台数据保护拒绝(数据 PVC 存在): 必须致命, 绝不能 warn 后继续进入 k8s_deploy。
+    local _te_rc=0
+    bash "${_te}" --uninstall || _te_rc=$?
+    if [ "${_te_rc}" -eq 3 ]; then
+        err "优雅卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC) —— 中止覆盖, 未进入 k8s_deploy"
+        err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+        err "  确认要销毁平台数据请显式加: --destroy-platform-data"
+        return 3
+    fi
+    if [ "${_te_rc}" -ne 0 ]; then
+        warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
+    fi
     export CUBESTACK_TEARDOWN_DONE=1
     return 0
 }

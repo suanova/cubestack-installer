@@ -468,4 +468,54 @@ chk "⑬b 回退后过滤 ceph 模块" "1" \
 chk "⑬c teardown 在 CEPH_MODE=none 时过滤 ceph" "1" \
     "$(grep -cF 'CEPH_MODE:-internal}" = "none"' "${TEARDOWN}" | awk '{print ($1>=1)?1:0}')"
 
+echo "== ⑭ lib-module 挂点 B: 优雅卸载 rc 3 必须致命(不得 warn-and-continue) =="
+LIB_MODULE="${REPO_ROOT}/deployments/scripts/lib-module.sh"
+HB="${TMP}/hookb"
+mkdir -p "${HB}/tools/k8s" "${HB}/modules"
+cat > "${HB}/tools/k8s/cluster-teardown.sh" <<'EOS'
+#!/bin/bash
+# 夹具: 模拟 cluster-teardown 的平台数据保护(rc 3)或其他失败。
+exit "${STUB_TEARDOWN_RC:-0}"
+EOS
+cat > "${HB}/modules/10_fake.sh" <<'EOS'
+#!/bin/bash
+exit 0
+EOS
+sed -n '/^teardown_before_overwrite() {/,/^}/p' "${LIB_MODULE}" > "${HB}/teardown.sh"
+sed -n '/^run_module() {/,/^}/p' "${LIB_MODULE}" > "${HB}/run_module.sh"
+cat > "${HB}/stub.sh" <<'EOS'
+err() { echo "ERR $*" >&2; }
+warn() { echo "WARN $*" >&2; }
+say() { :; }
+ok() { :; }
+module_get_state() { echo ""; }
+cluster_exists() { return 0; }
+module_index() { echo 0; }
+save_state() { :; }
+base_redeploy_needs_fresh() { return 1; }
+notify_base_redeploy() { return 0; }
+MODULE_REPEAT=(0); MODULE_SCRIPT=(10_fake.sh); MODULE_DESC=("fake")
+MODULES_DIR="${HB_MODULES_DIR}"
+EOS
+run_hookb() {  # run_hookb <teardown-rc> <teardown_before_overwrite|run_module>
+    env STUB_TEARDOWN_RC="$1" HB_MODULES_DIR="${HB}/modules" \
+        CUBESTACK_TEARDOWN_DONE=0 FRESH=1 \
+        bash -c 'source "$1"; source "$2"; source "$3"; SCRIPT_DIR="$4"; RUN_STEPS=(k8s_deploy); "$5" k8s_deploy' \
+        _ "${HB}/stub.sh" "${HB}/teardown.sh" "${HB}/run_module.sh" "${HB}" "$2" 2>&1
+}
+hb_out=""; hb_rc=0
+hb_run() { hb_out="$(run_hookb "$@")"; hb_rc=$?; }
+hb_run 3 teardown_before_overwrite
+chk "⑭a 挂点 B: teardown rc 3 返回 3(不再吞掉)" "3" "${hb_rc}"
+chk "⑭b 打印平台数据保护/中止覆盖信息" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '平台数据保护.*中止覆盖')"
+hb_run 5 teardown_before_overwrite
+chk "⑭c 其他非 0 仅告警并继续(rc=0)" "0" "${hb_rc}"
+chk "⑭d 其他非 0 有告警" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '优雅卸载未完成')"
+hb_run 3 run_module
+chk "⑭e run_module 原样传播挂点 B rc 3" "3" "${hb_rc}"
+chk "⑭f run_module 中止部署提示" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '优雅覆盖被拒绝/失败')"
+
 [ "${fail}" = "0" ] && { echo "全部通过"; exit 0; } || { echo "有失败项"; exit 1; }
