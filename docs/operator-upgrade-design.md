@@ -373,6 +373,63 @@ cuberouter 是唯一同时具备“数据库 + 数据库 operator + CRD + PVC + 
 其中第 5/6/7 步应在 `status.upgrade.blockedReasons` 里给出可读原因，让 installer 在
 预检阶段就能拦住，而不是等 Helm/operator 失败。
 
+### 2.4 首个升级 hop 的引导问题（bootstrap）
+
+**结论**：2.1.2 的 CRD Manager、2.1.3 的 Storage Manager 可以在下一个 operator 版本实现，
+但它们**只能从“已经装上新版本之后”的下一次升级开始生效**。第一次从当前版本升到新版本时，
+当前 operator 没有这些机制，必须由 installer / release modules 代偿。
+
+可以基于当前已部署的 CRD/PVC/PV 做原地升级，但需要满足以下前提：
+
+1. **CRD 向后兼容**：目标 CRD 能 apply 到现有 CRD 上；现有 CR 不被 prune、不会因转换
+   Webhook 缺失而读不到。
+2. **operator 支持 adoption**：新 operator 使用现有 CSC/CR/PVC/PV，不要求重建；不得改
+   PVC 名称、storageClassName、accessModes，不得缩小容量。
+3. **存储不变**：PG/Redis/cubepilot 的现有存储值保持；如需扩容，SC 必须支持
+   `allowVolumeExpansion`；如需换 SC/accessModes，必须先迁移，不能作为首跳。
+4. **组件 CRD 先 apply**：CNPG/redis-operator 等组件 CRD 与现有 DB CR 兼容；先 apply
+   新 CRD，再升级对应 operator。
+5. **数据 PV 已 Retain + 备份完成**：首跳没有新 Storage Manager 的保护，必须由 installer
+   先 patch PV `Retain`、完成逻辑备份/PVC 快照。
+6. **新默认值兼容**：新 CRD/chart 的默认值（`deletePolicy`、`retentionPolicy`、`ha`、
+   storage size）不得改变现有行为；特别是不能因默认值变化触发 DB 缩容/删除。
+7. **新 operator 不把现有资源当 drift 重建**：Storage Manager 首次运行时必须是
+   “adoption/只读识别”，不能因为现有 PVC 没有 `cubestack.io/data` 标签或 SC 是
+   `*-ephemeral` 就重建/迁移。
+
+首跳的推荐顺序：
+
+```text
+installer preflight（版本/CRD/存储/DB/备份）
+  → 备份 + 数据 PV Retain
+  → apply 新 CRD（operator + 所有组件 subchart）
+  → helm upgrade operator（当前 operator → 目标版本）
+  → 新 operator adoption：接管现有 CSC/CR/PVC/PV，不重建
+  → 验证真实 CSC/DB/PVC UID
+  → 后续升级再由新 operator 的 CRD Manager/Storage Manager 接管
+```
+
+风险与缓解：
+
+| 风险 | 说明 | 缓解 |
+|---|---|---|
+| **Bootstrap 空窗** | 当前 operator 没有 CRD/Storage Manager，首跳没有内建保护 | installer/release modules 必须代偿：预检、备份、PV Retain、CRD apply、存储锁定、PVC UID 对比 |
+| **CRD 版本偏斜** | 新 CRD 已 apply、旧 operator 仍在运行的窗口 | 优先做向后兼容的 CRD 变更（只加字段）；不兼容变更需停机窗口并评估 conversion webhook/CR 读取路径 |
+| **Adoption 变成 recreate** | 新 operator 把现有资源当 drift，删除/重建 PVC/CR | 新 operator 首次接管必须走 adoption 模式；禁止 delete+recreate；PVC UID 前后对比 |
+| **默认值变化** | 新 CRD/chart 默认 `deletePolicy`/retention/HA/storage 改变 | 升级前显式保留现有值；差异要求 `allowConfigDrift`/人工确认 |
+| **CRD 不可回滚** | Helm/operator 回滚不会回滚 CRD/schema | 备份 CRD/CR；回滚只能恢复备份，不能靠 `helm rollback` |
+| **组件 CRD/DB 兼容性** | CNPG/Redis CRD 与现有 CR 不兼容 | apply 前 dry-run/备份；先升级 CRD 再升级 operator；DB major 另走 runbook |
+| **现有 PVC 无标签** | 当前 PVC 没有 `cubestack.io/data` 等标签 | Storage Manager 必须按组件/owner 识别 adoption，不能要求标签存在才保留 |
+| **存储变更** | SC/accessModes/PVC 名称变化不可原地改 | 预检拒绝；走“新建 PVC + 数据迁移”，不混入首跳 |
+
+因此：
+
+- **下一个版本实现即可**：对“新版本之后”的日常升级成立；
+- **首次升级不能只依赖新机制**：必须由 installer/release modules 完成首跳保护；
+- **可以基于当前 CRD/PVC/PV 升级**：前提是兼容/adoption/存储不变/有备份；
+- **潜在风险是真实的**：CRD 偏斜、默认值变化、adoption 变重建、存储不可变、回滚不可逆，
+  都需要在首跳预检中显式拦住。
+
 ---
 
 ## 3. cubestack-installer 侧：公共脚本改造
