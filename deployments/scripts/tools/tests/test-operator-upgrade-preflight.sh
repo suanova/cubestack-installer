@@ -15,6 +15,8 @@ sed -n '/^db_major_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^storage_change_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^backup_err() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^csc_storage_fields() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^csc_cuberouter_enabled() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^db_cr_rows() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^select_operator_chart() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^select_cuberouter_chart() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^cuberouter_storage_fields() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
@@ -30,6 +32,16 @@ chk "Redis major" "7" "$(run image_major quay.io/opstree/redis:v7.4.11)"
 chk "tag only" "16" "$(run image_major 16.15-system-trixie)"
 run image_major repo-without-tag >/dev/null 2>&1
 chk "no tag rc=1" "1" "$?"
+
+echo "== C5a: image_major ref/tag 判别(IP:port registry) =="
+chk "IP:port tagged" "17" "$(run image_major 10.66.3.212:5000/cubestack/postgresql:17.2)"
+chk "IP:port tagged + digest" "17" "$(run image_major 10.66.3.212:5000/cubestack/postgresql:17.2@sha256:cafe)"
+run image_major 10.66.3.212:5000/cubestack/postgresql >/dev/null 2>&1
+chk "IP registry tagless rc=1" "1" "$?"
+run image_major 10.66.3.212:5000/cubestack/postgresql@sha256:cafe >/dev/null 2>&1
+chk "IP registry tagless + digest rc=1" "1" "$?"
+out="$(run db_major_blockers '10.66.3.212:5000/cubestack/postgresql:16.15' '16.15' 'redis:v7.4.11' 'v7.4.11' false 2>&1)"; rc=$?
+chk "混合全 ref vs 裸 tag 同 major rc=0" "0" "${rc}"
 
 out="$(run db_major_blockers 'postgresql:16.15' '16.15' 'redis:v7.4.11' 'v7.4.11' false)"; rc=$?
 chk "major 不变 rc=0" "0" "${rc}"
@@ -61,6 +73,72 @@ chk "csc storage fields" "ceph-rbd-durable|10Gi|ceph-rbd-durable|5Gi" \
   "$(printf '%s' "${_csc}" | run csc_storage_fields)"
 chk "csc storage fields {}" "" "$(printf '%s' '{}' | run csc_storage_fields)"
 chk "csc storage fields items[]" "" "$(printf '%s' '{"items":[]}' | run csc_storage_fields)"
+
+echo "== C5b: cuberouter enabled 探测 =="
+chk "enabled=true" "true" \
+  "$(printf '%s' '{"items":[{"spec":{"components":{"cuberouter":{"enabled":true}}}}]}' | run csc_cuberouter_enabled)"
+chk "enabled=false" "false" \
+  "$(printf '%s' '{"items":[{"spec":{"components":{"cuberouter":{"enabled":false}}}}]}' | run csc_cuberouter_enabled)"
+chk "enabled=\"false\"" "false" \
+  "$(printf '%s' '{"items":[{"spec":{"components":{"cuberouter":{"enabled":"false"}}}}]}' | run csc_cuberouter_enabled)"
+chk "enabled 缺省 true" "true" \
+  "$(printf '%s' '{"items":[{"spec":{"components":{}}}]}' | run csc_cuberouter_enabled)"
+chk "CSC 不可读缺省 true" "true" "$(printf '%s' 'not json' | run csc_cuberouter_enabled)"
+
+echo "== C5b: DB CR 必须 -A 全量评估(CR 在 NS 之外) =="
+cat > "${TMP}/pg-crs.json" <<'JSON'
+{"items":[
+ {"metadata":{"namespace":"cuberouter","name":"cuberouter-postgres"},
+  "spec":{"imageName":"10.66.3.212:5000/cubestack/postgresql:16.15"}},
+ {"metadata":{"namespace":"other-ns","name":"extra-pg"},
+  "spec":{"imageName":"10.66.3.212:5000/cubestack/postgresql:17.2"}}
+]}
+JSON
+out="$(run db_cr_rows pg 'CNPG Cluster' true < "${TMP}/pg-crs.json")"; rc=$?
+chk "跨命名空间 CR 提取 rc=0" "0" "${rc}"
+chk "跨命名空间 CR 全量提取" \
+  $'10.66.3.212:5000/cubestack/postgresql:16.15\n10.66.3.212:5000/cubestack/postgresql:17.2' "${out}"
+cat > "${TMP}/redis-crs.json" <<'JSON'
+{"items":[{"metadata":{"namespace":"cuberouter","name":"cuberouter-redis"},
+           "spec":{"kubernetesConfig":{"image":"10.66.3.212:5000/cubestack/redis:7.4.11"}}}]}
+JSON
+chk "Redis CR 跨命名空间提取" "10.66.3.212:5000/cubestack/redis:7.4.11" \
+  "$(run db_cr_rows redis 'RedisReplication' true < "${TMP}/redis-crs.json")"
+
+_pg_multi=$'10.66.3.212:5000/cubestack/postgresql:16.15\n10.66.3.212:5000/cubestack/postgresql:17.2'
+out="$(run db_major_blockers "${_pg_multi}" '16.15' '' 'v7.4.11' false 2>&1)"; rc=$?
+chk "多 CR 任一 major 变化 rc=3" "3" "${rc}"
+chk_contains "多 CR major 变化提示" "PostgreSQL 17->16" "${out}"
+out="$(run db_major_blockers "${_pg_multi}" '17.2' '' 'v7.4.11' false 2>&1)"; rc=$?
+chk_contains "多 CR 中 16 也参与比较" "PostgreSQL 16->17" "${out}"
+chk "多 CR 目标 17 时 16 也阻断" "3" "${rc}"
+
+echo "== C5b: DB 门禁失败关闭 =="
+out="$(printf '%s' '{"items":[]}' | run db_cr_rows pg 'CNPG Cluster' true 2>&1)"; rc=$?
+chk "enabled + CRD 存在但无 CR rc=5" "5" "${rc}"
+chk_contains "enabled + 无 CR 提示" "未找到任何 CR" "${out}"
+out="$(printf '%s' '{"items":[]}' | run db_cr_rows pg 'CNPG Cluster' false 2>&1)"; rc=$?
+chk "cuberouter 未启用 + 无 CR rc=0" "0" "${rc}"
+out="$(printf '%s' '{"items":[{"metadata":{"namespace":"cuberouter","name":"pg"},"spec":{}}]}' \
+  | run db_cr_rows pg 'CNPG Cluster' true 2>&1)"; rc=$?
+chk "CR 镜像为空 rc=5" "5" "${rc}"
+chk_contains "CR 镜像为空提示" "镜像为空" "${out}"
+cat > "${TMP}/pg-mixed-empty.json" <<'JSON'
+{"items":[
+ {"metadata":{"namespace":"cuberouter","name":"pg-ok"},"spec":{"imageName":"postgresql:16.15"}},
+ {"metadata":{"namespace":"other-ns","name":"pg-empty"},"spec":{}}
+]}
+JSON
+out="$(run db_cr_rows pg 'CNPG Cluster' true < "${TMP}/pg-mixed-empty.json" 2>&1)"; rc=$?
+chk "后续 CR 镜像为空也失败关闭 rc=5" "5" "${rc}"
+chk_contains "后续 CR 镜像为空提示" "other-ns/pg-empty" "${out}"
+printf '%s' 'not json' | run db_cr_rows pg 'CNPG Cluster' true >/dev/null 2>&1; rc=$?
+chk "CR 列表 JSON 非法 rc=5" "5" "${rc}"
+out="$(run db_major_blockers 'postgresql:latest' '16.15' '' 'v7.4.11' false 2>&1)"; rc=$?
+chk "CR 镜像不可解析 rc=5" "5" "${rc}"
+chk_contains "CR 镜像不可解析提示" "无法解析 major" "${out}"
+out="$(run db_major_blockers 'postgresql:latest' '16.15' '' 'v7.4.11' true 2>&1)"; rc=$?
+chk "不可解析 + --allow-db-major 仍 rc=5" "5" "${rc}"
 
 echo "== C1: operator chart 确定性选择 =="
 mkdir -p "${TMP}/charts" "${TMP}/charts-zero" "${TMP}/charts-multi"

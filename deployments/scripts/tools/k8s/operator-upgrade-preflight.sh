@@ -40,31 +40,60 @@ backup_err() {
 
 image_major() {
     local ref="$1" tag last
-    ref="${ref%%@*}"
-    if printf '%s' "${ref}" | grep -qE '^v?[0-9]'; then
-        tag="${ref}"
-    else
-        last="${ref##*/}"
+    ref="${ref%%@*}"                       # 去掉 @sha256:... digest 后缀
+    # 区分 ref/tag 必须看 `/` 或 `:` 是否存在, 不能看首字符是否为数字:
+    # `10.66.3.212:5000/cubestack/postgresql:17.2` 以数字开头, 但整体是带 registry 的 ref。
+    if [[ "${ref}" == */* || "${ref}" == *:* ]]; then
+        last="${ref##*/}"                  # 去掉 registry 端口/路径, 只看最后一段
         case "${last}" in
             *:*) tag="${last##*:}" ;;
-            *) return 1 ;;
+            *) return 1 ;;                 # 有 registry/路径但末段没有 tag
         esac
+    else
+        tag="${ref}"                       # 纯 tag(16.15-system-trixie / v7.4.11)
     fi
     tag="${tag#v}"
-    printf '%s\n' "${tag}" | sed -nE 's/^([0-9]+).*/\1/p'
+    if [[ "${tag}" =~ ^([0-9]+) ]]; then
+        printf '%s\n' "${BASH_REMATCH[1]}"
+        return 0
+    fi
+    return 1
 }
 
+# db_major_blockers <live_pg 多行> <target_pg> <live_redis 多行> <target_redis> [allow]
+#   live 值可包含多行(每行一个 CR 的镜像), 逐条评估, 任一 major 变化都算阻塞。
+#   CR 镜像为空/不可解析 = 无法判定 DB major, 失败关闭(rc 5, 不受 --allow-db-major 影响)。
 db_major_blockers() {
     local pg_live="$1" pg_tgt="$2" redis_live="$3" redis_tgt="$4" allow="${5:-false}"
-    local pg_l pg_t r_l r_t blockers=""
-    pg_l="$(image_major "${pg_live}" || true)"
+    local pg_l pg_t r_l r_t blockers="" img
     pg_t="$(image_major "${pg_tgt}" || true)"
-    r_l="$(image_major "${redis_live}" || true)"
     r_t="$(image_major "${redis_tgt}" || true)"
-    [ -n "${pg_l}" ] && [ -n "${pg_t}" ] && [ "${pg_l}" != "${pg_t}" ] \
-        && blockers+="PostgreSQL ${pg_l}->${pg_t} "
-    [ -n "${r_l}" ] && [ -n "${r_t}" ] && [ "${r_l}" != "${r_t}" ] \
-        && blockers+="Redis ${r_l}->${r_t} "
+    if [ -z "${pg_t}" ]; then
+        err "目标 PostgreSQL tag 无法解析 major: ${pg_tgt:-<空>}; 无法判定 DB major, 拒绝继续"
+        return 5
+    fi
+    if [ -z "${r_t}" ]; then
+        err "目标 Redis tag 无法解析 major: ${redis_tgt:-<空>}; 无法判定 DB major, 拒绝继续"
+        return 5
+    fi
+    while IFS= read -r img; do
+        [ -n "${img}" ] || continue
+        pg_l="$(image_major "${img}" || true)"
+        if [ -z "${pg_l}" ]; then
+            err "PostgreSQL 活体镜像无法解析 major: ${img}; 无法判定 DB major, 拒绝继续"
+            return 5
+        fi
+        [ "${pg_l}" != "${pg_t}" ] && blockers+="PostgreSQL ${pg_l}->${pg_t} "
+    done <<<"${pg_live}"
+    while IFS= read -r img; do
+        [ -n "${img}" ] || continue
+        r_l="$(image_major "${img}" || true)"
+        if [ -z "${r_l}" ]; then
+            err "Redis 活体镜像无法解析 major: ${img}; 无法判定 DB major, 拒绝继续"
+            return 5
+        fi
+        [ "${r_l}" != "${r_t}" ] && blockers+="Redis ${r_l}->${r_t} "
+    done <<<"${redis_live}"
     [ -z "${blockers}" ] && return 0
     if [ "${allow}" = "true" ]; then
         printf 'ALLOW %s\n' "${blockers}"; return 0
@@ -181,6 +210,58 @@ v=(((csc.get("spec") or {}).get("components") or {}).get("cuberouter") or {}).ge
 pg=v.get("postgresql") or {}; rd=v.get("redis") or {}; p=rd.get("persistence") or {}
 print("|".join(str(x or "") for x in (pg.get("storageClassName"), pg.get("storage"), p.get("storageClassName"), p.get("size"))))
 '
+}
+
+# csc_cuberouter_enabled: stdin=活体 CSC JSON; stdout=true|false。
+# cuberouter 是否启用取自 spec.components.cuberouter.enabled(缺省/不可读时按 true, 失败关闭)。
+csc_cuberouter_enabled() {
+    python3 -c '
+import json,sys
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    print("true"); sys.exit(0)
+items=(d.get("items") or []) if isinstance(d, dict) else []
+if not items:
+    print("true"); sys.exit(0)
+v=((((items[0].get("spec") or {}).get("components") or {}).get("cuberouter") or {}).get("enabled", True))
+print("false" if (v is False or str(v).lower() == "false") else "true")
+'
+}
+
+# db_cr_rows <pg|redis> <label> <cuberouter-enabled>: stdin=`kubectl get <crd> -A -o json`。
+#   stdout: 每条 CR 一行镜像; 全部 CR 都要评估(不能只取 items[0])。
+#   rc: 0 成功; 5 JSON 不可解析 / 某条 CR 的镜像为空 / cuberouter 启用但 -A 没有任何 CR。
+db_cr_rows() {
+    local kind="$1" label="$2" enabled="${3:-true}"
+    python3 -c '
+import json,sys
+kind,label,enabled=sys.argv[1],sys.argv[2],sys.argv[3]=="true"
+try:
+    d=json.load(sys.stdin)
+except Exception:
+    sys.stderr.write("ERR 解析 %s 列表失败; 无法判定 DB major, 拒绝继续\n" % label)
+    sys.exit(5)
+items=(d.get("items") or []) if isinstance(d, dict) else []
+if not items:
+    if enabled:
+        sys.stderr.write("ERR %s CRD 存在但 -A 未找到任何 CR(cuberouter 已启用); 无法判定 DB major, 拒绝继续\n" % label)
+        sys.exit(5)
+    sys.exit(0)
+for i in items:
+    spec=i.get("spec") or {}
+    if kind=="pg":
+        img=spec.get("imageName")
+    else:
+        img=((spec.get("kubernetesConfig") or {}).get("image"))
+    img="" if img is None else str(img).strip()
+    meta=i.get("metadata") or {}
+    ref="%s/%s" % (meta.get("namespace",""), meta.get("name",""))
+    if not img:
+        sys.stderr.write("ERR %s CR %s 的镜像为空; 无法判定 DB major, 拒绝继续\n" % (label, ref))
+        sys.exit(5)
+    print(img)
+' "${kind}" "${label}" "${enabled}"
 }
 
 # ---- 环境/工具 ----
@@ -342,24 +423,10 @@ if [ "${TARGET_STORAGE_AVAILABLE}" = "1" ]; then
 fi
 
 # ---- 数据库 major ----
-if ! PG_JSON="$(SSH "${K}" get clusters.postgresql.cnpg.io -n "${NS}" -o json 2>/dev/null)"; then
-    run_err "无法读取 CNPG 集群列表(检查 RBAC/命名空间/CRD)"
-fi
-PG_IMAGE="$(printf '%s' "${PG_JSON}" | python3 -c '
-import json,sys
-for i in json.load(sys.stdin).get("items",[]):
-    img=((i.get("spec") or {}).get("imageName") or "")
-    if img: print(img); break
-')" || run_err "解析 CNPG 集群失败"
-if ! REDIS_JSON="$(SSH "${K}" get redisreplications.redis.redis.opstreelabs.in -n "${NS}" -o json 2>/dev/null)"; then
-    run_err "无法读取 RedisReplication 列表(检查 RBAC/命名空间/CRD)"
-fi
-REDIS_IMAGE="$(printf '%s' "${REDIS_JSON}" | python3 -c '
-import json,sys
-for i in json.load(sys.stdin).get("items",[]):
-    img=(((i.get("spec") or {}).get("kubernetesConfig") or {}).get("image") or "")
-    if img: print(img); break
-')" || run_err "解析 RedisReplication 失败"
+# cuberouter 是否启用: 活体 CSC spec.components.cuberouter.enabled(缺省 true)。
+# 启用时 CNPG/Redis CR 必须可读且可解析; 读不到/解析失败 = 无法判定 DB major, 失败关闭。
+CUBEROUTER_ENABLED="$(printf '%s' "${CSC_JSON}" | csc_cuberouter_enabled)" \
+    || run_err "解析 cuberouter 启用状态失败"
 TGT_PG_TAG="$(python3 - "${MANIFEST}" <<'PY'
 import sys,yaml
 d=yaml.safe_load(open(sys.argv[1])) or {}
@@ -378,11 +445,24 @@ PY
 )" || run_err "解析 release.yaml 失败"
 [ -n "${TGT_PG_TAG}" ] || blocked "release.yaml 缺少 cuberouter:postgresql 镜像 tag"
 [ -n "${TGT_REDIS_TAG}" ] || blocked "release.yaml 缺少 cuberouter:redis 镜像 tag"
-if [ -n "${PG_IMAGE}" ] || [ -n "${REDIS_IMAGE}" ]; then
-    db_major_blockers "${PG_IMAGE}" "${TGT_PG_TAG}" "${REDIS_IMAGE}" "${TGT_REDIS_TAG}" "${ALLOW_DB_MAJOR}" \
+# CNPG/Redis CR 在 cuberouter 等命名空间, 必须 -A 查询; 只看 NS 会拿到空列表让门禁失效。
+# 每条 CR 都要评估(不能只取 items[0]); 启用 cuberouter 却无 CR / CR 镜像为空或不可解析时
+# db_cr_rows/db_major_blockers 失败关闭(rc 5), 不把读不到当成"未安装"而跳过门禁。
+if ! PG_JSON="$(SSH "${K}" get clusters.postgresql.cnpg.io -A -o json 2>/dev/null)"; then
+    run_err "无法读取 CNPG 集群列表(-A; 检查 RBAC/CRD)"
+fi
+PG_IMAGES="$(printf '%s' "${PG_JSON}" | db_cr_rows pg "CNPG Cluster" "${CUBEROUTER_ENABLED}")" \
+    || exit $?
+if ! REDIS_JSON="$(SSH "${K}" get redisreplications.redis.redis.opstreelabs.in -A -o json 2>/dev/null)"; then
+    run_err "无法读取 RedisReplication 列表(-A; 检查 RBAC/CRD)"
+fi
+REDIS_IMAGES="$(printf '%s' "${REDIS_JSON}" | db_cr_rows redis "RedisReplication" "${CUBEROUTER_ENABLED}")" \
+    || exit $?
+if [ -n "${PG_IMAGES}" ] || [ -n "${REDIS_IMAGES}" ]; then
+    db_major_blockers "${PG_IMAGES}" "${TGT_PG_TAG}" "${REDIS_IMAGES}" "${TGT_REDIS_TAG}" "${ALLOW_DB_MAJOR}" \
         || exit $?
 else
-    warn "未发现 CNPG/Redis CR; 按 operator-only 升级继续(数据库门禁跳过)"
+    warn "未发现 CNPG/Redis CR(cuberouter 未启用); 按 operator-only 升级继续(数据库门禁跳过)"
 fi
 
 # ---- 健康 ----
@@ -409,7 +489,7 @@ case "${AVAIL_KB}" in ''|*[!0-9]*) backup_err "无法读取备份目录空间: $
 
 # ---- 报告 ----
 python3 - "${BACKUP_DIR}/preflight.json" "${FROM}" "${TO}" "${NS}" "${RELEASE}" "${CSC_NAME}" \
-    "${INSTALLED}" "${PG_IMAGE}" "${TGT_PG_TAG}" "${REDIS_IMAGE}" "${TGT_REDIS_TAG}" <<'PY' || run_err "写入 preflight.json 失败"
+    "${INSTALLED}" "${PG_IMAGES}" "${TGT_PG_TAG}" "${REDIS_IMAGES}" "${TGT_REDIS_TAG}" <<'PY' || run_err "写入 preflight.json 失败"
 import json,sys,datetime
 out = {
     "phase": "PreflightPassed",
