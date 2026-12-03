@@ -4,7 +4,9 @@
 > 可以预留出接口或者伪代码"。
 > 本文是该 feature 的设计草案,实现前不要对外承诺。
 >
-> 平台/operator 组件升级(不动 K8s 基座)是另一条路径,见 `docs/operator-upgrade-design.md`;两者不要混用。
+> 平台/operator 组件升级（不动 K8s 基座）已提供 Phase 1 入口：
+> `deploy-cluster.sh --upgrade-operator`，见 `docs/operator-upgrade.md` 与
+> `docs/operator-upgrade-design.md`。本文仅讨论 K8s 基座原地升级。
 
 ## 0. 为什么不能"重跑一遍"就当升级
 
