@@ -132,17 +132,54 @@ operator 侧建议：
 
 组件 CRD 清单（当前发布树可见）：
 
-| 组件 | CRD 来源 | 升级前必须 apply |
-|---|---|---|
-| cubestack-operator | `cubestack-operator-chart/crds/` | 是 |
-| cubestackControllerManager | `cubestack-controller-manager-chart/crds/`（ai.cubestack.io / ipam.cubestack.io） | 是 |
-| cuberouter | `charts/cloudnative-pg/crds/crds.yaml`、`charts/redis-operator/crds/crds.yaml` | 是 |
-| cubepilot | `cubepilot-chart/crds/`（ai.cubestack.io agent*） | 是 |
-| prometheus | Prometheus Operator CRDs（operator 内置 asset） | 是 |
-| perses | Perses Operator CRDs（operator 内置 asset） | 是 |
-| envoyGateway | Gateway API + Envoy Gateway CRDs（operator 内置 asset） | 是 |
-| aiGateway | AI Gateway CRDs（operator 内置 asset） | 是 |
-| lws | LWS CRDs（operator 内置 asset） | 是 |
+| 组件 | CRD 来源 | 当前安装器是否显式 apply | 升级前必须 apply |
+|---|---|---|---|
+| cubestack-operator | `cubestack-operator-chart/crds/operator.cubestack.io_cubestackclusters.yaml` | **是（唯一）** | 是 |
+| cubestackControllerManager | `cubestack-controller-manager-chart/crds/`（ai.cubestack.io / ipam.cubestack.io） | 否 | 是 |
+| cubepilot | `cubepilot-chart/crds/`（ai.cubestack.io agent*） | 否 | 是 |
+| cuberouter / CloudNativePG | `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml` | 否 | 是 |
+| cuberouter / redis-operator | `cuberouter-chart/charts/redis-operator/crds/crds.yaml` | 否 | 是 |
+| prometheus | Prometheus Operator CRDs（operator 内置 asset） | 否 | 是 |
+| perses | Perses Operator CRDs（operator 内置 asset） | 否 | 是 |
+| envoyGateway | Gateway API + Envoy Gateway CRDs（operator 内置 asset） | 否 | 是 |
+| aiGateway | AI Gateway CRDs（operator 内置 asset） | 否 | 是 |
+| lws | LWS CRDs（operator 内置 asset） | 否 | 是 |
+| cubestackPortal / cubestackDocs | 无独立 CRD | — | — |
+| observability / modelBundles | 复用 Prometheus/Perses/ai.cubestack.io CRD | — | — |
+| exporters / ceph | 无独立 CRD（ceph 只 patch 现有 CephCluster） | — | — |
+
+##### 当前未显式 apply 的 operator / CRD 清单
+
+当前 `cubestack_operator.sh` 只显式 apply 一个 CRD：
+
+```text
+cubestackclusters.operator.cubestack.io
+  ← cubestack-operator-chart/crds/operator.cubestack.io_cubestackclusters.yaml
+```
+
+其余 operator/CRD 都**没有**走安装器的 `kubectl apply` 路径，而是依赖组件 chart 的
+Helm `crds/`（首次 install 创建）或 operator 内置 asset：
+
+| Operator / 组件 | CRD group | 主要 CRD | 当前实际部署方式 | 升级风险 |
+|---|---|---|---|---|
+| **CloudNativePG** | `postgresql.cnpg.io` | `Cluster`、`Backup`、`ScheduledBackup`、`Pooler`、`Database`、`DatabaseRole`、`ImageCatalog`、`ClusterImageCatalog`、`Publication`、`Subscription`、`FailoverQuorum`（11 个） | `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml`；Helm 首次安装创建，upgrade 不更新 | **最高**：DB 控制器/DB CRD |
+| **redis-operator** | `redis.redis.opstreelabs.in` | `Redis`、`RedisCluster`、`RedisReplication`、`RedisSentinel`（4 个） | `cuberouter-chart/charts/redis-operator/crds/crds.yaml`；Helm 首次安装创建，upgrade 不更新 | **高**：DB 控制器 |
+| **cubestack-controller-manager** | `ai.cubestack.io` | `Dataset`、`DevEnvironment`、`InferenceRuntimeProfile`、`InferenceService`、`ModelVersion`、`VMEnvironment`、`VMImage`（7 个） | `cubestack-controller-manager-chart/crds/`；组件 chart 安装时创建 | **高**：平台 CRD、VAP、immutable 字段 |
+| **cubestack-controller-manager** | `ipam.cubestack.io` | `IPClaim`、`IPPool`（2 个） | 同上 | 中：网络 IPAM |
+| **cubepilot** | `ai.cubestack.io` | `AgentInstance`、`AgentTemplate`、`Skill`、`TaskRun`、`Task`、`TaskTemplate`（6 个） | `cubepilot-chart/crds/`；组件 chart 安装时创建 | 中：Agent/Task CRD |
+| **lws** | `leaderworkerset.x-k8s.io`（以目标 asset 为准） | LeaderWorkerSet 等 | operator 内置 asset | 高：CRD/controller |
+| **envoyGateway** | `gateway.networking.k8s.io` + `gateway.envoyproxy.io`（以目标 asset 为准） | Gateway API、EnvoyProxy 等 | operator 内置 asset | 高：Gateway 控制器/CRD |
+| **aiGateway** | `aigateway.envoyproxy.io`（以目标 asset 为准） | AI Gateway 相关 CRD | operator 内置 asset | 中：依赖 envoyGateway |
+| **prometheus** | `monitoring.coreos.com` | Prometheus、Alertmanager、ServiceMonitor、PodMonitor、PrometheusRule、ThanosRuler 等 | operator 内置 asset | 高：监控 CRD/PVC |
+| **perses** | `perses.dev`（以目标 asset 为准） | Perses、PersesDashboard 等 | operator 内置 asset | 中：Dashboard CRD |
+
+说明：
+
+- “operator 内置 asset”表示这些 CRD 不在当前 release 树的 5 个 first-party chart 里，
+  由 `cubestack-operator` 镜像/资产安装；安装器侧没有显式 apply。operator 内部是否自行
+  `kubectl apply` 需以其实现为准；如果内部同样使用 Helm `crds/`，则受同样的 upgrade 限制。
+- `cubestackPortal`、`cubestackDocs` 没有 CRD；`observability` 复用 Prometheus/Perses CRD；
+  `modelBundles` 复用 `ai.cubestack.io` CRD；`exporters`/`ceph` 没有独立 CRD。
 
 ##### Helm 的 CRD 语义（为什么必须手工 apply）
 
@@ -896,4 +933,5 @@ CUBESTACK_OFFLINE_ROOT=<path>
 | cuberouter 存储/备份默认值 | `cuberouter-chart.tgz` 内 `values.yaml:21,183-200,225-236,273-276` |
 | 子 chart CRD 不随 Helm upgrade | `cuberouter-chart.tgz` 内 `README.md:462-469` |
 | Helm CRD 语义（设计而非版本 bug） | [Helm Chart Best Practices — CRDs](https://helm.sh/docs/chart_best_practices/custom_resource_definitions/)；[Helm PR #6243](https://github.com/helm/helm/pull/6243) |
+| 组件 CRD 清单/数量 | 解包 5 个 first-party chart 的 `crds/` 统计：CNPG 11、redis-operator 4、ai.cubestack.io 7+6、ipam 2（2026-12-03） |
 | helm uninstall 删 PVC | `cuberouter-chart.tgz` 内 `README.md:493-495` |
