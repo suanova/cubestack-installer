@@ -1,6 +1,6 @@
 # CubeStack Operator 升级改造设计（双视角）
 
-> 状态：设计草案 · 2026-12-02 · 分支 `upgrade-cubestack`
+> 状态：设计草案 · 2026-12-03（初版 2026-12-02） · 分支 `upgrade-cubestack`
 >
 > 分析基线：公共仓库 `89b2dea`；当前发布树 `/data/releases/2.1.0`。
 > 本文只讨论 **cubestack-operator / 平台组件升级**，不涉及 K8s 基座原地升级（见 `docs/cluster-upgrade-path.md`）。
@@ -118,8 +118,9 @@ status:
 
 #### 2.1.2 CRD Manager
 
-问题：Helm 只在 CRD 不存在时创建 `crds/`，upgrade 不会更新已有 CRD。当前 installer 只
-apply 顶层 operator chart 的 CRD；组件子 chart（CNPG/redis-operator）没有统一处理。
+问题：Helm 的 `crds/` 只在首次 install 创建（详见下文 Helm 语义），upgrade 不会更新已有
+CRD。当前 installer 只 apply 顶层 operator chart 的 CRD；组件子 chart
+（CNPG/redis-operator）没有统一处理。
 
 operator 侧建议：
 
@@ -132,46 +133,23 @@ operator 侧建议：
 
 组件 CRD 清单（当前发布树可见）：
 
-| 组件 | CRD 来源 | 当前安装器是否显式 apply | 升级前必须 apply |
-|---|---|---|---|
-| cubestack-operator | `cubestack-operator-chart/crds/operator.cubestack.io_cubestackclusters.yaml` | **是（唯一）** | 是 |
-| cubestackControllerManager | `cubestack-controller-manager-chart/crds/`（ai.cubestack.io / ipam.cubestack.io） | 否 | 是 |
-| cubepilot | `cubepilot-chart/crds/`（ai.cubestack.io agent*） | 否 | 是 |
-| cuberouter / CloudNativePG | `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml` | 否 | 是 |
-| cuberouter / redis-operator | `cuberouter-chart/charts/redis-operator/crds/crds.yaml` | 否 | 是 |
-| prometheus | Prometheus Operator CRDs（operator 内置 asset） | 否 | 是 |
-| perses | Perses Operator CRDs（operator 内置 asset） | 否 | 是 |
-| envoyGateway | Gateway API + Envoy Gateway CRDs（operator 内置 asset） | 否 | 是 |
-| aiGateway | AI Gateway CRDs（operator 内置 asset） | 否 | 是 |
-| lws | LWS CRDs（operator 内置 asset） | 否 | 是 |
-| cubestackPortal / cubestackDocs | 无独立 CRD | — | — |
-| observability / modelBundles | 复用 Prometheus/Perses/ai.cubestack.io CRD | — | — |
-| exporters / ceph | 无独立 CRD（ceph 只 patch 现有 CephCluster） | — | — |
+当前安装器只显式 apply 一个 CRD：`cubestackclusters.operator.cubestack.io`。其余有 CRD 的
+operator/组件都依赖组件 chart 的 Helm `crds/`（首次 install 创建）或 operator 内置 asset；
+**升级前所有有 CRD 的组件都必须显式 apply**。
 
-##### 当前未显式 apply 的 operator / CRD 清单
-
-当前 `cubestack_operator.sh` 只显式 apply 一个 CRD：
-
-```text
-cubestackclusters.operator.cubestack.io
-  ← cubestack-operator-chart/crds/operator.cubestack.io_cubestackclusters.yaml
-```
-
-其余 operator/CRD 都**没有**走安装器的 `kubectl apply` 路径，而是依赖组件 chart 的
-Helm `crds/`（首次 install 创建）或 operator 内置 asset：
-
-| Operator / 组件 | CRD group | 主要 CRD | 当前实际部署方式 | 升级风险 |
-|---|---|---|---|---|
-| **CloudNativePG** | `postgresql.cnpg.io` | `Cluster`、`Backup`、`ScheduledBackup`、`Pooler`、`Database`、`DatabaseRole`、`ImageCatalog`、`ClusterImageCatalog`、`Publication`、`Subscription`、`FailoverQuorum`（11 个） | `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml`；Helm 首次安装创建，upgrade 不更新 | **最高**：DB 控制器/DB CRD |
-| **redis-operator** | `redis.redis.opstreelabs.in` | `Redis`、`RedisCluster`、`RedisReplication`、`RedisSentinel`（4 个） | `cuberouter-chart/charts/redis-operator/crds/crds.yaml`；Helm 首次安装创建，upgrade 不更新 | **高**：DB 控制器 |
-| **cubestack-controller-manager** | `ai.cubestack.io` | `Dataset`、`DevEnvironment`、`InferenceRuntimeProfile`、`InferenceService`、`ModelVersion`、`VMEnvironment`、`VMImage`（7 个） | `cubestack-controller-manager-chart/crds/`；组件 chart 安装时创建 | **高**：平台 CRD、VAP、immutable 字段 |
-| **cubestack-controller-manager** | `ipam.cubestack.io` | `IPClaim`、`IPPool`（2 个） | 同上 | 中：网络 IPAM |
-| **cubepilot** | `ai.cubestack.io` | `AgentInstance`、`AgentTemplate`、`Skill`、`TaskRun`、`Task`、`TaskTemplate`（6 个） | `cubepilot-chart/crds/`；组件 chart 安装时创建 | 中：Agent/Task CRD |
-| **lws** | `leaderworkerset.x-k8s.io`（以目标 asset 为准） | LeaderWorkerSet 等 | operator 内置 asset | 高：CRD/controller |
-| **envoyGateway** | `gateway.networking.k8s.io` + `gateway.envoyproxy.io`（以目标 asset 为准） | Gateway API、EnvoyProxy 等 | operator 内置 asset | 高：Gateway 控制器/CRD |
-| **aiGateway** | `aigateway.envoyproxy.io`（以目标 asset 为准） | AI Gateway 相关 CRD | operator 内置 asset | 中：依赖 envoyGateway |
-| **prometheus** | `monitoring.coreos.com` | Prometheus、Alertmanager、ServiceMonitor、PodMonitor、PrometheusRule、ThanosRuler 等 | operator 内置 asset | 高：监控 CRD/PVC |
-| **perses** | `perses.dev`（以目标 asset 为准） | Perses、PersesDashboard 等 | operator 内置 asset | 中：Dashboard CRD |
+| Operator/组件 | CRD group | 主要 CRD | 当前部署方式 | 安装器显式 apply | 升级风险 |
+|---|---|---|---|---|---|
+| **cubestack-operator** | `operator.cubestack.io` | `CubeStackCluster` | `cubestack-operator-chart/crds/` | **是（唯一）** | 核心 CRD |
+| **CloudNativePG** | `postgresql.cnpg.io` | `Cluster`、`Backup`、`ScheduledBackup`、`Pooler`、`Database`、`DatabaseRole`、`ImageCatalog`、`ClusterImageCatalog`、`Publication`、`Subscription`、`FailoverQuorum`（11 个） | `cuberouter-chart/charts/cloudnative-pg/crds/crds.yaml`；Helm 首次 install 创建，upgrade 不更新 | 否 | **最高**：DB 控制器/DB CRD |
+| **redis-operator** | `redis.redis.opstreelabs.in` | `Redis`、`RedisCluster`、`RedisReplication`、`RedisSentinel`（4 个） | `cuberouter-chart/charts/redis-operator/crds/crds.yaml`；Helm 首次 install 创建，upgrade 不更新 | 否 | **高**：DB 控制器 |
+| **cubestack-controller-manager** | `ai.cubestack.io` | `Dataset`、`DevEnvironment`、`InferenceRuntimeProfile`、`InferenceService`、`ModelVersion`、`VMEnvironment`、`VMImage`（7 个） | `cubestack-controller-manager-chart/crds/`；组件 chart 安装时创建 | 否 | **高**：平台 CRD、VAP、immutable 字段 |
+| **cubestack-controller-manager** | `ipam.cubestack.io` | `IPClaim`、`IPPool`（2 个） | 同上 | 否 | 中：网络 IPAM |
+| **cubepilot** | `ai.cubestack.io` | `AgentInstance`、`AgentTemplate`、`Skill`、`TaskRun`、`Task`、`TaskTemplate`（6 个） | `cubepilot-chart/crds/`；组件 chart 安装时创建 | 否 | 中：Agent/Task CRD |
+| **lws** | `leaderworkerset.x-k8s.io`（以目标 asset 为准） | LeaderWorkerSet 等 | operator 内置 asset | 否 | 高：CRD/controller |
+| **envoyGateway** | `gateway.networking.k8s.io` + `gateway.envoyproxy.io`（以目标 asset 为准） | Gateway API、EnvoyProxy 等 | operator 内置 asset | 否 | 高：Gateway 控制器/CRD |
+| **aiGateway** | `aigateway.envoyproxy.io`（以目标 asset 为准） | AI Gateway 相关 CRD | operator 内置 asset | 否 | 中：依赖 envoyGateway |
+| **prometheus** | `monitoring.coreos.com` | Prometheus、Alertmanager、ServiceMonitor、PodMonitor、PrometheusRule、ThanosRuler 等 | operator 内置 asset | 否 | 高：监控 CRD/PVC |
+| **perses** | `perses.dev`（以目标 asset 为准） | Perses、PersesDashboard 等 | operator 内置 asset | 否 | 中：Dashboard CRD |
 
 说明：
 
@@ -304,6 +282,8 @@ operator 侧建议：
 - 应用 readiness probe 通过。
 
 未通过 → 停止后续阶段，`status.upgrade.phase=Failed`，保留现场，不自动回滚数据面。
+例外：observability/modelBundles 等资产失败可标 Degraded，不阻塞核心组件；DB/operator/CSC
+等核心组件失败必须停止。
 
 #### 2.1.5 配置漂移与隐式缩容
 
@@ -409,7 +389,7 @@ installer preflight（版本/CRD/存储/DB/备份）
   → 后续升级再由新 operator 的 CRD Manager/Storage Manager 接管
 ```
 
-风险与缓解：
+风险与缓解（删除路径的细节见 2.1.3；本节只列首跳特有的引导风险）：
 
 | 风险 | 说明 | 缓解 |
 |---|---|---|
@@ -422,13 +402,8 @@ installer preflight（版本/CRD/存储/DB/备份）
 | **现有 PVC 无标签** | 当前 PVC 没有 `cubestack.io/data` 等标签 | Storage Manager 必须按组件/owner 识别 adoption，不能要求标签存在才保留 |
 | **存储变更** | SC/accessModes/PVC 名称变化不可原地改 | 预检拒绝；走“新建 PVC + 数据迁移”，不混入首跳 |
 
-因此：
-
-- **下一个版本实现即可**：对“新版本之后”的日常升级成立；
-- **首次升级不能只依赖新机制**：必须由 installer/release modules 完成首跳保护；
-- **可以基于当前 CRD/PVC/PV 升级**：前提是兼容/adoption/存储不变/有备份；
-- **潜在风险是真实的**：CRD 偏斜、默认值变化、adoption 变重建、存储不可变、回滚不可逆，
-  都需要在首跳预检中显式拦住。
+因此：下一版本实现对后续升级成立；首跳必须由 installer/release modules 代偿；可以基于
+当前 CRD/PVC/PV 升级，但前提是兼容/adoption/存储不变/有备份，且风险需在首跳预检中拦住。
 
 ---
 
@@ -458,17 +433,9 @@ installer preflight（版本/CRD/存储/DB/备份）
 1. 与 `--fresh` 互斥；同时出现直接报错。
 2. 强制计划只包含 `platform_modules`（或 release 的 `cubestack_operator` + verify），
    不允许包含 `k8s_deploy`/`ceph`/`ceph_csi`/`cephfs_mount`/`local_path`。
-3. 设置并导出：
-   ```bash
-   CUBESTACK_MODULE_ACTION=upgrade
-   CUBESTACK_UPGRADE_MODE=operator
-   CUBESTACK_PLATFORM_STEPS=cubestack_operator
-   CUBESTACK_UPGRADE_FROM_VERSION=...
-   CUBESTACK_UPGRADE_TO_VERSION=...
-   CUBESTACK_UPGRADE_BACKUP_DIR=...
-   ```
-4. 顺序：预检 → 备份 → 委托 release `deploy.sh --upgrade --steps cubestack_operator`
-   → 等待/验证 → 报告。
+3. 设置并导出 §5.1 约定的升级环境变量（`CUBESTACK_MODULE_ACTION=upgrade`、
+   `CUBESTACK_UPGRADE_*`、`CUBESTACK_PLATFORM_STEPS` 等）。
+4. 执行顺序与各阶段责任见 §6。
 5. 任何阶段失败非 0 退出；不自动删除备份。
 
 #### 3.1.2 适配层传递最小步骤
@@ -521,15 +488,7 @@ installer preflight（版本/CRD/存储/DB/备份）
 | 健康 | CSC Ready；组件无 Degraded；PVC 无 Terminating/Pending；无卡死 finalizer |
 | 备份 | 备份目录/标记存在；备份产物大小/校验；必要时恢复演练 |
 
-退出码约定：
-
-```text
-0  通过
-2  预检阻塞（打印 blockedReasons）
-3  需要人工确认（例如 DB major / 存储变更）
-4  缺少备份
-5  其他错误
-```
+退出码与 §5.2 一致。
 
 ### 3.3 备份模块
 
@@ -569,6 +528,9 @@ installer preflight（版本/CRD/存储/DB/备份）
 - 备份目录不能在待升级的 Ceph 集群内（避免 Ceph 事故连带丢失）。
 
 ### 3.4 存储保护
+
+> 分工：operator 侧（2.1.3）负责声明式保护/adoption；installer 侧负责首跳和清理路径的
+> 强制执行。
 
 #### 3.4.1 数据面 StorageClass
 
@@ -678,8 +640,8 @@ cubestack-release 仓库落地。
 4. **锁与状态**：
    - `.upgrade.lock` 防并发；
    - `.upgrade-state` 记录阶段，支持 `--resume`。
-5. **退出码**：与 installer 预检约定一致（0/2/3/4/5）。
-6. **不跑默认大件**：升级模式禁止 `dev_lab`/`model_images` 的隐式推送。
+5. **退出码**：使用 §5.2 的约定。
+6. **大件模块**：`dev_lab`/`model_images` 的处理见 §4.7。
 
 ### 4.2 `modules/cubestack_operator.sh`
 
@@ -745,17 +707,11 @@ cubestack-release 仓库落地。
 
 ### 4.3 `modules/verify_cubestack_operator.sh`
 
-当前只做 operator/CRD/镜像/全禁用冒烟 CR/placement。升级场景需要新增：
+当前只做 operator/CRD/镜像/全禁用冒烟 CR/placement。升级场景需要新增
+`verify_upgrade` 模式（或新模块 `verify_platform_upgrade.sh`），实现 §3.5 的验证项：
+真实 CSC/组件、CNPG/Redis、PVC UID、镜像版本、应用/数据检查。
 
-- `verify_upgrade` 模式（或新模块 `verify_platform_upgrade.sh`）：
-  - 真实 CSC Ready；
-  - 真实组件无 Degraded；
-  - CNPG/Redis Ready；
-  - 数据 PVC Bound + UID 不变；
-  - operator/组件镜像版本符合 release manifest；
-  - cuberouter `/api/status`、DB `SELECT 1`、Redis `PING`；
-  - 关键表数据量/校验和。
-- 保留现有冒烟 CR 作为“operator 调和链路”测试，但升级验收必须跑真实检查。
+保留现有冒烟 CR 作为“operator 调和链路”测试，但升级验收必须跑真实检查。
 
 ### 4.4 `modules/tools/lib/lib-common.sh`
 
@@ -883,27 +839,19 @@ CUBESTACK_OFFLINE_ROOT=<path>
 
 ## 6. 端到端升级时序
 
-```text
-[Installer]
-  1. 解析目标 release；校验 release.env/release.yaml
-  2. 只读预检：版本/身份/CRD/存储/DB/健康/备份
-  3. 若 operator 支持 spec.upgrade.paused，先暂停调和
-  4. 备份控制面 + 数据面；写 READY
-  5. 数据 PV → Retain
-  6. 委托 release modules: CUBESTACK_MODULE_ACTION=upgrade
-       │
-       [Release modules]
-       7. apply CRDs（operator + 组件）
-       8. helm upgrade operator --atomic
-       9. 等 operator rollout / 镜像版本断言
-       10. operator 按阶段升级组件：
-           CRDs → 基础 operator → DB/中间件 → 应用 → 资产
-       11. 每阶段健康门；失败停在该阶段
-       │
-  12. installer 等真实 CSC Ready + DB/PVC/应用验收
-  13. 恢复调和（paused=false）
-  14. 输出报告/回滚命令；备份保留观察期
-```
+| 阶段 | 责任方 | 关键动作 | 失败处理 |
+|---|---|---|---|
+| 预检 | installer | 版本/身份/CRD/存储/DB/备份 | 不修改，按 §5.2 退出 |
+| 备份 | installer | CSC/CRD/helm/PVC + PG/Redis | 不进入升级 |
+| PV Retain | installer | patch 数据 PV | 停止 |
+| CRD apply | release modules | operator + 组件 subchart | 停止，打印 CRD |
+| operator upgrade | release modules | `helm upgrade --atomic` | 停止，打印回滚 |
+| 组件升级 | operator | CRDs → operator → DB/中间件 → 应用 → 资产 | 停在失败阶段，`status.upgrade.phase=Failed` |
+| 验证 | installer | 真实 CSC/DB/PVC/UID | 非 0，保留现场 |
+| 收尾 | installer | 报告/回滚命令/备份保留 | — |
+
+补充：若 operator 支持 `spec.upgrade.paused`，installer 在备份前暂停调和、验证后恢复；
+否则由 installer 通过升级锁/预检保证不会并发调和。
 
 失败处理：
 
@@ -973,6 +921,8 @@ CUBESTACK_OFFLINE_ROOT=<path>
 ---
 
 ## 9. 风险与回滚
+
+> 本节是风险汇总；详细设计见 §2.1–§4 对应章节。
 
 | 风险 | 影响 | 缓解 |
 |---|---|---|
