@@ -543,11 +543,8 @@ fi
 
 # 升级模式: platform_modules 的 REQUIRES 闭包会把 k8s_deploy/k8s_registry 拉进 RUN_STEPS,
 # 升级绝不能重装基座 —— 强制裁剪为只跑适配层。
-# 同时关闭 --steps 单组件模式提示: 升级是专用计划, 不是"只装某组件", 避免计划输出
-# 混入基座类(k8s_deploy 等)说明。
 if [ "${UPGRADE_OPERATOR}" = "1" ]; then
     RUN_STEPS=(platform_modules)
-    STEPS_PRECISE_MODE=0
 fi
 
 # ★ 扩容专用模式(--with-scale): 只执行 k8s_scale 模块(内部自包含: 登录首 master 核对集群 →
@@ -1159,10 +1156,13 @@ echo "============================================="
 if [ "${FAILED}" = "1" ]; then
     warn_unhealthy_pods   # 2026-10-12: 失败也巡检一眼(仅告警; 不可达静默跳过)
     err "部署中断: 模块 ${key} 失败(rc=${FAILED_RC}; 可用 --skip ${key} 跳过或修复后重跑, --fresh 清状态重跑)"
-    # 只有升级模式透传 release 退出码(契约 3: 2 预检阻塞 / 3 需人工确认 / 4 缺备份 / 5 升级失败);
+    # 只有升级模式透传 release 退出码; 契约 §3 只定义 0/2/3/4/5, 其余非 0 一律按 1 处理。
     # 普通安装保持历史行为(统一 1), 避免改变既有 CI/脚本语义。
     if [ "${UPGRADE_OPERATOR:-0}" = "1" ]; then
-        exit "${FAILED_RC}"
+        case "${FAILED_RC}" in
+            2|3|4|5) exit "${FAILED_RC}" ;;
+            *)       exit 1 ;;
+        esac
     fi
     exit 1
 fi

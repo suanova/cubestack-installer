@@ -1180,8 +1180,12 @@ print_plan() {
     echo "  SSH密钥: ${SSH_KEY_NAME:-cubestack_k8s}   默认密码: ${_pw_state}"
     unset _pw_state
     echo "  本次执行模块: ${RUN_STEPS[*]:-<空>}"
-    print_undeployed_summary
-    plan_warn_base_redeploy
+    # 升级模式(--upgrade-operator)是专用计划: 不展示"未部署组件"汇总/基座重装提示,
+    # 也不提示 Ceph 启用 —— 升级不会触碰这些组件/流程。普通安装输出保持原样。
+    if [ "${UPGRADE_OPERATOR:-0}" != "1" ]; then
+        print_undeployed_summary
+        plan_warn_base_redeploy
+    fi
     echo "  节点规划(5字段: role,hostname,ip,ssh_user,ssh_password; 虚拟机创建由 tools/vm/create-vms.sh 独立执行):"
     local line
     for line in "${NODES[@]:-}"; do
@@ -1192,7 +1196,7 @@ print_plan() {
     # Ceph 启用提示(精简一行; 部署开始前由 deploy-cluster.sh 红底列出 节点+裸盘(internal)
     # 或外部连接参数(external)并询问 [Y/n], 避免两处重复 —— 此处仅供 --list 只读场景知悉
     # ceph 将启用, 不执行检测/确认)
-    if [ "${CEPH_MODE:-internal}" != "none" ]; then
+    if [ "${UPGRADE_OPERATOR:-0}" != "1" ] && [ "${CEPH_MODE:-internal}" != "none" ]; then
         if [ "${CEPH_MODE}" = "external" ]; then
             echo "  ⚠ Ceph 启用(CEPH_MODE=external 接入外部 Ceph); 部署开始前会红底列出外部连接参数并询问 [Y/n]"
             echo "    CEPH_ENV_CONFIRM_SLEEP=0 跳过确认(核对 external-ceph.env / CEPH_MONITORS; --list 仅提示)"

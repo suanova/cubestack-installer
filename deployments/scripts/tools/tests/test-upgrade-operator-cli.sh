@@ -39,6 +39,8 @@ chk "rc=0" "0" "${rc}"
 chk_contains "计划含 platform_modules" "platform_modules" "${out}"
 chk_not_contains "计划不含 k8s_deploy" "k8s_deploy" "${out}"
 chk_not_contains "计划不含 ceph" " ceph " "${out}"
+chk_not_contains "list 不含 Ceph 提示" "Ceph(ceph/ceph_csi)将启用" "${out}"
+chk_not_contains "list 不含未部署组件" "本次未部署的组件" "${out}"
 
 echo "== ② 与 --fresh / --with-k8s / --with-scale 互斥 =="
 out="$(run --upgrade-operator --fresh --list 2>&1)"; rc=$?
