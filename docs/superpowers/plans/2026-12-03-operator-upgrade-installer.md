@@ -376,6 +376,7 @@ TOOL="${REPO_ROOT}/deployments/scripts/tools/k8s/operator-upgrade-preflight.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
+chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
 
 # 抽取纯函数, 不执行主流程
 sed -n '/^image_major() {/,/^}/p' "${TOOL}" > "${TMP}/fn.sh"
@@ -397,19 +398,19 @@ out="$(run db_major_blockers 'postgresql:16.15' '16.15' 'redis:v7.4.11' 'v7.4.11
 chk "major 不变 rc=0" "0" "${rc}"
 out="$(run db_major_blockers 'postgresql:16.15' '17.0' 'redis:v7.4.11' 'v7.4.11' false 2>&1)"; rc=$?
 chk "PG major 变化 rc=3" "3" "${rc}"
-chk "PG major 提示" "PostgreSQL 16->17" "${out}"
+chk_contains "PG major 提示" "PostgreSQL 16->17" "${out}"
 out="$(run db_major_blockers 'postgresql:16.15' '17.0' 'redis:v7.4.11' 'v8.0' false 2>&1)"; rc=$?
 chk "Redis major 变化 rc=3" "3" "${rc}"
 out="$(run db_major_blockers 'postgresql:16.15' '17.0' 'redis:v7.4.11' 'v8.0' true 2>&1)"; rc=$?
 chk "显式允许 rc=0" "0" "${rc}"
-chk "显式允许提示" "ALLOW" "${out}"
+chk_contains "显式允许提示" "ALLOW" "${out}"
 
 out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-durable 10Gi 10Gi ReadWriteOnce ReadWriteOnce false 2>&1)"; rc=$?
 chk "SC 变化 rc=3" "3" "${rc}"
-chk "SC 变化提示" "storageClass" "${out}"
+chk_contains "SC 变化提示" "storageClass" "${out}"
 out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-ephemeral 10Gi 5Gi ReadWriteOnce ReadWriteOnce false 2>&1)"; rc=$?
 chk "缩容 rc=3" "3" "${rc}"
-chk "缩容提示" "size shrink" "${out}"
+chk_contains "缩容提示" "size shrink" "${out}"
 out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-ephemeral 10Gi 20Gi ReadWriteOnce ReadWriteOnce false 2>&1)"; rc=$?
 chk "扩容 rc=0" "0" "${rc}"
 out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-durable 10Gi 10Gi ReadWriteOnce ReadWriteOnce true 2>&1)"; rc=$?
@@ -1123,16 +1124,19 @@ git commit -m "feat(upgrade): add platform backup tool and module"
 
 ---
 
-### Task 4: `54_platform_modules` 传递升级步骤与环境
+### Task 4: `54_platform_modules` 传递升级步骤、环境与退出码
 
 **Files:**
-- Modify: `deployments/scripts/modules/03_addon/54_platform_modules.sh`（`_platform_action` 段 ~117-128）
+- Modify: `deployments/scripts/modules/03_addon/54_platform_modules.sh`（`_platform_action` 段 ~117-128 与私有 deploy.sh 调用段）
 - Modify: `deployments/scripts/tools/tests/test-platform-modules-adapter.sh`（生命周期动作段）
 
 **Interfaces:**
 - Consumes: `CUBESTACK_PLATFORM_STEPS`（逗号分隔，空=私有默认集合）。
 - Produces: 调用 `deploy.sh --upgrade --steps <CUBESTACK_PLATFORM_STEPS>`；未设置时只传 `--upgrade`。
 - Produces: 所有 `CUBESTACK_UPGRADE_*` 变量原样传给私有层（已被 `set -a` 覆盖，但需显式保证）。
+- Produces: **私有 `deploy.sh` 的退出码 2-5 原样返回**（契约 §3）；其他非 0 归一为 1。
+  这是 installer → release 退出码链路的关键一环，缺了它上游 `run_module → deploy-cluster`
+  的透传只能看到 1。
 
 - [ ] **Step 1: 写失败测试（追加到现有测试）**
 
@@ -1158,10 +1162,26 @@ chk "upgrade env 透传 allow db major" "true" "$(dumpval CUBESTACK_UPGRADE_ALLO
     printf 'CUBESTACK_UPGRADE_ALLOW_DB_MAJOR=%s\n' "${CUBESTACK_UPGRADE_ALLOW_DB_MAJOR:-}"
 ```
 
+并把夹具 `deploy.sh` 的结尾改为可控退出码：
+
+```bash
+exit "${ADAPTER_RC:-0}"
+```
+
+追加退出码透传用例：
+
+```bash
+: > "${TMP}/dump.txt"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade ADAPTER_RC=4 >/dev/null 2>&1; rc=$?
+chk "upgrade rc=4 原样透传" "4" "${rc}"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade ADAPTER_RC=7 >/dev/null 2>&1; rc=$?
+chk "非契约 rc=7 归一为 1" "1" "${rc}"
+```
+
 - [ ] **Step 2: 运行确认失败**
 
 Run: `bash deployments/scripts/tools/tests/test-platform-modules-adapter.sh`
-Expected: FAIL（`args` 只有 `--upgrade`，缺 `--steps`；env 未出现在 dump）。
+Expected: FAIL（`args` 只有 `--upgrade`，缺 `--steps`；env 未出现在 dump；`ADAPTER_RC=4` 被压成 1）。
 
 - [ ] **Step 3: 实现透传**
 
@@ -1185,6 +1205,18 @@ for _v in CUBESTACK_UPGRADE_FROM_VERSION CUBESTACK_UPGRADE_TO_VERSION \
           CUBESTACK_DATA_STORAGE_CLASS CUBESTACK_DATA_RWX_STORAGE_CLASS; do
     [ -n "${!_v:-}" ] && export "${_v?}"
 done
+
+say "调用私有平台安装器: ${PLATFORM_DEPLOY} ${_platform_args[*]:-}(action=${_platform_action})"
+_rc=0
+( cd "${PLATFORM_DIR}" && bash "${PLATFORM_DEPLOY}" ${_platform_args[@]+"${_platform_args[@]}"} ) || _rc=$?
+if [ "${_rc}" -ne 0 ]; then
+    err "私有平台安装器失败: ${PLATFORM_DEPLOY}(rc=${_rc})"
+    # 契约 §3: 2=预检阻塞 3=需确认 4=缺备份 5=升级失败; 其他非 0 归一为 1。
+    [ "${_rc}" -ge 2 ] && [ "${_rc}" -le 5 ] || _rc=1
+    exit "${_rc}"
+fi
+ok "私有平台安装器完成(${PLATFORM_DEPLOY})"
+exit 0
 ```
 
 - [ ] **Step 4: 运行测试确认通过**
