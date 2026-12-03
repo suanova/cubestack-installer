@@ -228,7 +228,26 @@ Helm 官方文档原话：
 #### 2.1.3 Storage Manager
 
 问题：默认 SC 是 `ceph-rbd-ephemeral`（`reclaimPolicy: Delete`），durable 类存在但不用；
-`helm uninstall`/CSC 删除会删 PVC；PG/Redis/cubepilot 的存储值没有统一锁定。
+PG/Redis/cubepilot 的存储值没有统一锁定。
+
+> **澄清：正常升级不应该是 uninstall/delete。**
+> 正常路径只做 `helm upgrade` 同一 release + patch 同一 CR；`helm upgrade` 本身不会删除
+> 仍然存在且仍被模板引用的 PVC。下面这些才是需要防住的“升级过程中删 PVC”路径：
+>
+> 1. **新 chart 删除或改名了 PVC/CR 资源**：Helm upgrade 会 prune 旧 release 中不再存在的
+>    对象；如果 PVC 是 chart 模板资源（例如 cubepilot 的 `cubepilot-api-data`），新版本删除/
+>    改名该 PVC 时，旧 PVC 会被 Helm 删除。
+> 2. **operator 用 delete+recreate 实现升级**：为绕过不可变字段（StatefulSet
+>    `volumeClaimTemplates`、storageClass、chart 改名/namespace 变化），先 `helm uninstall`
+>    或删 CR 再重装；cuberouter chart 的 README 明确 `helm uninstall` 会删 PVC，DB operator
+>    也可能随 CR 删除处理 PVC。
+> 3. **升级失败后的 cleanup/rollback**：失败清理、人工回滚误用 uninstall/delete。
+> 4. **CSC 删除级联**：chart values 的 `deletePolicy` 为 `uninstall`，误删 CSC、`--fresh`
+>    或 teardown 会级联删组件和 PVC。
+> 5. **DB CR 删除**：CNPG/Redis CR 删除时按 retentionPolicy 处理 PVC；默认/配置不当时会删。
+>
+> Storage Manager 的目标是：正常升级保持 release/CR/PVC identity 不变；即使异常路径发生，
+> 也不得删数据 PVC。
 
 operator 侧建议：
 
@@ -252,8 +271,9 @@ operator 侧建议：
    - 新增 `global.dataStorageClass`（或 `spec.components.<x>.storageClass`）；
    - Ceph 场景默认 `ceph-rbd-durable`（RWO）/`cephfs-durable`（RWX），而不是 `*-ephemeral`；
    - local-path 用于数据面时给出 `LocalPathDataRisk` condition，默认阻止 DB。
-6. **不重建 PVC**：组件 chart 升级时，operator 不得删除/重建数据 PVC；只允许更新
-   workload 模板并滚动 Pod。
+6. **不重建 PVC**：组件升级只允许 `helm upgrade` 同一 release + patch 同一 CR；禁止
+   uninstall+install、delete+recreate、改 release/namespace/PVC 名称。若必须重建 workload，
+   先 orphan PVC 并确认新 workload 复用同一 PVC。
 
 #### 2.1.4 有序调和与健康门
 
