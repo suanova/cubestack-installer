@@ -622,17 +622,6 @@ rm -f "${LOG_FILE}" 2>/dev/null || true
 export LOG_FILE
 say "完整部署日志: ${LOG_FILE}"
 
-# ★ 平台数据闸(Task 5): --fresh 是破坏性覆盖(clear_state + 授权 kubeadm reset / Ceph 清理),
-#   在**任何节点变更之前**确认集群里没有平台数据 PVC/CubeStackCluster。检测到即退出 3、
-#   不做任何修改; 显式 --destroy-platform-data 才放行。集群不可达(全新容器)时自动放行。
-#   kube-system/registry-pvc 受保护但不算平台数据, 不会单独阻断 --fresh。
-if [ "${FRESH}" = "1" ] && [ "${UPGRADE_OPERATOR}" != "1" ]; then
-    platform_data_guard "${DESTROY_PLATFORM_DATA}" || exit $?
-fi
-# --destroy-platform-data 必须贯穿到 ceph-cleanup(它可能由 k8s_deploy 的优雅覆盖间接调用,
-# 也可能由 02_ceph 模块/预检以子进程方式调用; 环境变量是其传递通道)。
-[ "${DESTROY_PLATFORM_DATA}" = "1" ] && export CEPH_CLEANUP_DELETE_PLATFORM_DATA=1
-
 # ★ SSH 免密提前就绪(2026-11-17 用户要求): 必须在**所有安装预检之前**完成 ——
 #   典型问题: Ceph 预检的磁盘检测要 SSH 到节点, 但原来 k8s_passwordless 在模块循环里,
 #   预检时还没有密钥, 只能回退节点密码并打印 "SSH 密钥不存在" 的误导性提示。
@@ -665,6 +654,20 @@ if [ "${_need_early_ssh}" = "1" ]; then
     ensure_node_ssh_access || exit 1
 fi
 unset _need_early_ssh _idx _k
+
+# ★ 平台数据闸(Task 5): --fresh 是破坏性覆盖(clear_state + 授权 kubeadm reset / Ceph 清理),
+#   在**任何节点变更之前**确认集群里没有平台数据 PVC/CubeStackCluster。检测到即退出 3、
+#   不做任何修改; 显式 --destroy-platform-data 才放行。
+#   ⚠ 必须在 ensure_node_ssh_access **之后**: 新容器里 SSH 密钥可能尚未就绪, 提前调用会
+#     把"连不上"误判为"没有数据", 放行后直接销毁平台数据(fail-open 事故)。
+#     计划不需要提前 SSH 时(纯 API/verify 步骤), 用已有的密钥走 guard 自己的 init 路径。
+#   kube-system/registry-pvc 受保护但不算平台数据, 不会单独阻断 --fresh。
+if [ "${FRESH}" = "1" ] && [ "${UPGRADE_OPERATOR}" != "1" ]; then
+    platform_data_guard "${DESTROY_PLATFORM_DATA}" || exit $?
+fi
+# --destroy-platform-data 必须贯穿到 ceph-cleanup(它可能由 k8s_deploy 的优雅覆盖间接调用,
+# 也可能由 02_ceph 模块/预检以子进程方式调用; 环境变量是其传递通道)。
+[ "${DESTROY_PLATFORM_DATA}" = "1" ] && export CEPH_CLEANUP_DELETE_PLATFORM_DATA=1
 
 # ★ Ceph 安装条件预检 + 默认回退 local-path(2026-11-20):
 #   必须在**优雅覆盖/teardown 之前**执行 —— 否则回退后 RUN_STEPS 仍含 ceph,
@@ -873,9 +876,11 @@ if [ "$(get_state k8s_deploy)" != "done" ]; then
         _te_rc=0
         bash "${SCRIPT_DIR}/tools/k8s/cluster-teardown.sh" --uninstall "${_te_args[@]}" || _te_rc=$?
         if [ "${_te_rc}" -eq 3 ]; then
-            # 用户在优雅卸载确认处回答 n → 直接退出, 不再进入 Ceph 确认/部署。
-            err "用户取消优雅卸载 → 中止本次覆盖安装(不再继续 Ceph 确认/部署)"
-            exit 1
+            # rc 3 有两种来源: 用户在优雅卸载确认处回答 n; 或组件卸载被平台数据保护拒绝
+            # (ceph-cleanup 检测到平台数据 PVC)。两者都必须整体中止, 不再进入 Ceph 确认/部署,
+            # 更不能继续 k8s reset / 7a 擦盘 —— 保持 guard 契约退出码 3。
+            err "优雅卸载中止(用户取消或组件平台数据保护拒绝; rc=3) → 终止本次覆盖安装(不做任何后续销毁)"
+            exit 3
         elif [ "${_te_rc}" -ne 0 ]; then
             warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
         fi
@@ -1140,8 +1145,17 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
             #   (同一套官方安全序: PVC → nodeplugin → pool/cluster; 含 registry-pvc 保护与
             #   300s 等待; Rook 擦盘兜底仍由模块 7a 物理清盘承担).
             say "清理已有 Ceph(官方安全序: 删 ceph PVC → CSI 正常 unmap → 删 rbd nodeplugin → 删 pool/cluster)..."
-            bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh" --delete-cluster \
-                || warn "旧 Ceph 删除失败/超时(继续; 模块 7a 将物理清盘兜底)"
+            _ceph_cleanup_rc=0
+            bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh" --delete-cluster || _ceph_cleanup_rc=$?
+            if [ "${_ceph_cleanup_rc}" -eq 3 ]; then
+                # 平台数据保护(rc 3): 不得当作"删除失败但继续" —— 后续 7a 会物理清盘销毁数据。
+                err "平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC) —— 已中止, 未做任何销毁"
+                err "  升级请使用 --upgrade-operator; 确认要销毁这些数据请显式加: --destroy-platform-data"
+                exit 3
+            elif [ "${_ceph_cleanup_rc}" -ne 0 ]; then
+                warn "旧 Ceph 删除失败/超时(继续; 模块 7a 将物理清盘兜底)"
+            fi
+            unset _ceph_cleanup_rc
             ok "旧 Ceph 资源清理流程完成(物理清盘见模块 7a)"
         fi
         unset _CEPH_EXIST _FM_IP _CEPH_SSH_KEY _CEPH_GONE _CEPH_STATE

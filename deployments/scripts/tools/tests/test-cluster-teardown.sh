@@ -405,6 +405,12 @@ echo "== ⑩ 静态围栏: run_component 不得吞掉 while 的 here-string =="
 chk "⑩a run_component 调用带 </dev/null" "1" \
     "$(grep -cF 'run_component "${_key}" "${_rel}" </dev/null' "${ENGINE}")"
 
+echo "== ⑩+ 静态围栏: 组件 rc 3(平台数据保护)必须中止覆盖, 不得 warn-and-continue =="
+chk "⑩b run_component rc 3 返回致命" "1" \
+    "$(awk '/^run_component\(\)/,/^}/' "${ENGINE}" | grep -cF 'return 3')"
+chk "⑩c 组件循环遇 rc 3 直接 exit 3" "1" \
+    "$(grep -cF '优雅卸载被平台数据保护中止' "${ENGINE}")"
+
 echo "== ⑪ 外部 Ceph: 覆盖前先卸节点 /var/lib/kubelet Ceph/RBD 挂载 =="
 chk "⑪a unmount_node_ceph_mounts 已定义" "1" \
     "$(grep -cF 'unmount_node_ceph_mounts()' "${ENGINE}")"
