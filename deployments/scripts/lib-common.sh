@@ -4102,6 +4102,51 @@ init_remote_kubectl() {
     return 0
 }
 
+# ---------------- 平台数据闸(--fresh/破坏性覆盖) ----------------
+# platform_data_guard <allow_destroy:0|1>
+# 返回: 0=可继续; 3=检测到平台数据 PVC/平台 CR 且未显式确认(未做任何修改)
+# 说明: 集群不可达时返回 0(新容器/首次覆盖安装的正常场景), 由后续模块自行处理。
+#   · 判定用 platform-data-pvcs.py --list-data: kube-system/registry-pvc 受保护但
+#     **不算**平台数据, 不应单独阻断 --fresh(它由 kubespray 创建, 数据随 Ceph 重建)。
+#   · PLATFORM_DATA_PVC_JSON / PLATFORM_CSC_JSON 仅供测试/上层注入: 既可传 JSON 内容,
+#     也可传 JSON 文件路径(离线测试给的是文件路径)。
+platform_data_guard() {
+    local allow="${1:-0}" json csc_json protected csc_count
+    [ "${allow}" = "1" ] && return 0
+    json="${PLATFORM_DATA_PVC_JSON:-}"
+    csc_json="${PLATFORM_CSC_JSON:-}"
+    # 测试/上层注入兼容: 文件路径 → 读内容; 否则视为 JSON 内容(与 SSH get -o json 一致)。
+    if [ -n "${json}" ] && [ -f "${json}" ] && [ -r "${json}" ]; then
+        json="$(cat "${json}" 2>/dev/null || true)"
+    fi
+    if [ -n "${csc_json}" ] && [ -f "${csc_json}" ] && [ -r "${csc_json}" ]; then
+        csc_json="$(cat "${csc_json}" 2>/dev/null || true)"
+    fi
+    if [ -z "${json}" ]; then
+        # 只在集群可达时查询; 失败不阻断(与 --fresh 在全新容器上的行为一致)。
+        if ! init_remote_kubectl >/dev/null 2>&1; then
+            vlog "platform_data_guard: 集群不可达, 跳过数据 PVC 检测"
+            return 0
+        fi
+        json="$(SSH "${K}" get pvc -A -o json 2>/dev/null || true)"
+        csc_json="$(SSH "${K}" get csc -A -o json 2>/dev/null || true)"
+        [ -n "${json}" ] || return 0
+    fi
+    csc_count="$(printf '%s' "${csc_json}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))' 2>/dev/null || echo 0)"
+    case "${csc_count}" in ''|*[!0-9]*) csc_count=0 ;; esac
+    protected="$(printf '%s' "${json}" | python3 "${SCRIPT_DIR}/tools/k8s/platform-data-pvcs.py" --list-data 2>/dev/null || true)"
+    [ -n "${protected}" ] || [ "${csc_count}" -gt 0 ] || return 0
+    err "检测到平台实例/平台数据, 拒绝执行破坏性覆盖/清理:"
+    [ "${csc_count}" -gt 0 ] && err "  CubeStackCluster: ${csc_count} 个"
+    [ -n "${protected}" ] && printf '%s\n' "${protected}" | while IFS= read -r _p; do
+        [ -z "${_p}" ] && continue
+        err "  ${_p}"
+    done
+    err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+    err "  确认要销毁这些数据请显式加: --destroy-platform-data"
+    return 3
+}
+
 # ---------------- 删除 CRD: 先清残留 CR 的 finalizer, 有界等待, 最后摘 CRD finalizer ----------------
 # 背景(2026-10-23 C 集群实机): 平台卸载时组件控制器已先被删, CRD 下仍有 CR
 #   (default/devenvironment test 带 ai.cubestack.io/dev-env-finalizer)。`kubectl delete crd`

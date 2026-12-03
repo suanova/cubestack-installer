@@ -622,6 +622,17 @@ rm -f "${LOG_FILE}" 2>/dev/null || true
 export LOG_FILE
 say "完整部署日志: ${LOG_FILE}"
 
+# ★ 平台数据闸(Task 5): --fresh 是破坏性覆盖(clear_state + 授权 kubeadm reset / Ceph 清理),
+#   在**任何节点变更之前**确认集群里没有平台数据 PVC/CubeStackCluster。检测到即退出 3、
+#   不做任何修改; 显式 --destroy-platform-data 才放行。集群不可达(全新容器)时自动放行。
+#   kube-system/registry-pvc 受保护但不算平台数据, 不会单独阻断 --fresh。
+if [ "${FRESH}" = "1" ] && [ "${UPGRADE_OPERATOR}" != "1" ]; then
+    platform_data_guard "${DESTROY_PLATFORM_DATA}" || exit $?
+fi
+# --destroy-platform-data 必须贯穿到 ceph-cleanup(它可能由 k8s_deploy 的优雅覆盖间接调用,
+# 也可能由 02_ceph 模块/预检以子进程方式调用; 环境变量是其传递通道)。
+[ "${DESTROY_PLATFORM_DATA}" = "1" ] && export CEPH_CLEANUP_DELETE_PLATFORM_DATA=1
+
 # ★ SSH 免密提前就绪(2026-11-17 用户要求): 必须在**所有安装预检之前**完成 ——
 #   典型问题: Ceph 预检的磁盘检测要 SSH 到节点, 但原来 k8s_passwordless 在模块循环里,
 #   预检时还没有密钥, 只能回退节点密码并打印 "SSH 密钥不存在" 的误导性提示。

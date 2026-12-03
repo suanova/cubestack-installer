@@ -1008,12 +1008,52 @@ wipe_node_guarded() {   # <ip> <disks>
     wipe_node "${ip}" "${_joined}" "${_user}"
 }
 
+# ---------------- ⑥ 平台数据保护(防 --delete-cluster/--all 误删平台数据 PVC) ----------------
+# 背景: delete_cluster/stop_consumers 在 KEEP_PVCS=0 时会删 Bound 的 ceph PVC(触发 unmap),
+#   其中包含平台数据 PVC(cuberouter-postgres / cubepilot-api-data 等), 数据随 Ceph 一起销毁。
+#   未显式 --delete-platform-data 时, 检测到数据 PVC 直接退出 3, 不做任何修改;
+#   deploy-cluster --destroy-platform-data 通过环境变量 CEPH_CLEANUP_DELETE_PLATFORM_DATA=1 传播。
+#   判定用 --list-data(不含 kube-system/registry-pvc): registry-pvc 受保护但不算平台数据,
+#   不应单独阻断清理(其数据本就随 Ceph 重建)。
+_platform_data_guard_from_json() {  # <json-file> <allow:0|1>
+    local json_file="$1" allow="${2:-0}" protected _p _py
+    [ "${allow}" = "1" ] && return 0
+    # SCRIPT_DIR 在正式脚本中是 deployments/scripts(lib-common 定义);
+    # 测试单独 source 本函数时指向 tools/k8s —— 两处都兼容, 避免生产路径静默跳过。
+    _py="${SCRIPT_DIR}/platform-data-pvcs.py"
+    [ -f "${_py}" ] || _py="${SCRIPT_DIR}/tools/k8s/platform-data-pvcs.py"
+    protected="$(python3 "${_py}" --list-data < "${json_file}" 2>/dev/null || true)"
+    [ -n "${protected}" ] || return 0
+    err "检测到平台数据 PVC, 拒绝销毁 Ceph:"
+    printf '%s\n' "${protected}" | while IFS= read -r _p; do
+        [ -z "${_p}" ] && continue
+        err "  ${_p}"
+    done
+    err "  确认要删除平台数据请显式加 --delete-platform-data"
+    return 3
+}
+
+# 破坏性动作(delete-cluster/stop-consumers 非 keep-pvcs/all)前调用: 查询集群 PVC 并判定。
+# 集群不可达(查询失败)时放行 —— 与平台数据闸在全新容器上的行为一致, 由后续流程各自处理。
+_assert_platform_data_safe() {
+    [ "${DELETE_PLATFORM_DATA:-0}" = "1" ] && return 0
+    local tmp rc=0
+    tmp="$(mktemp)"
+    if ! SSH_N "${K}" get pvc -A -o json > "${tmp}" 2>/dev/null; then
+        rm -f "${tmp}"; return 0
+    fi
+    _platform_data_guard_from_json "${tmp}" "${DELETE_PLATFORM_DATA:-0}" || rc=$?
+    rm -f "${tmp}"
+    return "${rc}"
+}
+
 # ---------------- main ----------------
 ACTION=""
 WIPE_IP=""
 WIPE_DISKS=""
 FORCE=0
 KEEP_PVCS=0
+DELETE_PLATFORM_DATA="${CEPH_CLEANUP_DELETE_PLATFORM_DATA:-0}"
 usage() {
     cat <<'USAGE'
 用法:
@@ -1024,15 +1064,18 @@ usage() {
   ceph-cleanup.sh --all                                # 全流程: 删集群(若在) + 清理判为 Ceph 占用的盘
   ceph-cleanup.sh --wipe-node <ip> --disks "/dev/vdb,/dev/vdc" [--force]
                                                        # 显式清指定盘(默认拒绝清在用/混合盘)
+  --delete-platform-data                               # 危险: 允许 --delete-cluster/--all 删除平台数据 PVC
 说明: 判定"哪些盘是 Ceph 盘"由 ceph-disk-classify.py 统一给出(强证据: bluestore 签名 /
       ceph 分区 GUID 或分区名 / ceph-* LVM 卷); 挂载中、非 ceph 文件系统、非 ceph LVM、
       系统盘一律不碰。混合盘(同盘既有 Ceph 又有别的数据)只报告, 需人工处理。
 退出码(--wipe-node): 0=成功; 1=擦除执行失败; 2=分类/存活集群护栏拒绝或无法确认(未擦任何盘)
+      平台数据保护(--delete-cluster/--all/非 --keep-pvcs 的 --stop-consumers): 3=检测到数据 PVC, 未做修改
 环境变量:
   CEPH_CLEANUP_FORCE_RECHECK_SECONDS=30   # 强制删除后的复查窗口(秒); 仍残留则拒绝继续
   CEPH_CLEANUP_CLUSTER_FORCE_GONE_SECONDS=60  # 强制删 CephCluster 后的复查窗口(秒); 仍存在则失败
   CEPH_CLEANUP_ALLOW_UNSAFE_UNMAP=1       # 危险: 卷未确认清理时仍继续删 nodeplugin/CephCluster/擦盘
   CEPH_CLEANUP_ALLOW_LIVE=1               # 危险: 集群内仍有 internal CephCluster 时仍允许 --wipe-node/--wipe-disks
+  CEPH_CLEANUP_DELETE_PLATFORM_DATA=1     # 等价 --delete-platform-data(deploy-cluster --destroy-platform-data 传递通道)
 USAGE
 }
 while [ $# -gt 0 ]; do
@@ -1046,6 +1089,7 @@ while [ $# -gt 0 ]; do
         --disks)          WIPE_DISKS="${2:-}"; shift 2 ;;
         --force)          FORCE=1; shift ;;
         --keep-pvcs)      KEEP_PVCS=1; shift ;;
+        --delete-platform-data) DELETE_PLATFORM_DATA=1; shift ;;
         -h|--help)        usage; exit 0 ;;
         *) err "未知参数: $1"; usage; exit 1 ;;
     esac
@@ -1055,10 +1099,15 @@ case "${ACTION}" in
     list)           list_plan ;;
     # ★ 删集群/全流程路径强制默认行为(KEEP_PVCS=0): 保留模式仅 --stop-consumers 有意义
     #   (集群保留时无需 unmap; 删集群路径必须先 unmap, 否则回到 09-05 事故路径)
-    delete-cluster) KEEP_PVCS=0; delete_cluster ;;
-    stop-consumers) stop_consumers ;;
+    # ★ 平台数据保护: 破坏性分支在**任何删除动作之前**判定; 检测到数据 PVC 且未显式
+    #   --delete-platform-data(或环境变量传播)时退出 3, 不做任何修改。
+    delete-cluster) KEEP_PVCS=0; _assert_platform_data_safe || exit $?; delete_cluster ;;
+    # stop-consumers 默认也会删 Bound 的 ceph PVC(除非 --keep-pvcs); 同样保护数据面。
+    stop-consumers)
+        [ "${KEEP_PVCS}" = "1" ] || _assert_platform_data_safe || exit $?
+        stop_consumers ;;
     wipe-disks)     _live_cluster_guard || exit $?; wipe_ceph_disks_all_nodes ;;
-    all)            KEEP_PVCS=0; cleanup_all ;;
+    all)            KEEP_PVCS=0; _assert_platform_data_safe || exit $?; cleanup_all ;;
     wipe-node)
         [ -n "${WIPE_IP}" ] && [ -n "${WIPE_DISKS}" ] \
             || { err "用法: $0 --wipe-node <ip> --disks \"/dev/vdb,/dev/vdc\" [--force]"; exit 1; }
