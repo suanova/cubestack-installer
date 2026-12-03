@@ -5,7 +5,7 @@
 输出:
   --list-data          每行 ns/name
   --list-protected     每行 ns/name (含 kube-system/registry-pvc)
-  --list-data-json     TSV: ns, name, storageClassName, accessModes, size, phase
+  --list-data-json     | 分隔: ns, name, storageClassName, accessModes, size, phase
 """
 import argparse
 import json
@@ -74,7 +74,7 @@ def main() -> int:
             am = ",".join(spec.get("accessModes") or [])
             size = ((spec.get("resources") or {}).get("requests") or {}).get("storage") or ""
             phase = status.get("phase") or ""
-            print("\t".join((ns, name, sc, am, size, phase)))
+            print("|".join((ns, name, sc, am, size, phase)))
     return 0
 
 

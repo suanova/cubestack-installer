@@ -12,7 +12,7 @@ cat > "${TMP}/pvc.json" <<'JSON'
  {"metadata":{"namespace":"cubestack-system","name":"cuberouter-postgres-1","labels":{}}},
  {"metadata":{"namespace":"cubestack-system","name":"cuberouter-redis-0","labels":{}}},
  {"metadata":{"namespace":"cubestack-system","name":"cubepilot-api-data","labels":{}}},
- {"metadata":{"namespace":"cubestack-system","name":"app-cache","labels":{"cubestack.io/data":"true"}}},
+ {"metadata":{"namespace":"cubestack-system","name":"app-cache","labels":{"cubestack.io/data":"true"}},"spec":{"accessModes":["ReadWriteOnce"],"resources":{"requests":{"storage":"10Gi"}}},"status":{"phase":"Bound"}},
  {"metadata":{"namespace":"kube-system","name":"registry-pvc","labels":{"cubestack.io/data":"true"}}},
  {"metadata":{"namespace":"default","name":"scratch","labels":{}}}
 ]}
@@ -37,6 +37,8 @@ kube-system/registry-pvc" \
 
 echo "== JSON 明细(ns,name,sc,accessModes,size,phase) =="
 chk "普通 PVC 不是数据" "" "$(python3 "${PY}" --list-data-json < "${TMP}/pvc.json" | grep scratch || true)"
-chk "字段数" "6" "$(python3 "${PY}" --list-data-json < "${TMP}/pvc.json" | head -1 | awk -F'\t' '{print NF}')"
+chk "字段数" "6" "$(python3 "${PY}" --list-data-json < "${TMP}/pvc.json" | head -1 | awk -F'|' '{print NF}')"
+chk "空 SC 明细" "cubestack-system|app-cache||ReadWriteOnce|10Gi|Bound" \
+  "$(python3 "${PY}" --list-data-json < "${TMP}/pvc.json" | grep '^cubestack-system|app-cache|' || true)"
 
 exit "${fail}"

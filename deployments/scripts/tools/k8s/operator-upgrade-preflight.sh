@@ -179,7 +179,7 @@ LIVE_STORAGE="$(printf '%s' "${CSC_JSON}" | csc_storage_fields)" \
     || run_err "解析 CSC 存储字段失败"
 IFS='|' read -r LIVE_PG_SC LIVE_PG_SIZE LIVE_REDIS_SC LIVE_REDIS_SIZE <<<"${LIVE_STORAGE}" || true
 
-while IFS=$'\t' read -r ns name sc am size phase; do
+while IFS='|' read -r ns name sc am size phase; do
     [ -n "${name}" ] || continue
     [ "${phase}" = "Bound" ] || blocked "数据 PVC 未 Bound: ${ns}/${name} (${phase})"
     if [ -z "${sc}" ]; then
