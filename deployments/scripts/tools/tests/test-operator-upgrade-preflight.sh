@@ -13,6 +13,8 @@ chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAI
 sed -n '/^image_major() {/,/^}/p' "${TOOL}" > "${TMP}/fn.sh"
 sed -n '/^db_major_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 sed -n '/^storage_change_blockers() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^backup_err() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
+sed -n '/^csc_storage_fields() {/,/^}/p' "${TOOL}" >> "${TMP}/fn.sh"
 cat > "${TMP}/stub.sh" <<'EOS'
 err() { echo "ERR $*" >&2; }
 warn() { echo "WARN $*" >&2; }
@@ -46,5 +48,14 @@ out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-ephemeral 10Gi 20
 chk "扩容 rc=0" "0" "${rc}"
 out="$(run storage_change_blockers ceph-rbd-ephemeral ceph-rbd-durable 10Gi 10Gi ReadWriteOnce ReadWriteOnce true 2>&1)"; rc=$?
 chk "显式接受存储变更 rc=0" "0" "${rc}"
+
+echo "== 备份能力/ CSC 存储字段 =="
+run backup_err "备份能力不足" >/dev/null 2>&1; rc=$?
+chk "backup_err rc=4" "4" "${rc}"
+_csc='{"items":[{"spec":{"components":{"cuberouter":{"values":{"postgresql":{"storageClassName":"ceph-rbd-durable","storage":"10Gi"},"redis":{"persistence":{"storageClassName":"ceph-rbd-durable","size":"5Gi"}}}}}}}]}'
+chk "csc storage fields" "ceph-rbd-durable|10Gi|ceph-rbd-durable|5Gi" \
+  "$(printf '%s' "${_csc}" | run csc_storage_fields)"
+chk "csc storage fields {}" "" "$(printf '%s' '{}' | run csc_storage_fields)"
+chk "csc storage fields items[]" "" "$(printf '%s' '{"items":[]}' | run csc_storage_fields)"
 
 exit "${fail}"

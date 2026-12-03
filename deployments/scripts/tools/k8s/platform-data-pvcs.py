@@ -23,6 +23,9 @@ def is_data(pvc: dict) -> bool:
     meta = pvc.get("metadata") or {}
     name = meta.get("name") or ""
     labels = meta.get("labels") or {}
+    # registry-pvc 是基础设施 PVC, 即使被误打数据标签也不能进入数据分类。
+    if meta.get("namespace") == "kube-system" and name == "registry-pvc":
+        return False
     if labels.get("cubestack.io/data") == "true":
         return True
     return any(p.match(name) for p in NAME_PATTERNS)

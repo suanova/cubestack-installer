@@ -13,7 +13,7 @@ cat > "${TMP}/pvc.json" <<'JSON'
  {"metadata":{"namespace":"cubestack-system","name":"cuberouter-redis-0","labels":{}}},
  {"metadata":{"namespace":"cubestack-system","name":"cubepilot-api-data","labels":{}}},
  {"metadata":{"namespace":"cubestack-system","name":"app-cache","labels":{"cubestack.io/data":"true"}}},
- {"metadata":{"namespace":"kube-system","name":"registry-pvc","labels":{}}},
+ {"metadata":{"namespace":"kube-system","name":"registry-pvc","labels":{"cubestack.io/data":"true"}}},
  {"metadata":{"namespace":"default","name":"scratch","labels":{}}}
 ]}
 JSON
