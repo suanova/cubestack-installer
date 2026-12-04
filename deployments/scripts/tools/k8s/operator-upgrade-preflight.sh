@@ -6,9 +6,10 @@
 # ============================================================
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# 注意: lib-common.sh 会设置 SCRIPT_DIR=deployments/scripts，必须用独立变量保存本工具目录。
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib-common.sh
-source "${SCRIPT_DIR}/../../lib-common.sh"
+source "${TOOL_DIR}/../../lib-common.sh"
 load_config
 
 FROM=""; TO=""; BACKUP_DIR=""
@@ -319,7 +320,9 @@ CORE_CRDS=(
     redisreplications.redis.redis.opstreelabs.in
 )
 for crd in "${CORE_CRDS[@]}"; do
-    est="$(SSH "${K}" get crd "${crd}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null || true)"
+    # 用本地 kubectl(上一段 sync_kubeconfig 已就绪): jsonpath 含 `?(@...)`，
+    # 经 SSH 远端 shell 会被拆成未加引号的括号 → syntax error，永远读不到 Established。
+    est="$(kubectl get crd "${crd}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null || true)"
     [ "${est}" = "True" ] || blocked "CRD 未 Established: ${crd}"
 done
 
@@ -335,7 +338,7 @@ done < <(find "${_work}" -type f -path '*/crds/*.yaml' | sort)
 # ---- 存储 ----
 PVC_JSON="$(SSH "${K}" get pvc -A -o json 2>/dev/null || true)"
 [ -n "${PVC_JSON}" ] || blocked "无法读取 PVC 列表(kubectl get pvc -A 失败)"
-DATA_ROWS="$(printf '%s' "${PVC_JSON}" | python3 "${SCRIPT_DIR}/platform-data-pvcs.py" --list-data-json)" \
+DATA_ROWS="$(printf '%s' "${PVC_JSON}" | python3 "${TOOL_DIR}/platform-data-pvcs.py" --list-data-json)" \
     || run_err "PVC 分类器执行失败"
 LIVE_STORAGE="$(printf '%s' "${CSC_JSON}" | csc_storage_fields)" \
     || run_err "解析 CSC 存储字段失败"

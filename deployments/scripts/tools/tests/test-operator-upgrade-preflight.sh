@@ -213,4 +213,10 @@ out="$(run require_upgrade_contract "${TMP}/mod-bad" 2>&1)"; rc=$?
 chk "契约版本不匹配 rc=2" "2" "${rc}"
 chk_contains "契约版本提示" "version=1" "${out}"
 
+echo "== 工具目录不被 lib-common 的 SCRIPT_DIR 覆盖 =="
+grep -q 'TOOL_DIR=.*BASH_SOURCE' "${TOOL}" \
+    && echo "  ok  TOOL_DIR 独立定义" || { echo "  FAIL 缺 TOOL_DIR"; fail=1; }
+grep -q '"${TOOL_DIR}/platform-data-pvcs.py"' "${TOOL}" \
+    && echo "  ok  分类器用 TOOL_DIR 定位" || { echo "  FAIL 分类器仍用 SCRIPT_DIR"; fail=1; }
+
 exit "${fail}"
