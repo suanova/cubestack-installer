@@ -29,6 +29,65 @@
 - 目标版本树内 `offline-files/release.env`、`release.yaml`、operator chart 与
   `cuberouter-chart.tgz` 齐全（后者用于读取目标存储值）。
 
+## 检查是否有新 snapshot/daily
+
+只读检查目标版本树是否比集群当前版本更新，不备份、不预检、不调用 helm、不写集群：
+
+```bash
+# 人类可读输出（目标版本树默认取 OFFLINE_FILES_ROOT）
+sudo ./deploy-cluster.sh --check-upgrade
+
+# 用 --release 选择已物化的目标版本树
+sudo ./deploy-cluster.sh --check-upgrade --release 2.1-SNAPSHOT-20261202-a6cd2fd
+
+# 机器可读 JSON（stdout）与落盘
+sudo ./deploy-cluster.sh --check-upgrade-json
+sudo ./deploy-cluster.sh --check-upgrade-output /tmp/upgrade-check.json
+```
+
+**当前版本只从集群读取**，不读旧 offline-files（旧版本树/旧文件可能已删除）：
+
+1. `kubectl get csc -n <ns> -o json` → 必须恰好 1 个 CubeStackCluster；
+2. 取 `spec.releaseRef.name`；
+3. `kubectl -n <ns> get cm <ref> -o json` → `data["release.yaml"]`；
+4. 从该清单解析 `product` / `kind` / `line` / `created_at` / `operator.chart.version`。
+
+目标版本来自 `OFFLINE_FILES_ROOT/release.yaml` + `release.env` 的 `RELEASE_VERSION`，
+并检查目标树 `<树根>/modules/upgrade-contract` 是否存在且包含 `version=1`。
+检查只通过 SSH 在首个 master 上执行远端 kubectl，不依赖本机 kubeconfig/hosts 条目，
+也不需要版本树的 `modules/deploy.sh`。
+
+数据库 major 只做**报告**：读取活体 CNPG `spec.imageName` 与 RedisReplication
+`spec.kubernetesConfig.image`，与 `release.yaml` 的 `components.cuberouter.images`
+中 `postgresql` / `redis` tag 比较；major 变化会要求确认。存储/PVC/SC 不在本检查范围，
+由 `--upgrade-operator` 预检负责。
+
+| 退出码 | 状态 | 含义 |
+|---|---|---|
+| 0 | `CURRENT` | 当前 product 与目标 product 相同 |
+| 10 | `UPGRADE_AVAILABLE` | 同一 release line，目标版本更新（无 DB major 变化） |
+| 2 | `BLOCKED` | 目标 `release.yaml` 缺失/非法、目标版本更旧、目标树缺少有效 `upgrade-contract`、`--to-release` 与 `release.env` 不一致 |
+| 3 | `NEEDS_CONFIRMATION` | 跨 release line、当前版本未知（无 CSC / 无 `releaseRef` / ConfigMap 不可读）、DB major 变化 |
+| 5 | `ERROR` | 运行错误（SSH/集群查询/JSON 或 YAML 解析） |
+
+`--check-upgrade` 与部署/计划选择参数互斥：`--fresh`、`--with-k8s`、`--with-scale`、
+`--phase`、`--only`、`--enable`、`--skip`、`--steps`、`--list`、`--list-steps`
+以及 `--upgrade-operator`/`--upgrade-dry-run` 均报错退出 1；
+允许与 `--release` / `--to-release` 组合。JSON 结构：
+
+```json
+{"status":"UPGRADE_AVAILABLE","exitCode":10,
+ "current":{"product":"2.1-SNAPSHOT-20261201-aaa","kind":"snapshot","line":"2.1",
+            "createdAt":"2026-12-01T00:00:00+00:00","operatorChart":"2.1.0-shaaaaaaa",
+            "source":"csc-releaseRef"},
+ "target":{"product":"2.1-SNAPSHOT-20261202-bbb","kind":"snapshot","line":"2.1",
+           "createdAt":"2026-12-02T00:00:00+00:00","operatorChart":"2.1.0-shabbbbbb",
+           "contract":true},
+ "reasons":["目标版本同 line(2.1)且更新: 2.1-SNAPSHOT-20261201-aaa -> 2.1-SNAPSHOT-20261202-bbb"],
+ "db":{"postgresql":{"live":"...postgresql:16.15-system-trixie","target":"16.16-system-trixie"},
+       "redis":{"live":"...redis:v7.4.11","target":"v7.4.12"}}}
+```
+
 ## 标准流程
 
 ```bash

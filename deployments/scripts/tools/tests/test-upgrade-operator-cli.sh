@@ -94,4 +94,19 @@ else
     echo "  FAIL 预检块应在 ensure_cluster_access 之后(pf=${_pf_line:-?} ea=${_ea_line:-?})"; fail=1
 fi
 
+echo "== ⑧ --check-upgrade 只读检查门禁(与部署/计划选择互斥) =="
+out="$(run --check-upgrade --fresh 2>&1)"; rc=$?
+chk "--check-upgrade --fresh rc=1" "1" "${rc}"
+chk_contains "--fresh 互斥提示" "互斥" "${out}"
+out="$(run --check-upgrade --list 2>&1)"; rc=$?
+chk "--check-upgrade --list rc=1" "1" "${rc}"
+chk_contains "--list 拒绝提示" "不接受 --list" "${out}"
+out="$(run --check-upgrade --list-steps 2>&1)"; rc=$?
+chk "--check-upgrade --list-steps rc=1" "1" "${rc}"
+out="$(run --check-upgrade --steps verify 2>&1)"; rc=$?
+chk "--check-upgrade --steps rc=1" "1" "${rc}"
+chk_contains "--steps 拒绝提示" "不接受 --steps" "${out}"
+out="$(run --check-upgrade --enable metax_gpu 2>&1)"; rc=$?
+chk "--check-upgrade --enable rc=1" "1" "${rc}"
+
 exit "${fail}"
