@@ -4099,6 +4099,175 @@ init_remote_kubectl() {
     return 0
 }
 
+# ---------------- 版本树私有平台模块定位(通用) ----------------
+# platform_release_modules_dir
+# 输出一个可用的版本树 modules 目录(必须存在 deploy.sh):
+#   ① 显式 CUBESTACK_PLATFORM_MODULES_DIR(模块框架发现版本树时导出)
+#   ② 版本树布局 `<offline-files 父目录>/modules`
+#   ③ 源码树 ${REPO_ROOT}/deployments/modules(开发布局)
+# 纯只读; 找不到返回 1, 由调用方决定阻断或回退通用路径。
+platform_release_modules_dir() {
+    local _d=""
+    if [ -n "${CUBESTACK_PLATFORM_MODULES_DIR:-}" ] \
+       && [ -f "${CUBESTACK_PLATFORM_MODULES_DIR}/deploy.sh" ]; then
+        printf '%s\n' "${CUBESTACK_PLATFORM_MODULES_DIR}"
+        return 0
+    fi
+    if [ -n "${OFFLINE_FILES_ROOT:-}" ]; then
+        _d="$(dirname "${OFFLINE_FILES_ROOT%/}")/modules"
+        if [ -f "${_d}/deploy.sh" ]; then
+            (cd "${_d}" && pwd) 2>/dev/null || printf '%s\n' "${_d}"
+            return 0
+        fi
+    fi
+    _d="${REPO_ROOT}/deployments/modules"
+    [ -f "${_d}/deploy.sh" ] && { printf '%s\n' "${_d}"; return 0; }
+    return 1
+}
+
+# 调用版本树(release)自包含数据守卫 `deploy.sh --check-platform-data`。
+# 返回: 0=无平台数据; 3=仍有平台数据; 其他=不可用/无法判定(调用方回退通用闸)。
+# release 工具只通过 env 接收配置; 明确传配置/离线根/SSH 运行时覆盖。
+_platform_release_data_check() {  # <modules-dir>
+    local _dir="$1" _rc=0
+    [ -f "${_dir}/deploy.sh" ] || return 1
+    (
+        cd "${_dir}" || exit 1
+        export CLUSTER_CONF CLUSTER_DEFAULTS_CONF
+        export CUBESTACK_OFFLINE_ROOT="${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
+        export OFFLINE_FILES_ROOT
+        [ -n "${SSH_KEY_DIR:-}" ] && export SSH_KEY_DIR
+        [ -n "${SSH_KEY_NAME:-}" ] && export SSH_KEY_NAME
+        [ -n "${CUBESTACK_SSH_KEY_DIR:-}" ] && export CUBESTACK_SSH_KEY_DIR
+        [ -n "${CUBESTACK_SSH_KEY_NAME:-}" ] && export CUBESTACK_SSH_KEY_NAME
+        bash "${_dir}/deploy.sh" --check-platform-data
+    ) || _rc=$?
+    return "${_rc}"
+}
+
+# ---------------- 平台数据闸(--fresh/破坏性覆盖) ----------------
+# platform_data_guard <allow_destroy:0|1>
+# 返回: 0=可继续; 3=检测到平台数据 PVC/平台 CR, 或集群已存在但无法确认(未做任何修改)
+# 说明: 仅在"没有可保护的集群"时返回 0: SSH 不可达, 或远端无 /etc/kubernetes/admin.conf
+#   (K8s 尚未部署, 全新容器/首装正常路径)。集群已存在(admin.conf 在)后, PVC/CSC 查询失败、
+#   分类器缺失/失败一律 fail-closed 返回 3 —— 绝不能把"查不到"当成"没有数据"。
+#   远程查询均带 timeout。
+#   · 优先调用版本树自包含守卫 deploy.sh --check-platform-data(release 组件感知):
+#     rc3 阻断; rc0 继续; rc2/5 无法判定时回退下方通用闸并告警。
+#   · 通用闸判定用 platform-data-pvcs.py --list-data: 只认 label `cubestack.io/data=true`
+#     (kube-system/registry-pvc 受保护但**不算**平台数据, 不应单独阻断 --fresh), 外加
+#     CubeStackCluster 数量。组件名规则由 release 维护, installer 不再硬编码。
+#   · 测试注入(PLATFORM_DATA_PVC_JSON / PLATFORM_CSC_JSON / PLATFORM_DATA_PVCS_PY)
+#     仅在 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 时生效; 生产环境设置这些变量无效。
+platform_data_guard() {
+    local allow="${1:-0}" json="" csc_json="" protected="" csc_count="" _py _csc_out _csc_rc=0
+    local _rel_dir="" _rel_rc=0
+    [ "${allow}" = "1" ] && return 0
+    # 版本树可用 → 先交给 release 组件感知守卫(增强): rc3 立即阻断;
+    # rc0 不能跳过通用闸 —— 通用 label/registry + CSC 计数规则必须始终执行。
+    if _rel_dir="$(platform_release_modules_dir)"; then
+        _rel_rc=0
+        _platform_release_data_check "${_rel_dir}" || _rel_rc=$?
+        case "${_rel_rc}" in
+            0) : ;;
+            3)
+                err "检测到平台数据(release 守卫拒绝破坏性操作; 未做任何修改)"
+                err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+                err "  确认要销毁这些数据请显式加: --destroy-platform-data"
+                return 3
+                ;;
+            *)
+                warn "release 平台数据守卫无法判定(rc=${_rel_rc}); 回退通用 PVC/CSC 检查"
+                ;;
+        esac
+    fi
+    if [ "${CUBESTACK_PLATFORM_DATA_GUARD_TEST:-0}" = "1" ]; then
+        # 测试注入: JSON 内容或 JSON 文件路径都接受(离线测试给的是文件路径)。
+        json="${PLATFORM_DATA_PVC_JSON:-}"
+        csc_json="${PLATFORM_CSC_JSON:-}"
+        if [ -n "${json}" ] && [ -f "${json}" ] && [ -r "${json}" ]; then
+            json="$(cat "${json}" 2>/dev/null || true)"
+        fi
+        if [ -n "${csc_json}" ] && [ -f "${csc_json}" ] && [ -r "${csc_json}" ]; then
+            csc_json="$(cat "${csc_json}" 2>/dev/null || true)"
+        fi
+    fi
+    if [ -z "${json}" ]; then
+        if ! init_remote_kubectl >/dev/null 2>&1; then
+            warn "platform_data_guard: 无法初始化远端 kubectl, 跳过数据 PVC 检测(集群不可达)"
+            return 0
+        fi
+        # 只有 SSH 本身不可达才放行; 可达后任何查询失败都 fail-closed。
+        if ! SSH true >/dev/null 2>&1; then
+            warn "platform_data_guard: 集群 SSH 不可达, 跳过数据 PVC 检测(新容器/首次覆盖安装场景)"
+            return 0
+        fi
+        # 远端没有 admin.conf = K8s 尚未部署(全新集群/新容器首装): 不存在可查询的集群,
+        # --fresh 重建基座是正常路径 → 放行。集群已部署但 API 不通仍走下面 fail-closed。
+        if ! SSH "timeout 10 test -f /etc/kubernetes/admin.conf" >/dev/null 2>&1; then
+            warn "platform_data_guard: 远端无 /etc/kubernetes/admin.conf(K8s 尚未部署), 跳过数据 PVC 检测"
+            return 0
+        fi
+        if ! json="$(SSH "timeout 30 ${K} get pvc -A -o json" 2>/dev/null)"; then
+            err "platform_data_guard: SSH 可达但查询 PVC 失败 —— 无法确认平台数据, 拒绝 --fresh(未做任何修改)"
+            err "  请排查集群 API/SSH 后重试; 确认要销毁平台数据请显式加: --destroy-platform-data"
+            return 3
+        fi
+        if [ -z "${json}" ]; then
+            err "platform_data_guard: PVC 查询返回空 —— 无法确认平台数据, 拒绝 --fresh(未做任何修改)"
+            err "  请排查集群 API 后重试; 确认要销毁平台数据请显式加: --destroy-platform-data"
+            return 3
+        fi
+        # CSC 查询: CRD 不存在 = 集群内不可能有 CSC(等价 0, 全新 K8s 常见); 其它失败 → 无法确认 → 3。
+        _csc_out="$(SSH "timeout 30 ${K} get csc -A -o json" 2>&1)" || _csc_rc=$?
+        if [ "${_csc_rc}" -ne 0 ]; then
+            case "${_csc_out}" in
+                *"doesn't have a resource type"*|*"could not find the requested resource"*) csc_json='{"items":[]}' ;;
+                *)
+                    err "platform_data_guard: SSH 可达但查询 CubeStackCluster 失败 —— 无法确认平台实例, 拒绝 --fresh(未做任何修改)"
+                    err "  请排查集群 API/CRD 后重试; 确认要销毁平台数据请显式加: --destroy-platform-data"
+                    return 3
+                    ;;
+            esac
+        else
+            csc_json="${_csc_out}"
+        fi
+    fi
+    # 测试只注入 PVC 时缺省视为无 CSC。
+    [ -n "${csc_json}" ] || csc_json='{"items":[]}'
+    # 分类器缺失/执行失败 → fail-closed(不能把"分类不了"当成"没有数据")。
+    _py="${SCRIPT_DIR}/tools/k8s/platform-data-pvcs.py"
+    if [ "${CUBESTACK_PLATFORM_DATA_GUARD_TEST:-0}" = "1" ] && [ -n "${PLATFORM_DATA_PVCS_PY:-}" ]; then
+        _py="${PLATFORM_DATA_PVCS_PY}"
+    fi
+    if [ ! -f "${_py}" ]; then
+        err "platform_data_guard: 缺少 PVC 分类器 ${_py} —— 无法确认平台数据, 拒绝 --fresh(未做任何修改)"
+        err "  这是安装器文件缺失; 修复后重试, 或显式 --destroy-platform-data 承担数据销毁风险"
+        return 3
+    fi
+    if ! protected="$(printf '%s' "${json}" | python3 "${_py}" --list-data 2>/dev/null)"; then
+        err "platform_data_guard: PVC 分类器执行失败(${_py}) —— 无法确认平台数据, 拒绝 --fresh(未做任何修改)"
+        err "  请检查 PVC JSON/分类器; 确认要销毁平台数据请显式加: --destroy-platform-data"
+        return 3
+    fi
+    if ! csc_count="$(printf '%s' "${csc_json}" | python3 -c 'import json,sys; print(len(json.load(sys.stdin).get("items",[])))' 2>/dev/null)"; then
+        err "platform_data_guard: CubeStackCluster JSON 解析失败 —— 无法确认平台实例, 拒绝 --fresh(未做任何修改)"
+        err "  确认要销毁平台数据请显式加: --destroy-platform-data"
+        return 3
+    fi
+    case "${csc_count}" in ''|*[!0-9]*) csc_count=0 ;; esac
+    [ -n "${protected}" ] || [ "${csc_count}" -gt 0 ] || return 0
+    err "检测到平台实例/平台数据, 拒绝执行破坏性覆盖/清理:"
+    [ "${csc_count}" -gt 0 ] && err "  CubeStackCluster: ${csc_count} 个"
+    [ -n "${protected}" ] && printf '%s\n' "${protected}" | while IFS= read -r _p; do
+        [ -z "${_p}" ] && continue
+        err "  ${_p}"
+    done
+    err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+    err "  确认要销毁这些数据请显式加: --destroy-platform-data"
+    return 3
+}
+
 # ---------------- 删除 CRD: 先清残留 CR 的 finalizer, 有界等待, 最后摘 CRD finalizer ----------------
 # 背景(2026-10-23 C 集群实机): 平台卸载时组件控制器已先被删, CRD 下仍有 CR
 #   (default/devenvironment test 带 ai.cubestack.io/dev-env-finalizer)。`kubectl delete crd`

@@ -247,7 +247,7 @@ fi
 #   certs.d/registry.cubestack.io:5000/hosts.toml(server=http://<master>:31148), 拉镜像正常;
 #   但 cubestack-operator 是在 **Pod 内**直接用 oci://<REGISTRY_DOMAIN>:5000/suanova/<chart>
 #   拉组件 chart, 不走 containerd 的 hosts.toml 改写。Pod 按 dns_etchosts 解析到首个 master IP
-#   的 5000, 而节点 5000 并未监听(只有 NodePort 31148) ⇒ cuberouter/cubepilot/
+#   的 5000, 而节点 5000 并未监听(只有 NodePort 31148) ⇒ 平台组件/
 #   cubestack-controller-manager 持续 Degraded("dial tcp <master>:5000: connection refused"),
 #   依赖它们的组件 Pod 不会创建; 镜像拉取链路本身不受影响, 所以症状只在 operator 侧出现。
 # 修复: 集群就绪后把 CoreDNS/nodelocaldns 的 hosts 里 registry 域名改指 **Service ClusterIP**
