@@ -32,8 +32,8 @@ cat > "${MODULES}/deploy.sh" <<'EOS'
 {
   printf 'args=%s\n' "$*"
   printf 'BACKUP_DIR=%s\n' "${CUBESTACK_UPGRADE_BACKUP_DIR:-}"
-  printf 'FROM=%s\n' "${CUBESTACK_UPGRADE_FROM_VERSION:-}"
   printf 'TO=%s\n' "${CUBESTACK_UPGRADE_TO_VERSION:-}"
+  printf 'ACCEPT_CROSS=%s\n' "${CUBESTACK_UPGRADE_ACCEPT_VERSION_CROSS:-<unset>}"
   printf 'STEPS=%s\n' "${CUBESTACK_PLATFORM_STEPS:-<unset>}"
   printf 'ACTION=%s\n' "${CUBESTACK_MODULE_ACTION:-}"
   printf 'OFFLINE=%s\n' "${CUBESTACK_OFFLINE_ROOT:-}"
@@ -155,6 +155,13 @@ CUBESTACK_PLATFORM_STEPS=upgrade_preflight FAKE_DEPLOY_RC=0 \
     run_priv --upgrade-operator --yes --no-verify-offline >/dev/null 2>&1; rc=$?
 chk "upgrade + steps rc=0" "0" "${rc}"
 chk_contains "显式 steps 透传" "--upgrade --steps upgrade_preflight" "$(dumpval args)"
+
+echo "== ⑨b --accept-version-cross 透传 env =="
+: > "${TMP}/dump.txt"
+CUBESTACK_OPERATOR_ENABLED=false FAKE_DEPLOY_RC=0 \
+    run_priv --upgrade-operator --yes --accept-version-cross --no-verify-offline >/dev/null 2>&1; rc=$?
+chk "accept-version-cross rc=0" "0" "${rc}"
+chk "accept-version-cross env" "true" "$(dumpval ACCEPT_CROSS)"
 
 echo "== ⑩ --check-upgrade 委托 release(参数/JSON/退出码) =="
 : > "${TMP}/dump.txt"
