@@ -162,7 +162,9 @@ $(_component_meta_list stub)
                         目标版本来自 OFFLINE_FILES_ROOT/release.yaml + release.env。
                         与 --fresh/--with-k8s/--with-scale/--phase/--only/--enable/--skip/
                         --steps/--list/--list-steps 互斥; 允许与 --release/--to-release 组合;
-                        也不能与 --upgrade-operator/--upgrade-dry-run 同时使用
+                        也不能与 --upgrade-operator/--upgrade-dry-run 同时使用, 且不接受
+                        --from-release/--backup-dir/--allow-db-major-upgrade/
+                        --accept-storage-change/--accept-config-drift/--destroy-platform-data
   --check-upgrade-json  同 --check-upgrade, 输出机器可读 JSON(隐含检查模式)
   --check-upgrade-output <file>  把 JSON 结果写入文件(隐含检查模式)
   --from-release <ver>  可选: 期望的当前版本(缺失时由 release 模块从 helm 读取)
@@ -302,8 +304,21 @@ if [ -n "${PROFILE_ARG:-}" ]; then
     export KUBESPRAY_PROFILE="${PROFILE_ARG}"
     vlog "  --profile ${PROFILE_ARG} → KUBESPRAY_PROFILE(本机 cluster.conf 不变)"
 fi
-# --release: 在 load_config 之前 export(load_config 以环境变量优先读 CUBESTACK_RELEASE)
-if [ -n "${RELEASE_ARG:-}" ]; then
+# --release: 非检查模式在 load_config 之前 export(load_config 以环境变量优先读 CUBESTACK_RELEASE)。
+# 检查模式只解析目标树位置, **不 export CUBESTACK_RELEASE**: release 模式会在 load_config 里
+# 对缺失/不完整的 release.env 硬退出(rc 1), 而检查契约要求这类目标树返回 2 + JSON。
+if [ "${CHECK_UPGRADE}" = "1" ]; then
+    export CUBESTACK_RELEASE_AUTO=false
+    _CHECK_OFFLINE_ROOT=""
+    _cu_release="${RELEASE_ARG:-${CUBESTACK_RELEASE:-}}"
+    unset CUBESTACK_RELEASE
+    if [ -n "${_cu_release}" ]; then
+        _CHECK_OFFLINE_ROOT="${CUBESTACK_RELEASE_ROOT:-${REPO_ROOT}/offline-releases}/${_cu_release}/offline-files"
+        export OFFLINE_FILES_ROOT="${_CHECK_OFFLINE_ROOT}"
+        vlog "  --release ${_cu_release} → OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT}(检查模式, 不做 release-mode 校验)"
+    fi
+    unset _cu_release
+elif [ -n "${RELEASE_ARG:-}" ]; then
     export CUBESTACK_RELEASE="${RELEASE_ARG}"
     vlog "  --release ${RELEASE_ARG} → CUBESTACK_RELEASE(本机 cluster.conf 不变)"
 fi
@@ -359,11 +374,19 @@ if [ "${CHECK_UPGRADE}" = "1" ]; then
     [ "${LIST_STEPS}" = "1" ] && { err "--check-upgrade 不接受 --list-steps"; _cu_err=1; }
     [ "${LIST}" = "1" ] && { err "--check-upgrade 不接受 --list"; _cu_err=1; }
     [ "${UPGRADE_OPERATOR}" = "1" ] && { err "--check-upgrade 与 --upgrade-operator/--upgrade-dry-run 互斥"; _cu_err=1; }
+    # 当前版本只从集群读取: 不接受 --from-release; 其余升级专用开关在检查模式下无意义,
+    # 明确拒绝而不是静默忽略(避免用户误以为检查会按这些开关判定)。
+    [ -n "${UPGRADE_FROM_RELEASE}" ] && { err "--check-upgrade 不接受 --from-release(当前版本只从集群读取)"; _cu_err=1; }
+    [ -n "${UPGRADE_BACKUP_DIR}" ] && { err "--check-upgrade 不接受 --backup-dir"; _cu_err=1; }
+    [ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && { err "--check-upgrade 不接受 --allow-db-major-upgrade(检查只报告 DB major)"; _cu_err=1; }
+    [ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && { err "--check-upgrade 不接受 --accept-storage-change(存储由预检负责)"; _cu_err=1; }
+    [ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && { err "--check-upgrade 不接受 --accept-config-drift"; _cu_err=1; }
+    [ "${DESTROY_PLATFORM_DATA}" = "1" ] && { err "--check-upgrade 不接受 --destroy-platform-data(检查模式只读)"; _cu_err=1; }
     [ "${_cu_err}" = "1" ] && exit 1
     unset _cu_err
 
     _cu_args=(
-        --offline-root "${OFFLINE_FILES_ROOT}"
+        --offline-root "${_CHECK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
         --namespace "${CUBESTACK_OPERATOR_NAMESPACE:-cubestack-system}"
     )
     [ -n "${UPGRADE_TO_RELEASE}" ] && _cu_args+=( --to-release "${UPGRADE_TO_RELEASE}" )

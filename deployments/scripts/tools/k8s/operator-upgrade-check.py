@@ -52,7 +52,6 @@ STATUS_BY_EXIT = {
 _GA_KINDS = {"ga", "release", "stable", "lts"}
 _PRE_KINDS = {"snapshot", "daily", "nightly", "rc", "alpha", "beta", "dev", "preview"}
 _PRODUCT_RE = re.compile(r"^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[-+](.+))?$")
-_RELEASE_ENV_RE = re.compile(r"^[ \t]*RELEASE_VERSION[ \t]*=[ \t]*(.*)$")
 _DATE_RE = re.compile(r"(?<!\d)(\d{8})(?!\d)")
 
 
@@ -271,10 +270,11 @@ def image_major(ref: str) -> str:
     return match.group(1) if match else ""
 
 
-def _read_release_version(path: str) -> str:
+def _read_env_value(path: str, key: str) -> str:
+    pattern = re.compile(r"^[ \t]*" + re.escape(key) + r"[ \t]*=[ \t]*(.*)$")
     with open(path, encoding="utf-8") as fh:
         for line in fh:
-            match = _RELEASE_ENV_RE.match(line)
+            match = pattern.match(line)
             if not match:
                 continue
             value = match.group(1).strip()
@@ -284,6 +284,10 @@ def _read_release_version(path: str) -> str:
                 value = value.split("#", 1)[0].strip()
             return value
     return ""
+
+
+def _read_release_version(path: str) -> str:
+    return _read_env_value(path, "RELEASE_VERSION")
 
 
 def read_contract(modules_dir: str):
@@ -303,18 +307,38 @@ def read_contract(modules_dir: str):
     return False, f"目标版本树未实现 Phase 1 upgrade 契约: {marker} 缺少 version=1"
 
 
-def target_images(doc: dict) -> dict:
-    images = (((doc.get("components") or {}).get("cuberouter") or {}).get("images") or [])
-    tags = {}
+def target_images(doc):
+    """Return (tags, problems). Malformed shapes are target-blocking problems."""
+    tags = tags_empty()
+    problems = []
+    if not isinstance(doc, dict):
+        return tags, ["目标 release.yaml 不是 YAML mapping"]
+    components = doc.get("components")
+    if components is None:
+        return tags, problems
+    if not isinstance(components, dict):
+        return tags, ["目标 release.yaml 的 components 不是 mapping"]
+    cuberouter = components.get("cuberouter")
+    if cuberouter is None:
+        return tags, problems
+    if not isinstance(cuberouter, dict):
+        return tags, ["目标 release.yaml 的 components.cuberouter 不是 mapping"]
+    images = cuberouter.get("images")
+    if images is None:
+        return tags, problems
     if not isinstance(images, list):
-        return tags
-    for entry in images:
+        return tags, ["目标 release.yaml 的 components.cuberouter.images 不是 list"]
+    for index, entry in enumerate(images):
         if not isinstance(entry, dict):
+            problems.append(
+                "目标 release.yaml 的 components.cuberouter.images"
+                f"[{index}] 不是 mapping"
+            )
             continue
         name = _text(entry.get("name"))
         if name in ("postgresql", "redis"):
             tags[name] = _text(entry.get("tag"))
-    return tags
+    return tags, problems
 
 
 def parse_target(manifest_path: str, env_path: str, modules_dir: str, to_release: str):
@@ -355,11 +379,13 @@ def parse_target(manifest_path: str, env_path: str, modules_dir: str, to_release
                 warnings.append("目标 release.yaml 缺少 kind")
 
     release_version = ""
+    kubespray_version = ""
     if not env_path or not os.path.isfile(env_path):
         blocked.append(f"目标 release.env 不存在: {env_path or '<未指定>'}")
     else:
         try:
             release_version = _read_release_version(env_path)
+            kubespray_version = _read_env_value(env_path, "KUBESPRAY_VERSION")
         except OSError as exc:
             blocked.append(f"目标 release.env 不可读: {env_path}({exc})")
         if not release_version:
@@ -368,6 +394,11 @@ def parse_target(manifest_path: str, env_path: str, modules_dir: str, to_release
             warnings.append(
                 f"release.yaml product({target['product']}) 与 release.env "
                 f"RELEASE_VERSION({release_version}) 不一致; 以 release.yaml 为准"
+            )
+        if not kubespray_version:
+            blocked.append(
+                f"目标 release.env 缺少 KUBESPRAY_VERSION: {env_path}"
+                "(目标版本树不完整)"
             )
 
     if to_release:
@@ -384,7 +415,11 @@ def parse_target(manifest_path: str, env_path: str, modules_dir: str, to_release
     if contract_reason:
         blocked.append(contract_reason)
 
-    tags = target_images(doc) if isinstance(doc, dict) else tags_empty()
+    if doc is None:
+        tags = tags_empty()
+    else:
+        tags, image_problems = target_images(doc)
+        blocked.extend(image_problems)
     return target, tags, blocked, warnings
 
 

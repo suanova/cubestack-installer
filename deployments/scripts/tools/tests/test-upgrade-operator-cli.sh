@@ -108,5 +108,10 @@ chk "--check-upgrade --steps rc=1" "1" "${rc}"
 chk_contains "--steps 拒绝提示" "不接受 --steps" "${out}"
 out="$(run --check-upgrade --enable metax_gpu 2>&1)"; rc=$?
 chk "--check-upgrade --enable rc=1" "1" "${rc}"
+out="$(run --check-upgrade --from-release 2.0.0 2>&1)"; rc=$?
+chk "--check-upgrade --from-release rc=1" "1" "${rc}"
+chk_contains "--from-release 拒绝提示" "不接受 --from-release" "${out}"
+out="$(run --check-upgrade --destroy-platform-data 2>&1)"; rc=$?
+chk "--check-upgrade --destroy-platform-data rc=1" "1" "${rc}"
 
 exit "${fail}"

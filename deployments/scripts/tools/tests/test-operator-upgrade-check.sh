@@ -36,9 +36,10 @@ print(value if not isinstance(value, bool) else ("true" if value else "false"))'
 TREE="${TMP}/tree"
 OFFLINE="${TREE}/offline-files"
 MODULES="${TREE}/modules"
+REL_ROOT="${TMP}/releases"
 FIX="${TMP}/fixtures"
 BIN="${TMP}/bin"
-mkdir -p "${OFFLINE}" "${MODULES}" "${FIX}" "${BIN}" "${TMP}/home"
+mkdir -p "${OFFLINE}" "${MODULES}" "${REL_ROOT}" "${FIX}" "${BIN}" "${TMP}/home"
 printf 'version=1\n' > "${MODULES}/upgrade-contract"
 
 cat > "${TMP}/cluster.conf" <<'EOF'
@@ -53,6 +54,7 @@ cat > "${BIN}/ssh" <<'EOS'
 #!/bin/bash
 all="$*"
 fix="${FIXTURE_DIR:?}"
+printf '%s\n' "$all" >> "${fix}/ssh-args.log"
 if [ "${FAKE_SSH_FAIL_CSC:-0}" = "1" ] && [[ "$all" == *"get csc "* ]]; then
     echo "ssh: connect to host 10.0.0.11 port 22: Connection refused" >&2
     exit 255
@@ -174,7 +176,21 @@ run_deploy() {
     CLUSTER_CONF="${TMP}/cluster.conf" \
     CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
     OFFLINE_FILES_ROOT="${OFFLINE}" \
+    CUBESTACK_RELEASE_ROOT="${REL_ROOT}" \
     CUBESTACK_PLATFORM_MODULES_DIR="${MODULES}" \
+    CUBESTACK_OPERATOR_NAMESPACE=cubestack-system \
+    SSH_KEY_DIR="${TMP}/home" SSH_KEY_NAME=fake_key \
+    bash "${DEPLOY}" "$@"
+}
+
+run_deploy_release() {
+    PATH="${BIN}:${PATH}" \
+    HOME="${TMP}/home" \
+    FIXTURE_DIR="${FIX}" \
+    CLUSTER_CONF="${TMP}/cluster.conf" \
+    CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
+    OFFLINE_FILES_ROOT="${OFFLINE}" \
+    CUBESTACK_RELEASE_ROOT="${REL_ROOT}" \
     CUBESTACK_OPERATOR_NAMESPACE=cubestack-system \
     SSH_KEY_DIR="${TMP}/home" SSH_KEY_NAME=fake_key \
     bash "${DEPLOY}" "$@"
@@ -193,8 +209,11 @@ chk_contains "契约通过" "upgrade-contract: yes" "${out}"
 chk_contains "DB 报告" "postgresql: live=" "${out}"
 
 echo "== ② --json 输出机器 JSON(状态/退出码/字段) =="
+: > "${FIX}/ssh-args.log"
 json="$(run_tool --json 2>"${TMP}/err2")"; rc=$?
 chk "json rc=10" "10" "${rc}"
+chk "CSC 查询带 -n <ns>" "yes" "$(grep -q -- 'get csc -n cubestack-system' "${FIX}/ssh-args.log" && echo yes || echo no)"
+chk "ConfigMap 查询带 -n <ns>" "yes" "$(grep -q -- '-n cubestack-system get cm' "${FIX}/ssh-args.log" && echo yes || echo no)"
 chk "status" "UPGRADE_AVAILABLE" "$(printf '%s' "${json}" | json_field status)"
 chk "exitCode" "10" "$(printf '%s' "${json}" | json_field exitCode)"
 chk "current.product" "2.1-SNAPSHOT-20261201-aaa" "$(printf '%s' "${json}" | json_field current product)"
@@ -295,6 +314,30 @@ chk "非法 status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
 chk_contains "非法原因" "无法解析" "$(printf '%s' "${json}" | json_field reasons)"
 mv "${TMP}/release.yaml.bak" "${OFFLINE}/release.yaml"
 
+echo "== ⑫b 目标 YAML 结构非法 -> BLOCKED 2(不是 rc 5 traceback) =="
+python3 - "${OFFLINE}/release.yaml" <<'PY'
+import sys, yaml
+path = sys.argv[1]
+doc = yaml.safe_load(open(path, encoding="utf-8"))
+doc["components"] = []
+yaml.safe_dump(doc, open(path, "w", encoding="utf-8"), sort_keys=False)
+PY
+json="$(run_tool --json 2>/dev/null)"; rc=$?
+chk "components 非 mapping rc=2" "2" "${rc}"
+chk "components 非 mapping status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
+chk_contains "components 非 mapping 原因" "components 不是 mapping" "$(printf '%s' "${json}" | json_field reasons)"
+python3 - "${OFFLINE}/release.yaml" <<'PY'
+import sys, yaml
+path = sys.argv[1]
+doc = yaml.safe_load(open(path, encoding="utf-8"))
+doc["components"] = {"cuberouter": {"images": "not-a-list"}}
+yaml.safe_dump(doc, open(path, "w", encoding="utf-8"), sort_keys=False)
+PY
+json="$(run_tool --json 2>/dev/null)"; rc=$?
+chk "images 非 list rc=2" "2" "${rc}"
+chk_contains "images 非 list 原因" "images 不是 list" "$(printf '%s' "${json}" | json_field reasons)"
+write_target "2.1-SNAPSHOT-20261202-bbb" snapshot 2.1 "2026-12-02T00:00:00+00:00" 2.1.0-shabbbbbb
+
 echo "== ⑬ upgrade-contract 缺失/版本不符 -> BLOCKED (2) =="
 mv "${MODULES}/upgrade-contract" "${TMP}/upgrade-contract.bak"
 json="$(run_tool --json 2>/dev/null)"; rc=$?
@@ -322,8 +365,8 @@ write_current "2.1-SNAPSHOT-20261202-aaa" snapshot 2.1 "2026-12-02T03:00:00+00:0
 json="$(run_tool --json 2>/dev/null)"; rc=$?
 chk "created_at 更旧 rc=2" "2" "${rc}"
 
-echo "== ⑯ 旧 offline-files 不存在也要用集群 CSC 读取当前版本 =="
-# 目标树换到另一个目录, 原目录(旧版本树)删除; 当前版本仍应来自 fake ssh 的 ConfigMap。
+echo "== ⑯ 不依赖旧 offline-files: 当前版本仍从集群 CSC/ConfigMap 读取 =="
+# 目标树换到另一个目录, 原目录不再作为目标树(仅绕过, 不删除); 当前版本仍应来自 fake ssh。
 mkdir -p "${TMP}/target-only"
 cp "${OFFLINE}/release.yaml" "${OFFLINE}/release.env" "${TMP}/target-only/"
 cp -r "${MODULES}" "${TMP}/target-modules"
@@ -346,6 +389,14 @@ chk_contains "--list 报错" "不接受 --list" "${out}"
 out="$(run_deploy --check-upgrade --steps verify 2>&1)"; rc=$?
 chk "--steps rc=1" "1" "${rc}"
 chk_contains "--steps 报错" "不接受 --steps" "${out}"
+out="$(run_deploy --check-upgrade --from-release 2.0.0 2>&1)"; rc=$?
+chk "--from-release rc=1" "1" "${rc}"
+chk_contains "--from-release 报错" "不接受 --from-release" "${out}"
+out="$(run_deploy --check-upgrade --allow-db-major-upgrade 2>&1)"; rc=$?
+chk "--allow-db-major-upgrade rc=1" "1" "${rc}"
+out="$(run_deploy --check-upgrade --destroy-platform-data 2>&1)"; rc=$?
+chk "--destroy-platform-data rc=1" "1" "${rc}"
+chk_contains "--destroy-platform-data 报错" "不接受 --destroy-platform-data" "${out}"
 
 echo "== ⑱ 检查模式不要求版本树 modules/deploy.sh =="
 rm -rf "${TMP}/target-modules"
@@ -356,6 +407,52 @@ out="$(run_tool 2>&1)"; rc=$?
 chk "无 deploy.sh 仍可检查 rc=10" "10" "${rc}"
 chk_contains "仍输出状态" "UPGRADE_AVAILABLE" "${out}"
 OFFLINE="${OLD_OFFLINE}"; MODULES="${TREE}/modules"
+
+echo "== ⑲ 目标 release.env 缺 KUBESPRAY_VERSION -> BLOCKED 2 + JSON =="
+write_current "2.1-SNAPSHOT-20261201-aaa" snapshot 2.1 "2026-12-01T00:00:00+00:00" 2.1.0-shaaaaaaa
+write_target "2.1-SNAPSHOT-20261202-bbb" snapshot 2.1 "2026-12-02T00:00:00+00:00" 2.1.0-shabbbbbb
+cp "${OFFLINE}/release.env" "${TMP}/release.env.full"
+grep -v '^KUBESPRAY_VERSION=' "${TMP}/release.env.full" > "${OFFLINE}/release.env"
+json="$(run_tool --json 2>/dev/null)"; rc=$?
+chk "tool 缺 KUBESPRAY_VERSION rc=2" "2" "${rc}"
+chk "tool 缺 KUBESPRAY_VERSION status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
+chk_contains "tool 缺 KUBESPRAY_VERSION 原因" "缺少 KUBESPRAY_VERSION" "$(printf '%s' "${json}" | json_field reasons)"
+mv "${TMP}/release.env.full" "${OFFLINE}/release.env"
+
+echo "== ⑳ deploy --release 允许组合 / 目标树缺失 -> 2 + JSON =="
+json="$(run_deploy --check-upgrade --check-upgrade-json --release 9.9.9 2>/dev/null)"; rc=$?
+chk "缺失 --release 树 rc=2" "2" "${rc}"
+chk "缺失 --release 树 status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
+chk_contains "缺失 --release 树原因" "目标 release.yaml 不存在" "$(printf '%s' "${json}" | json_field reasons)"
+
+REL_VER="2.1-SNAPSHOT-20261202-bbb"
+mkdir -p "${REL_ROOT}/${REL_VER}"
+ln -sfn "${TREE}/offline-files" "${REL_ROOT}/${REL_VER}/offline-files"
+ln -sfn "${TREE}/modules" "${REL_ROOT}/${REL_VER}/modules"
+json="$(run_deploy --check-upgrade --check-upgrade-json --release "${REL_VER}" 2>/dev/null)"; rc=$?
+chk "合法 --release 组合 rc=10" "10" "${rc}"
+chk "合法 --release 组合 status" "UPGRADE_AVAILABLE" "$(printf '%s' "${json}" | json_field status)"
+chk "合法 --release current 来自集群" "2.1-SNAPSHOT-20261201-aaa" \
+    "$(printf '%s' "${json}" | json_field current product)"
+
+# 目标版本树带 release.yaml 但没有 release.env -> 2 + JSON(不能是 load_config rc1)
+mkdir -p "${REL_ROOT}/9.9.8/offline-files" "${REL_ROOT}/9.9.8/modules"
+cp "${OFFLINE}/release.yaml" "${REL_ROOT}/9.9.8/offline-files/release.yaml"
+printf 'version=1\n' > "${REL_ROOT}/9.9.8/modules/upgrade-contract"
+json="$(run_deploy --check-upgrade --check-upgrade-json --release 9.9.8 2>/dev/null)"; rc=$?
+chk "缺 release.env rc=2" "2" "${rc}"
+chk "缺 release.env status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
+chk_contains "缺 release.env 原因" "目标 release.env 不存在" "$(printf '%s' "${json}" | json_field reasons)"
+
+# 目标版本树 release.env 缺 KUBESPRAY_VERSION -> 2 + JSON(同样绕过 release-mode)
+mkdir -p "${REL_ROOT}/9.9.7/offline-files" "${REL_ROOT}/9.9.7/modules"
+cp "${OFFLINE}/release.yaml" "${REL_ROOT}/9.9.7/offline-files/release.yaml"
+printf 'RELEASE_VERSION=%s\n' "${REL_VER}" > "${REL_ROOT}/9.9.7/offline-files/release.env"
+printf 'version=1\n' > "${REL_ROOT}/9.9.7/modules/upgrade-contract"
+json="$(run_deploy --check-upgrade --check-upgrade-json --release 9.9.7 2>/dev/null)"; rc=$?
+chk "deploy 目标缺 KUBESPRAY_VERSION rc=2" "2" "${rc}"
+chk "deploy 目标缺 KUBESPRAY_VERSION status" "BLOCKED" "$(printf '%s' "${json}" | json_field status)"
+chk_contains "deploy 缺 KUBESPRAY_VERSION 原因" "缺少 KUBESPRAY_VERSION" "$(printf '%s' "${json}" | json_field reasons)"
 
 if [ "${fail}" = "0" ]; then
     echo "ALL PASS"

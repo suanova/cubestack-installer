@@ -45,6 +45,10 @@ sudo ./deploy-cluster.sh --check-upgrade-json
 sudo ./deploy-cluster.sh --check-upgrade-output /tmp/upgrade-check.json
 ```
 
+`--release <ver>` 按 `<CUBESTACK_RELEASE_ROOT（默认 <repo>/offline-releases）>/<ver>/offline-files`
+定位目标树；检查模式不会进入 release-mode 对 `release.env` 的硬校验，目标树缺失或
+`release.env` 不完整时按 `BLOCKED`/2 返回 JSON，而不是在分类前退出 1。
+
 **当前版本只从集群读取**，不读旧 offline-files（旧版本树/旧文件可能已删除）：
 
 1. `kubectl get csc -n <ns> -o json` → 必须恰好 1 个 CubeStackCluster；
@@ -53,14 +57,18 @@ sudo ./deploy-cluster.sh --check-upgrade-output /tmp/upgrade-check.json
 4. 从该清单解析 `product` / `kind` / `line` / `created_at` / `operator.chart.version`。
 
 目标版本来自 `OFFLINE_FILES_ROOT/release.yaml` + `release.env` 的 `RELEASE_VERSION`，
-并检查目标树 `<树根>/modules/upgrade-contract` 是否存在且包含 `version=1`。
+并检查目标树 `modules/upgrade-contract` 是否存在且包含 `version=1`。
+`modules` 的定位：优先 `CUBESTACK_PLATFORM_MODULES_DIR`，否则
+`dirname(OFFLINE_FILES_ROOT)/modules`（即 `offline-files/` 的父目录下的 `modules/`）。
 检查只通过 SSH 在首个 master 上执行远端 kubectl，不依赖本机 kubeconfig/hosts 条目，
 也不需要版本树的 `modules/deploy.sh`。
 
 数据库 major 只做**报告**：读取活体 CNPG `spec.imageName` 与 RedisReplication
 `spec.kubernetesConfig.image`，与 `release.yaml` 的 `components.cuberouter.images`
 中 `postgresql` / `redis` tag 比较；major 变化会要求确认。存储/PVC/SC 不在本检查范围，
-由 `--upgrade-operator` 预检负责。
+由 `--upgrade-operator` 预检负责。例外：当 current 与 target 的 product 相同
+（没有可升级版本）时，即使活体 DB major 与目标清单不同，状态仍为 `CURRENT`/0，
+DB 差异只作为 `reasons` 中的提示，不会降级为 `NEEDS_CONFIRMATION`。
 
 | 退出码 | 状态 | 含义 |
 |---|---|---|
@@ -73,7 +81,10 @@ sudo ./deploy-cluster.sh --check-upgrade-output /tmp/upgrade-check.json
 `--check-upgrade` 与部署/计划选择参数互斥：`--fresh`、`--with-k8s`、`--with-scale`、
 `--phase`、`--only`、`--enable`、`--skip`、`--steps`、`--list`、`--list-steps`
 以及 `--upgrade-operator`/`--upgrade-dry-run` 均报错退出 1；
-允许与 `--release` / `--to-release` 组合。JSON 结构：
+允许与 `--release` / `--to-release` 组合。升级专用参数
+`--from-release`、`--backup-dir`、`--allow-db-major-upgrade`、`--accept-storage-change`、
+`--accept-config-drift`、`--destroy-platform-data` 同样报错退出 1：当前版本只从集群读取，
+检查模式只读且不做备份/存储变更，不能静默忽略这些开关。JSON 结构：
 
 ```json
 {"status":"UPGRADE_AVAILABLE","exitCode":10,

@@ -13,9 +13,6 @@ set -euo pipefail
 TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../../lib-common.sh
 source "${TOOL_DIR}/../../lib-common.sh"
-# lib-common 的 say/warn 写 stdout; 本工具 --json 时 stdout 必须只有 JSON,
-# 因此配置加载的诊断信息统一走 stderr(终端仍可见)。
-load_config 1>&2
 
 PY="${TOOL_DIR}/operator-upgrade-check.py"
 JSON=0
@@ -60,6 +57,18 @@ while [ $# -gt 0 ]; do
         *)              err "未知参数: $1(用 --help 查看)"; exit 5 ;;
     esac
 done
+
+# 目标 release.env 由 Python 分类器直接读取; 绝不能走 load_config 的 release 模式 ——
+# 那条路径会对缺失/不完整的 release.env(如缺 KUBESPRAY_VERSION)硬退出 rc 1,
+# 而检查契约要求返回 2 + JSON。--offline-root 必须在 load_config 之前生效。
+if [ -n "${OFFLINE_OPT}" ]; then
+    export OFFLINE_FILES_ROOT="${OFFLINE_OPT}"
+fi
+export CUBESTACK_RELEASE_AUTO=false
+unset CUBESTACK_RELEASE
+# lib-common 的 say/warn 写 stdout; 本工具 --json 时 stdout 必须只有 JSON,
+# 因此配置加载的诊断信息统一走 stderr(终端仍可见)。
+load_config 1>&2
 
 NS="${NS_OPT:-${CUBESTACK_OPERATOR_NAMESPACE:-cubestack-system}}"
 OFFLINE="${OFFLINE_OPT:-${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT:-}}}"
