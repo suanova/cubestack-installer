@@ -4102,6 +4102,52 @@ init_remote_kubectl() {
     return 0
 }
 
+# ---------------- 版本树私有平台模块定位(通用) ----------------
+# platform_release_modules_dir
+# 输出一个可用的版本树 modules 目录(必须存在 deploy.sh):
+#   ① 显式 CUBESTACK_PLATFORM_MODULES_DIR(模块框架发现版本树时导出)
+#   ② 版本树布局 `<offline-files 父目录>/modules`
+#   ③ 源码树 ${REPO_ROOT}/deployments/modules(开发布局)
+# 纯只读; 找不到返回 1, 由调用方决定阻断或回退通用路径。
+platform_release_modules_dir() {
+    local _d=""
+    if [ -n "${CUBESTACK_PLATFORM_MODULES_DIR:-}" ] \
+       && [ -f "${CUBESTACK_PLATFORM_MODULES_DIR}/deploy.sh" ]; then
+        printf '%s\n' "${CUBESTACK_PLATFORM_MODULES_DIR}"
+        return 0
+    fi
+    if [ -n "${OFFLINE_FILES_ROOT:-}" ]; then
+        _d="$(dirname "${OFFLINE_FILES_ROOT%/}")/modules"
+        if [ -f "${_d}/deploy.sh" ]; then
+            (cd "${_d}" && pwd) 2>/dev/null || printf '%s\n' "${_d}"
+            return 0
+        fi
+    fi
+    _d="${REPO_ROOT}/deployments/modules"
+    [ -f "${_d}/deploy.sh" ] && { printf '%s\n' "${_d}"; return 0; }
+    return 1
+}
+
+# 调用版本树(release)自包含数据守卫 `deploy.sh --check-platform-data`。
+# 返回: 0=无平台数据; 3=仍有平台数据; 其他=不可用/无法判定(调用方回退通用闸)。
+# release 工具只通过 env 接收配置; 明确传配置/离线根/SSH 运行时覆盖。
+_platform_release_data_check() {  # <modules-dir>
+    local _dir="$1" _rc=0
+    [ -f "${_dir}/deploy.sh" ] || return 1
+    (
+        cd "${_dir}" || exit 1
+        export CLUSTER_CONF CLUSTER_DEFAULTS_CONF
+        export CUBESTACK_OFFLINE_ROOT="${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
+        export OFFLINE_FILES_ROOT
+        [ -n "${SSH_KEY_DIR:-}" ] && export SSH_KEY_DIR
+        [ -n "${SSH_KEY_NAME:-}" ] && export SSH_KEY_NAME
+        [ -n "${CUBESTACK_SSH_KEY_DIR:-}" ] && export CUBESTACK_SSH_KEY_DIR
+        [ -n "${CUBESTACK_SSH_KEY_NAME:-}" ] && export CUBESTACK_SSH_KEY_NAME
+        bash "${_dir}/deploy.sh" --check-platform-data
+    ) || _rc=$?
+    return "${_rc}"
+}
+
 # ---------------- 平台数据闸(--fresh/破坏性覆盖) ----------------
 # platform_data_guard <allow_destroy:0|1>
 # 返回: 0=可继续; 3=检测到平台数据 PVC/平台 CR, 或集群已存在但无法确认(未做任何修改)
@@ -4109,13 +4155,35 @@ init_remote_kubectl() {
 #   (K8s 尚未部署, 全新容器/首装正常路径)。集群已存在(admin.conf 在)后, PVC/CSC 查询失败、
 #   分类器缺失/失败一律 fail-closed 返回 3 —— 绝不能把"查不到"当成"没有数据"。
 #   远程查询均带 timeout。
-#   · 判定用 platform-data-pvcs.py --list-data: kube-system/registry-pvc 受保护但
-#     **不算**平台数据, 不应单独阻断 --fresh(它由 kubespray 创建, 数据随 Ceph 重建)。
+#   · 优先调用版本树自包含守卫 deploy.sh --check-platform-data(release 组件感知):
+#     rc3 阻断; rc0 继续; rc2/5 无法判定时回退下方通用闸并告警。
+#   · 通用闸判定用 platform-data-pvcs.py --list-data: 只认 label `cubestack.io/data=true`
+#     (kube-system/registry-pvc 受保护但**不算**平台数据, 不应单独阻断 --fresh), 外加
+#     CubeStackCluster 数量。组件名规则由 release 维护, installer 不再硬编码。
 #   · 测试注入(PLATFORM_DATA_PVC_JSON / PLATFORM_CSC_JSON / PLATFORM_DATA_PVCS_PY)
 #     仅在 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 时生效; 生产环境设置这些变量无效。
 platform_data_guard() {
     local allow="${1:-0}" json="" csc_json="" protected="" csc_count="" _py _csc_out _csc_rc=0
+    local _rel_dir="" _rel_rc=0
     [ "${allow}" = "1" ] && return 0
+    # 版本树可用 → 先交给 release 组件感知守卫(增强): rc3 立即阻断;
+    # rc0 不能跳过通用闸 —— 通用 label/registry + CSC 计数规则必须始终执行。
+    if _rel_dir="$(platform_release_modules_dir)"; then
+        _rel_rc=0
+        _platform_release_data_check "${_rel_dir}" || _rel_rc=$?
+        case "${_rel_rc}" in
+            0) : ;;
+            3)
+                err "检测到平台数据(release 守卫拒绝破坏性操作; 未做任何修改)"
+                err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+                err "  确认要销毁这些数据请显式加: --destroy-platform-data"
+                return 3
+                ;;
+            *)
+                warn "release 平台数据守卫无法判定(rc=${_rel_rc}); 回退通用 PVC/CSC 检查"
+                ;;
+        esac
+    fi
     if [ "${CUBESTACK_PLATFORM_DATA_GUARD_TEST:-0}" = "1" ]; then
         # 测试注入: JSON 内容或 JSON 文件路径都接受(离线测试给的是文件路径)。
         json="${PLATFORM_DATA_PVC_JSON:-}"

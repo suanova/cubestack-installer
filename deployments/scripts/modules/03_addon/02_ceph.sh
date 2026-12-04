@@ -433,7 +433,7 @@ unset _DISK_NODES _NO_DISK_NODES _hn _OSD_TOTAL _nd _auto_topo _auto_cap
 
 # ---------------- 2.5) 存储节点磁盘压力/陈旧 local-path 数据预检 ----------------
 # 2026-11-11 实机根因: 节点从 worker 复用为 master 后, /opt/local-path-provisioner 下残留
-# 上个集群的 registry/cuberouter PV 数据(66G), 根盘 free 15G < kubelet eviction 阈值 15.58G
+# 上个集群的 registry/平台组件 PV 数据(66G), 根盘 free 15G < kubelet eviction 阈值 15.58G
 # → node.kubernetes.io/disk-pressure:NoSchedule。Rook 的 mon/osd placement 没有该 toleration:
 #   · mon-c 被驱逐/Pending(hostNetwork, 只能回同节点);
 #   · Rook 日志 "skipping creation of OSDs on nodes [master03]: placement settings do not match"

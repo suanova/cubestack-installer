@@ -124,9 +124,9 @@ chk "upgrade → --upgrade" "--upgrade" "$(dumpval args)"
 
 echo "== ⑤ 升级步骤、环境与退出码透传 =="
 : > "${TMP}/dump.txt"
-run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade CUBESTACK_PLATFORM_STEPS=cubestack_operator >/dev/null 2>&1
-chk "upgrade + steps → --upgrade --steps cubestack_operator" \
-    "--upgrade --steps cubestack_operator" "$(dumpval args)"
+run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade CUBESTACK_PLATFORM_STEPS=upgrade_preflight >/dev/null 2>&1
+chk "upgrade + steps → --upgrade --steps upgrade_preflight" \
+    "--upgrade --steps upgrade_preflight" "$(dumpval args)"
 
 : > "${TMP}/dump.txt"
 run_adapter "${TMP}/dump.txt" CUBESTACK_MODULE_ACTION=upgrade \

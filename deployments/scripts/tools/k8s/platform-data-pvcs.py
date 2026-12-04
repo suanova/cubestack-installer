@@ -1,34 +1,29 @@
 #!/usr/bin/env python3
-"""平台数据 PVC 分类器。
+"""平台数据 PVC 分类器(installer 通用版)。
 
 输入: kubectl get pvc -A -o json (stdin)
 输出:
-  --list-data          每行 ns/name
+  --list-data          每行 ns/name(仅 label cubestack.io/data=true)
   --list-protected     每行 ns/name (含 kube-system/registry-pvc)
   --list-data-json     | 分隔: ns, name, storageClassName, accessModes, size, phase
+
+边界: installer 只认通用 label + registry 保护; 组件名规则由 cubestack-release
+的组件感知守卫维护, 不在 installer 硬编码。
 """
 import argparse
 import json
-import re
 import sys
 
-NAME_PATTERNS = (
-    re.compile(r"^cuberouter-postgres-"),
-    re.compile(r"^cuberouter-redis-"),
-    re.compile(r"^cubepilot-api-data$"),
-)
+DATA_LABEL = "cubestack.io/data"
 
 
 def is_data(pvc: dict) -> bool:
     meta = pvc.get("metadata") or {}
-    name = meta.get("name") or ""
     labels = meta.get("labels") or {}
     # registry-pvc 是基础设施 PVC, 即使被误打数据标签也不能进入数据分类。
-    if meta.get("namespace") == "kube-system" and name == "registry-pvc":
+    if meta.get("namespace") == "kube-system" and meta.get("name") == "registry-pvc":
         return False
-    if labels.get("cubestack.io/data") == "true":
-        return True
-    return any(p.match(name) for p in NAME_PATTERNS)
+    return labels.get(DATA_LABEL) == "true"
 
 
 def is_protected(pvc: dict) -> bool:

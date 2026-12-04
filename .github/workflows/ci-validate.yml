@@ -156,16 +156,13 @@ jobs:
           set -euo pipefail
           bash deployments/scripts/tools/tests/test-ceph-nbd-guards.sh
 
-      # operator/平台组件升级(Phase 1): CLI 门禁 / 只读版本检查 / 数据 PVC 分类 / 预检纯函数 /
-      # 备份清单 / 平台适配层 / 数据闸 / Ceph 清理保护(全部离线, 无集群)
+      # operator/平台组件升级(解耦后): installer 只编排/委托; CLI 门禁 / 通用数据 PVC 分类 /
+      # 平台适配层 / 数据闸(release 优先 + 通用回退) / Ceph 清理保护(全部离线, 无集群)
       - name: Operator 升级门禁回归
         run: |
           set -euo pipefail
           bash deployments/scripts/tools/tests/test-upgrade-operator-cli.sh
-          bash deployments/scripts/tools/tests/test-operator-upgrade-check.sh
           bash deployments/scripts/tools/tests/test-platform-data-pvcs.sh
-          bash deployments/scripts/tools/tests/test-operator-upgrade-preflight.sh
-          bash deployments/scripts/tools/tests/test-platform-backup.sh
           bash deployments/scripts/tools/tests/test-platform-modules-adapter.sh
           bash deployments/scripts/tools/tests/test-platform-data-guard.sh
           bash deployments/scripts/tools/tests/test-ceph-cleanup-protect.sh

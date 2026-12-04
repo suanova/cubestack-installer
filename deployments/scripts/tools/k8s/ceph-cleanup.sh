@@ -306,7 +306,7 @@ for pod in load(sys.argv[2]).get("items", []):
     elif k in ("DaemonSet", "Job", "ReplicationController"):
         print("delpod\t%s\t%s\t" % (ns, name))
     else:
-        # 自定义 CR 直管 Pod(实测: CNPG 的 pod owner 就是 Cluster CR) → 删 CR 本体,
+        # 自定义 CR 直管 Pod(实测: 数据库 operator 的 pod owner 就是 Cluster CR) → 删 CR 本体,
         # 由其 operator 级联收掉组件(只删 Pod 会被 operator 重建)
         print("delcr\t%s\t%s\t%s" % (ns, k.lower(), n))
 PYEOF
@@ -1010,11 +1010,12 @@ wipe_node_guarded() {   # <ip> <disks>
 
 # ---------------- ⑥ 平台数据保护(防 --delete-cluster/--all 误删平台数据 PVC) ----------------
 # 背景: delete_cluster/stop_consumers 在 KEEP_PVCS=0 时会删 Bound 的 ceph PVC(触发 unmap),
-#   其中包含平台数据 PVC(cuberouter-postgres / cubepilot-api-data 等), 数据随 Ceph 一起销毁。
+#   其中包含平台数据 PVC, 数据随 Ceph 一起销毁。
 #   未显式 --delete-platform-data 时, 检测到数据 PVC 直接退出 3, 不做任何修改;
 #   deploy-cluster --destroy-platform-data 通过环境变量 CEPH_CLEANUP_DELETE_PLATFORM_DATA=1 传播。
-#   判定用 --list-data(不含 kube-system/registry-pvc): registry-pvc 受保护但不算平台数据,
-#   不应单独阻断清理(其数据本就随 Ceph 重建)。
+#   判定: 版本树可用时优先 release `deploy.sh --check-platform-data`(组件感知);
+#   回退通用分类器只认 label `cubestack.io/data=true`(不含 kube-system/registry-pvc:
+#   registry-pvc 受保护但不算平台数据, 不应单独阻断清理, 其数据本就随 Ceph 重建)。
 _platform_data_guard_from_json() {  # <json-file> <allow:0|1>
     local json_file="$1" allow="${2:-0}" protected _p _py
     [ "${allow}" = "1" ] && return 0
@@ -1041,12 +1042,24 @@ _platform_data_guard_from_json() {  # <json-file> <allow:0|1>
     return 3
 }
 
-# 破坏性动作(delete-cluster/stop-consumers 非 keep-pvcs/all)前调用: 查询集群 PVC 并判定。
+# 破坏性动作(delete-cluster/stop-consumers/all)前调用: 查询集群 PVC 并判定。
+# 版本树 modules/ 可用时优先调用 release 自包含守卫 `deploy.sh --check-platform-data`
+# (组件名规则由 release 维护): rc3 立即阻断; rc0/rc2/rc5 仍继续执行下方通用闸
+# (rc2/5 额外告警)。通用闸只认 label `cubestack.io/data=true` + kube-system/registry-pvc 排除。
 # 只有 **SSH 本身不可达** 才放行(全新集群/集群已下线); SSH 可达但 PVC 查询失败/为空 →
 # fail-closed 返回 3 —— 不能把"查不到"当成"没有平台数据"。
 _assert_platform_data_safe() {
     [ "${DELETE_PLATFORM_DATA:-0}" = "1" ] && return 0
-    local tmp rc=0
+    local tmp rc=0 _rel_dir="" _rel_rc=0
+    if _rel_dir="$(platform_release_modules_dir)"; then
+        _rel_rc=0
+        _platform_release_data_check "${_rel_dir}" || _rel_rc=$?
+        case "${_rel_rc}" in
+            3) return 3 ;;
+            0) : ;;
+            *) warn "release 平台数据守卫无法判定(rc=${_rel_rc}); 回退通用 PVC 检查" ;;
+        esac
+    fi
     if ! SSH true >/dev/null 2>&1; then
         warn "无法通过 SSH 连接 master; 跳过平台数据检测(集群不可达, 由后续流程处理)"
         return 0

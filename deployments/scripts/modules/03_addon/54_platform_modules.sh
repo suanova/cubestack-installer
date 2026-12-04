@@ -121,7 +121,9 @@ case "${_platform_action}" in
     install|*) _platform_args=() ;;
 esac
 
-# 升级步骤白名单由 installer 决定: 默认只跑 cubestack_operator, 不跑 dev_lab/model_images。
+# 升级默认调用 `--upgrade`(release 默认 plan: upgrade_preflight → upgrade_backup →
+# operator 模块)。只有调用方显式设置 CUBESTACK_PLATFORM_STEPS 时才透传 --steps
+# (调试/断点重跑/使用外部已 READY 备份)。installer 不再硬编码升级步骤。
 if [ "${_platform_action}" = "upgrade" ] && [ -n "${CUBESTACK_PLATFORM_STEPS:-}" ]; then
     _platform_args+=( --steps "${CUBESTACK_PLATFORM_STEPS}" )
 fi

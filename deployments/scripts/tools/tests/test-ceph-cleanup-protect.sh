@@ -28,6 +28,9 @@ warn() { echo "WARN $*" >&2; }
 say() { :; }
 K=kubectl
 SSH() { return "${FAKE_SSH_RC:-0}"; }
+# 产线 lib-common 提供的版本树守卫定位/调用; 本测试不启用 release 路径。
+platform_release_modules_dir() { return 1; }
+_platform_release_data_check() { return 1; }
 SSH_N() {
     case "${FAKE_PVC_MODE:-cat}" in
         fail)  return 1 ;;
@@ -50,7 +53,7 @@ run_assert() {
 }
 
 cat > "${TMP}/pvc.json" <<'JSON'
-{"items":[{"metadata":{"namespace":"cubestack-system","name":"cuberouter-postgres-1","labels":{}}}]}
+{"items":[{"metadata":{"namespace":"cubestack-system","name":"app-data-1","labels":{"cubestack.io/data":"true"}}}]}
 JSON
 cat > "${TMP}/registry.json" <<'JSON'
 {"items":[{"metadata":{"namespace":"kube-system","name":"registry-pvc","labels":{"cubestack.io/data":"true"}}}]}
@@ -62,7 +65,7 @@ mkdir -p "${TMP}/nopy" "${TMP}/badpy"
 printf 'import sys\nsys.exit(1)\n' > "${TMP}/badpy/platform-data-pvcs.py"
 
 echo "== ① 纯函数: 检测到数据 PVC =="
-chk_contains "检测到数据 PVC 提示" "cuberouter-postgres-1" "$(run_fn "${TMP}/pvc.json" 0 2>&1)"
+chk_contains "检测到数据 PVC 提示" "app-data-1" "$(run_fn "${TMP}/pvc.json" 0 2>&1)"
 run_fn "${TMP}/pvc.json" 0 >/dev/null 2>&1; chk "未确认 rc=3" "3" "$?"
 run_fn "${TMP}/pvc.json" 1 >/dev/null 2>&1; chk "已确认 rc=0" "0" "$?"
 
@@ -144,5 +147,31 @@ chk "--delete-cluster registry-only rc=0(放行)" "0" "$(cli "${TMP}/registry.js
 chk_contains "放行后继续查询 CephCluster" "get cephcluster" "$(cat "${TMP}/ssh.log")"
 chk "--stop-consumers --keep-pvcs rc=0(旁路 guard)" "0" "$(cli "${TMP}/pvc.json" --stop-consumers --keep-pvcs)"
 chk "--stop-consumers(默认)数据 PVC rc=3" "3" "$(cli "${TMP}/pvc.json" --stop-consumers)"
+
+echo "== ⑦ 版本树数据守卫优先(release --check-platform-data) =="
+mkdir -p "${TMP}/release-modules"
+cat > "${TMP}/release-modules/deploy.sh" <<'EOS'
+#!/bin/bash
+[ "$1" = "--check-platform-data" ] || exit 9
+exit "${FAKE_RELEASE_GUARD_RC:-0}"
+EOS
+chmod +x "${TMP}/release-modules/deploy.sh"
+cli_release() {  # <release_rc> <pvc-json> [args...]
+    local _rr="$1" _pj="$2"; shift 2
+    PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" FAKE_PVC_JSON="${_pj}" \
+        CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/release-modules" FAKE_RELEASE_GUARD_RC="${_rr}" \
+        bash "${TOOL}" "$@" >/dev/null 2>&1
+    echo $?
+}
+chk "release rc3 → 阻断(即使通用闸无数据)" "3" \
+    "$(cli_release 3 "${TMP}/empty.json" --check-platform-data)"
+chk "release rc0 + 通用闸有数据 → 仍阻断(通用规则必须执行)" "3" \
+    "$(cli_release 0 "${TMP}/pvc.json" --check-platform-data)"
+chk "release rc0 + 通用闸无数据 → 放行" "0" \
+    "$(cli_release 0 "${TMP}/empty.json" --check-platform-data)"
+chk "release rc2 → 回退通用闸(有数据仍阻断)" "3" \
+    "$(cli_release 2 "${TMP}/pvc.json" --check-platform-data)"
+chk "release rc5 → 回退通用闸(无数据放行)" "0" \
+    "$(cli_release 5 "${TMP}/empty.json" --check-platform-data)"
 
 exit "${fail}"

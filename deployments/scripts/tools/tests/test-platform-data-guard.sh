@@ -10,7 +10,7 @@ chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAI
 
 cat > "${TMP}/pvc.json" <<'JSON'
 {"items":[
- {"metadata":{"namespace":"cubestack-system","name":"cuberouter-postgres-1","labels":{}}},
+ {"metadata":{"namespace":"cubestack-system","name":"app-data-1","labels":{"cubestack.io/data":"true"}}},
  {"metadata":{"namespace":"kube-system","name":"registry-pvc","labels":{}}}
 ]}
 JSON
@@ -47,7 +47,7 @@ out="$(run "${TMP}/pvc.json" "" 0)"; rc=$?
 chk "rc=3" "3" "${rc}"
 chk_contains "提示升级入口" "--upgrade-operator" "${out}"
 chk_contains "提示显式销毁" "--destroy-platform-data" "${out}"
-chk_contains "列出数据 PVC" "cuberouter-postgres-1" "${out}"
+chk_contains "列出数据 PVC" "app-data-1" "${out}"
 
 echo "== ② 显式确认 → 放行 =="
 run "${TMP}/pvc.json" "" 1 >/dev/null 2>&1; chk "rc=0" "0" "$?"
@@ -56,7 +56,7 @@ echo "== ③ 无数据 PVC → 放行 =="
 run "${TMP}/empty.json" "" 0 >/dev/null 2>&1; chk "rc=0" "0" "$?"
 
 echo "== ④ 内联 JSON 内容注入也可用 =="
-run '{"items":[{"metadata":{"namespace":"x","name":"cuberouter-redis-0","labels":{}}}]}' "" 0 >/dev/null 2>&1
+run '{"items":[{"metadata":{"namespace":"x","name":"app-cache-0","labels":{"cubestack.io/data":"true"}}}]}' "" 0 >/dev/null 2>&1
 chk "内联 JSON rc=3" "3" "$?"
 
 echo "== ⑤ registry-pvc(即使带数据标签)不得单独阻断 =="
@@ -113,6 +113,36 @@ echo "== ⑭ CSC CRD 不存在 = 无 CSC(不误拦全新 K8s) =="
 out="$(stub_run 'init_remote_kubectl() { return 0; }; SSH() { case "$*" in *"get pvc"*) printf "%s" "{\"items\":[]}";; *"get csc"*) echo "error: the server could not find the requested resource" >&2; return 1;; *) return 0;; esac; }; K=kubectl; platform_data_guard 0' 2>&1)"; rc=$?
 chk "CSC CRD 缺失 rc=0" "0" "${rc}"
 
+echo "== ⑭b 版本树数据守卫优先: rc3 阻断 / rc0 放行 / rc2 回退通用闸 =="
+mkdir -p "${TMP}/release-modules"
+cat > "${TMP}/release-modules/deploy.sh" <<'EOS'
+#!/bin/bash
+[ "$1" = "--check-platform-data" ] || exit 9
+echo "FAKE_RELEASE_GUARD_ARGS=$*"
+exit "${FAKE_RELEASE_GUARD_RC:-0}"
+EOS
+chmod +x "${TMP}/release-modules/deploy.sh"
+run_release() {  # <release_rc> [extra env assignments...]
+    local _rrc="$1"; shift
+    env "$@" CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/release-modules" \
+        FAKE_RELEASE_GUARD_RC="${_rrc}" \
+        bash -c 'source "$1" >/dev/null 2>&1; platform_data_guard 0' _ "${LIB}" 2>&1
+}
+out="$(run_release 3)"; rc=$?
+chk "release rc3 → 阻断" "3" "${rc}"
+chk_contains "release 拒绝提示" "release 守卫拒绝" "${out}"
+run_release 0 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 PLATFORM_DATA_PVC_JSON="${TMP}/empty.json" >/dev/null 2>&1
+chk "release rc0 + 通用闸无数据 → 放行" "0" "$?"
+out="$(run_release 0 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 PLATFORM_DATA_PVC_JSON="${TMP}/pvc.json")"; rc=$?
+chk "release rc0 也不能跳过通用闸(有数据 → 阻断)" "3" "${rc}"
+chk_contains "通用闸列出数据" "app-data-1" "${out}"
+out="$(run_release 2 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 PLATFORM_DATA_PVC_JSON="${TMP}/pvc.json")"; rc=$?
+chk "release rc2 → 回退通用闸(检测到数据)" "3" "${rc}"
+chk_contains "回退告警" "回退通用" "${out}"
+out="$(run_release 5 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 PLATFORM_DATA_PVC_JSON="${TMP}/empty.json")"; rc=$?
+chk "release rc5 + 通用闸无数据 → 放行" "0" "${rc}"
+chk_contains "rc5 回退告警" "rc=5" "${out}"
+
 echo "== ⑮ 接线围栏(deploy-cluster / 02_ceph) =="
 DEPLOY="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
 CEPH_MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/02_ceph.sh"
@@ -135,5 +165,13 @@ chk "ceph-cleanup usage 声明 --check-platform-data" "1" \
     "$([ "$(grep -cF -- '--check-platform-data' "${CEPH_TOOL}")" -ge 1 ] && echo 1 || echo 0)"
 chk "ceph-cleanup 守卫查询带 timeout 30" "1" \
     "$(grep -cF 'timeout 30 ${K} get pvc' "${CEPH_TOOL}")"
+chk "ceph-cleanup 优先 release --check-platform-data" "1" \
+    "$([ "$(grep -cF '_platform_release_data_check' "${CEPH_TOOL}")" -ge 1 ] && echo 1 || echo 0)"
+chk "installer 已删除 operator 预检/备份/检查工具引用" "0" \
+    "$(grep -cE 'operator-upgrade-preflight|platform-backup\.sh|operator-upgrade-check' "${DEPLOY}" || true)"
+chk "deploy-cluster --check-upgrade 委托 release" "1" \
+    "$(grep -cF 'deploy.sh" "${_cu_args[@]}"' "${DEPLOY}")"
+chk "deploy-cluster --upgrade-dry-run 委托 release" "1" \
+    "$(grep -cF 'deploy.sh" --upgrade-dry-run' "${DEPLOY}")"
 
 exit "${fail}"
