@@ -96,12 +96,30 @@ cat /var/lib/cubestack/upgrade-backup/<ts>/upgrade-result.json
 
 可选参数：
 
-- `--from-release <ver>`：期望的当前版本；缺省由 release 侧从 helm 读取。
 - `--to-release <ver>`：目标版本；默认取版本树 `release.env` 的 `RELEASE_VERSION`。
+- `--accept-version-cross`：显式接受跨 1 个 minor line（如 2.1 → 2.2）。
 - `--backup-dir <dir>`：自定义备份目录（release 负责创建/空间检查/READY）。
 - `--allow-db-major-upgrade`：显式允许数据库 major 变化（由 release 判定；仍需独立 runbook）。
 - `--accept-storage-change`：显式接受存储变更（release 预检判定）。
 - `--accept-config-drift`：显式接受 HA/registry/serviceExposeMode 等配置漂移。
+
+当前版本不再通过 `--from-release` 指定：installer 不解析旧版本，release 只从集群
+（CSC `releaseRef` → release ConfigMap）读取；旧集群没有 `releaseRef` 时，版本跨度
+无法校验，预检会要求 `--accept-version-cross` 显式确认。
+
+### 版本跨度策略
+
+| 当前 → 目标 | 行为 |
+|---|---|
+| 同 line（2.1.x → 2.1.y，含 snapshot/daily/patch） | 直接升级 |
+| 跨 1 个 minor line（2.1 → 2.2） | 需显式 `--accept-version-cross`；否则预检退出 3 |
+| 跨多个 minor line（2.1 → 2.3） | 拒绝（退出 2）；必须逐级升级，最多一次跨 **1 个 minor line** |
+| 跨 major line（2.x → 3.x） | 拒绝（退出 2）；标准 `--upgrade-operator` 不支持，需独立迁移 runbook |
+| 当前版本未知（无 `releaseRef`） | 需 `--accept-version-cross` 显式确认 |
+| 目标更旧 | 拒绝（退出 2） |
+
+`--check-upgrade` 会按同一策略报告 `CURRENT / UPGRADE_AVAILABLE / NEEDS_CONFIRMATION /
+BLOCKED`；正式升级预检会再次强制执行。
 
 升级模式拒绝与破坏性/其他计划混用：`--fresh`、`--with-k8s`、`--with-scale`、
 `--phase`、`--only`、`--enable`、`--skip` 均报错退出 1；`--steps` 只允许
@@ -117,8 +135,8 @@ cat /var/lib/cubestack/upgrade-backup/<ts>/upgrade-result.json
 |---|---|---|
 | 0 | 成功（dry-run 或升级完成） | dry-run 可继续正式升级；正式升级查看 `upgrade-result.json` |
 | 1 | 参数/用法错误，或 release 返回未分类非 0 | 修正命令；看日志定位 |
-| 2 | 预检阻塞/参数冲突（版本/身份/CRD/存储/DB/集群不可达/目标树未实现契约 v2/锁冲突） | 按输出修复；不修改集群 |
-| 3 | 需人工确认（数据库 major / 存储变更 / 配置漂移；由 release 判定） | 确认后加对应开关重跑 |
+| 2 | 预检阻塞/参数冲突（版本/身份/CRD/存储/DB/集群不可达/目标树未实现契约 v2/跨多个 minor/major/锁冲突） | 按输出修复；不修改集群 |
+| 3 | 需人工确认（跨 1 个 minor line / 当前版本未知 / 数据库 major / 存储变更 / 配置漂移） | 确认后加 `--accept-version-cross` 或对应开关重跑 |
 | 4 | 备份缺失/未 READY/备份能力不足 | 按 release 输出处理备份 |
 | 5 | 升级失败（CRD/helm/健康/PVC UID） | 保留现场；按输出执行 `helm history` / 回滚 |
 | 10 | `--check-upgrade`：同 line 有新版本 | 按输出决定是否升级 |

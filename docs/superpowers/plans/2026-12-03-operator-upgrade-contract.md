@@ -44,12 +44,12 @@
 ```bash
 CUBESTACK_MODULE_ACTION=upgrade
 CUBESTACK_UPGRADE_MODE=operator
-CUBESTACK_UPGRADE_FROM_VERSION=<已安装版本；可为空，由 release 模块从 helm 读取>
 CUBESTACK_UPGRADE_TO_VERSION=<目标版本；默认取版本树 release.env 的 RELEASE_VERSION>
 CUBESTACK_UPGRADE_BACKUP_DIR=<绝对路径；installer 只给路径，不创建/不校验 READY>
 CUBESTACK_UPGRADE_ALLOW_DB_MAJOR=false|true
 CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE=false|true
 CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT=false|true
+CUBESTACK_UPGRADE_ACCEPT_VERSION_CROSS=false|true
 CUBESTACK_DATA_STORAGE_CLASS=ceph-rbd-durable        # Phase 2 生效；Phase 1 仅透传
 CUBESTACK_DATA_RWX_STORAGE_CLASS=cephfs-durable     # Phase 2 生效；Phase 1 仅透传
 CUBESTACK_PLATFORM_MODULES_DIR=<版本树 modules 绝对路径>
@@ -66,6 +66,15 @@ CUBESTACK_OFFLINE_ROOT=<版本树 offline-files 绝对路径>
   `54_platform_modules.sh` 才透传 `--steps`（调试/断点重跑/外部 READY 备份）。
 - installer 不创建备份目录、不写 `READY`、不做预检；release 的 `upgrade_backup` 负责备份并
   最后写 `READY`。release 只在计划**不含** `upgrade_backup` 时要求外部 `READY`。
+- installer 不传递当前版本（没有 `--from-release`）；release 只从集群
+  `CSC.spec.releaseRef.name → release ConfigMap data.release.yaml` 读取当前 product。
+  旧集群没有 releaseRef 时，版本跨度无法校验，需 `ACCEPT_VERSION_CROSS=true`。
+- 版本跨度策略（release 预检与 `--check-upgrade` 共用）：
+  - 同 line（2.1.x → 2.1.y，snapshot/daily/patch）：允许；
+  - 跨 1 个 minor line（2.1 → 2.2）：需 `ACCEPT_VERSION_CROSS=true`，否则退出 3；
+  - 跨多个 minor line（2.1 → 2.3）：退出 2，必须逐级升级（最多跨 1 个 minor）；
+  - 跨 major line（2.x → 3.x）：退出 2，需独立迁移 runbook；
+  - 目标更旧：退出 2。
 - release 不得覆盖 `CUBESTACK_MODULE_ACTION`；它由 `deploy.sh` 统一导出给模块。
 - 所有布尔值使用小写 `true|false`。
 - 目标版本树必须提供 `<modules>/upgrade-contract`，内容至少包含一行 `version=2`；
@@ -99,8 +108,8 @@ modules/deploy.sh --check-platform-data
 | 退出码 | 含义 | installer 行为 |
 |---|---|---|
 | `0` | 成功 / dry-run 预检通过 | 继续收尾/验证；dry-run 直接退出 |
-| `2` | 预检阻塞（版本/身份/CRD/集群不可达）/ 锁冲突 | 停止，不做修改；打印 release 输出 |
-| `3` | 需要人工确认（DB major / 存储变更 / 配置漂移） | 停止；提示 `--allow-db-major-upgrade` / `--accept-storage-change` |
+| `2` | 预检阻塞（版本/身份/CRD/跨多个 minor/跨 major/集群不可达）/ 锁冲突 | 停止，不做修改；打印 release 输出 |
+| `3` | 需要人工确认（跨 1 个 minor / 当前版本未知 / DB major / 存储变更 / 配置漂移） | 停止；提示 `--accept-version-cross` / `--allow-db-major-upgrade` / `--accept-storage-change` |
 | `4` | 缺少备份或备份未 READY / 备份能力不足 | 停止；按 release 输出处理备份 |
 | `5` | 升级失败（CRD/helm/健康/PVC UID） | 停止；保留现场；打印 `helm history` 与回滚命令 |
 | 其他非 0 | 未分类失败 | installer 按 `1` 处理并停止 |
@@ -114,8 +123,8 @@ installer 通过 `--upgrade-dry-run` 直调、正式升级经 `54_platform_modul
 |---|---|---|
 | `0` | CURRENT | 当前 product 与目标 product 相同 |
 | `10` | UPGRADE_AVAILABLE | 同 line 目标更新 |
-| `2` | BLOCKED | 目标树 `release.yaml`/`release.env`/`upgrade-contract` 缺失或非法、目标更旧、`--to-release` 不一致；installer 找不到目标树 `modules/deploy.sh` 时也返回 2 |
-| `3` | NEEDS_CONFIRMATION | 跨 line、当前版本未知、DB major 变化 |
+| `2` | BLOCKED | 目标树 `release.yaml`/`release.env`/`upgrade-contract` 缺失或非法、目标更旧、跨多个 minor line、跨 major line、`--to-release` 不一致；installer 找不到目标树 `modules/deploy.sh` 时也返回 2 |
+| `3` | NEEDS_CONFIRMATION | 跨 1 个 minor line、当前版本未知、DB major 变化 |
 | `5` | ERROR | 运行错误（SSH/集群/解析） |
 
 ### 3.3 平台数据守卫(`--check-platform-data`)

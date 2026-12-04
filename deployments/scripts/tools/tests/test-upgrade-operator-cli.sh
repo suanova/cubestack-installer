@@ -196,7 +196,11 @@ chk_contains "--list 拒绝提示" "不接受 --list" "${out}"
 out="$(run --check-upgrade --steps verify 2>&1)"; rc=$?
 chk "--check-upgrade --steps rc=1" "1" "${rc}"
 out="$(run --check-upgrade --from-release 2.0.0 2>&1)"; rc=$?
-chk "--check-upgrade --from-release rc=1" "1" "${rc}"
+chk "--from-release 已移除(未知参数) rc=1" "1" "${rc}"
+chk_contains "--from-release 未知参数提示" "未知参数" "${out}"
+out="$(run --check-upgrade --accept-version-cross 2>&1)"; rc=$?
+chk "--check-upgrade --accept-version-cross rc=1" "1" "${rc}"
+chk_contains "检查模式不接受版本跨度确认" "不接受 --accept-version-cross" "${out}"
 out="$(run --check-upgrade --destroy-platform-data 2>&1)"; rc=$?
 chk "--check-upgrade --destroy-platform-data rc=1" "1" "${rc}"
 

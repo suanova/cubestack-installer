@@ -163,12 +163,15 @@ $(_component_meta_list stub)
                         与 --fresh/--with-k8s/--with-scale/--phase/--only/--enable/--skip/
                         --steps/--list/--list-steps 互斥; 允许与 --release/--to-release 组合;
                         也不能与 --upgrade-operator/--upgrade-dry-run 同时使用, 且不接受
-                        --from-release/--backup-dir/--allow-db-major-upgrade/
+                        --backup-dir/--allow-db-major-upgrade/
                         --accept-storage-change/--accept-config-drift/--destroy-platform-data
   --check-upgrade-json  同 --check-upgrade, 输出机器可读 JSON(隐含检查模式)
   --check-upgrade-output <file>  把 JSON 结果写入文件(隐含检查模式)
-  --from-release <ver>  可选: 期望的当前版本(缺失时由 release 模块从 helm 读取)
   --to-release <ver>    目标版本(默认取版本树 release.env 的 RELEASE_VERSION)
+  --accept-version-cross    显式接受跨 1 个 minor line 的升级(如 2.1 → 2.2);
+                        跨多个 minor line 或 major(2.x → 3.x)默认拒绝, 必须逐级/独立 runbook
+  版本跨度策略: 同 line(snapshot/patch)直接升级; 2.1 → 2.2 需 --accept-version-cross;
+                2.1 → 2.3 必须逐级(先 2.2, 再 2.3); 2.x → 3.x 需独立迁移 runbook
   --backup-dir <dir>    升级备份目录(默认 /var/lib/cubestack/upgrade-backup/<ts>)
   --allow-db-major-upgrade  显式允许数据库 major 变化(由 release 判定; 仍需独立 runbook)
   --accept-storage-change   显式接受存储变更(默认拒绝)
@@ -229,8 +232,9 @@ VERIFY_OFFLINE_ARG=""
 NO_VERIFY_OFFLINE=0
 # --upgrade-operator: 平台升级模式(只升级 operator/平台组件, 不碰 k8s/Ceph/节点)
 UPGRADE_OPERATOR=0; UPGRADE_DRY_RUN=0
-UPGRADE_FROM_RELEASE=""; UPGRADE_TO_RELEASE=""; UPGRADE_BACKUP_DIR=""
+UPGRADE_TO_RELEASE=""; UPGRADE_BACKUP_DIR=""
 UPGRADE_ALLOW_DB_MAJOR=0; UPGRADE_ACCEPT_STORAGE_CHANGE=0; UPGRADE_ACCEPT_CONFIG_DRIFT=0
+UPGRADE_ACCEPT_VERSION_CROSS=0
 DESTROY_PLATFORM_DATA=0
 # --check-upgrade: 只读版本检查(不备份/不预检/不 helm/不写集群; 见 load_config 之后的检查段)
 CHECK_UPGRADE=0; CHECK_UPGRADE_JSON=0; CHECK_UPGRADE_OUTPUT=""
@@ -248,8 +252,8 @@ while [ $# -gt 0 ]; do
             CHECK_UPGRADE=1
             CHECK_UPGRADE_OUTPUT="${2:?--check-upgrade-output 需要文件路径}"
             shift 2 ;;
-        --from-release)       UPGRADE_FROM_RELEASE="${2:?--from-release 需要版本号}"; shift 2 ;;
         --to-release)         UPGRADE_TO_RELEASE="${2:?--to-release 需要版本号}"; shift 2 ;;
+        --accept-version-cross) UPGRADE_ACCEPT_VERSION_CROSS=1; shift ;;
         --backup-dir)         UPGRADE_BACKUP_DIR="${2:?--backup-dir 需要目录}"; shift 2 ;;
         --allow-db-major-upgrade) UPGRADE_ALLOW_DB_MAJOR=1; shift ;;
         --accept-storage-change)  UPGRADE_ACCEPT_STORAGE_CHANGE=1; shift ;;
@@ -374,10 +378,10 @@ if [ "${CHECK_UPGRADE}" = "1" ]; then
     [ "${LIST_STEPS}" = "1" ] && { err "--check-upgrade 不接受 --list-steps"; _cu_err=1; }
     [ "${LIST}" = "1" ] && { err "--check-upgrade 不接受 --list"; _cu_err=1; }
     [ "${UPGRADE_OPERATOR}" = "1" ] && { err "--check-upgrade 与 --upgrade-operator/--upgrade-dry-run 互斥"; _cu_err=1; }
-    # 当前版本只从集群读取: 不接受 --from-release; 其余升级专用开关在检查模式下无意义,
+    # 当前版本只从集群读取; 其余升级专用开关在检查模式下无意义,
     # 明确拒绝而不是静默忽略(避免用户误以为检查会按这些开关判定)。
-    [ -n "${UPGRADE_FROM_RELEASE}" ] && { err "--check-upgrade 不接受 --from-release(当前版本只从集群读取)"; _cu_err=1; }
     [ -n "${UPGRADE_BACKUP_DIR}" ] && { err "--check-upgrade 不接受 --backup-dir"; _cu_err=1; }
+    [ "${UPGRADE_ACCEPT_VERSION_CROSS}" = "1" ] && { err "--check-upgrade 不接受 --accept-version-cross(检查只报告跨度)"; _cu_err=1; }
     [ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && { err "--check-upgrade 不接受 --allow-db-major-upgrade(检查只报告 DB major)"; _cu_err=1; }
     [ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && { err "--check-upgrade 不接受 --accept-storage-change(存储由预检负责)"; _cu_err=1; }
     [ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && { err "--check-upgrade 不接受 --accept-config-drift"; _cu_err=1; }
@@ -455,7 +459,8 @@ if [ "${UPGRADE_OPERATOR}" = "1" ]; then
 
     export CUBESTACK_MODULE_ACTION=upgrade
     export CUBESTACK_UPGRADE_MODE=operator
-    export CUBESTACK_UPGRADE_FROM_VERSION="${UPGRADE_FROM_RELEASE}"
+    # 当前版本只从集群读取(不再接受 --from-release); 清掉可能从环境继承的旧值。
+    unset CUBESTACK_UPGRADE_FROM_VERSION
     if [ -z "${UPGRADE_TO_RELEASE}" ]; then
         UPGRADE_TO_RELEASE="$(sed -nE 's/^RELEASE_VERSION=["'\'']?([^"'\'']+)["'\'']?$/\1/p' "${OFFLINE_FILES_ROOT}/release.env" 2>/dev/null | head -1 || true)"
     fi
@@ -468,11 +473,13 @@ if [ "${UPGRADE_OPERATOR}" = "1" ]; then
     export CUBESTACK_UPGRADE_ALLOW_DB_MAJOR="$([ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && echo true || echo false)"
     export CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE="$([ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && echo true || echo false)"
     export CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT="$([ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ACCEPT_VERSION_CROSS="$([ "${UPGRADE_ACCEPT_VERSION_CROSS}" = "1" ] && echo true || echo false)"
     # 不再强制 CUBESTACK_PLATFORM_STEPS: release 默认 plan 已含
     # upgrade_preflight → upgrade_backup → operator 模块; 只有调用方显式设置时才透传 --steps。
     export CUBESTACK_DATA_STORAGE_CLASS="${CUBESTACK_DATA_STORAGE_CLASS:-ceph-rbd-durable}"
     export CUBESTACK_DATA_RWX_STORAGE_CLASS="${CUBESTACK_DATA_RWX_STORAGE_CLASS:-cephfs-durable}"
-    say "升级模式: ${UPGRADE_FROM_RELEASE:-<自动识别>} → ${UPGRADE_TO_RELEASE}; 备份目录 ${CUBESTACK_UPGRADE_BACKUP_DIR}"
+    say "升级模式: <自动识别> → ${UPGRADE_TO_RELEASE}; 备份目录 ${CUBESTACK_UPGRADE_BACKUP_DIR}"
+    say "  版本跨度: 同 line 直接升级; 2.1→2.2 需 --accept-version-cross; >1 minor 或 major 默认拒绝"
     say "  版本树: ${_up_modules}(installer 只编排; 预检/备份/检查由 release 执行)"
 fi
 
