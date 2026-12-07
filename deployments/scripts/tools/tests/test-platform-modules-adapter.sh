@@ -37,6 +37,11 @@ if [ -n "${CUBESTACK_OPERATOR_CONF:-}" ] && [ -f "${CUBESTACK_OPERATOR_CONF}" ];
     # shellcheck disable=SC1090
     source "${CUBESTACK_OPERATOR_CONF}"
 fi
+# 模拟私有 load_config: 再 source $CLUSTER_CONF 重建 NODES(数组不可跨进程 export, bash 5.1)
+if [ -n "${CLUSTER_CONF:-}" ] && [ -f "${CLUSTER_CONF}" ]; then
+    # shellcheck disable=SC1090
+    source "${CLUSTER_CONF}"
+fi
 {
     printf 'args=%s\n' "$*"
     printf 'CLUSTER_CONF=%s\n' "${CLUSTER_CONF:-}"
@@ -52,6 +57,23 @@ fi
     printf 'PRIVATE_CONF_VAR=%s\n' "${PRIVATE_CONF_VAR:-}"
     printf 'LOG_FILE=%s\n' "${LOG_FILE:-<unset>}"
     printf 'PWD=%s\n' "${PWD}"
+    # 模拟私有层 10 字段 node_parse(role,hostname,ip,mac,mem,cpu,disk,user,pw,type):
+    # 第4位 MAC 形态或 "-" 且第8位非空 → 旧10字段; 否则新5字段(user=第4位)。
+    _i=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        _i=$((_i + 1))
+        IFS=, read -r _r _h _ip _f4 _f5 _f6 _f7 _f8 _f9 _f10 <<<"${_line}"
+        if [[ "${_f4}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] || { [ "${_f4}" = "-" ] && [ -n "${_f8}" ]; }; then
+            printf 'NORM_RAW%d=%s\n' "${_i}" "${_line}"
+            printf 'NORM_USER%d=%s\n' "${_i}" "${_f8}"
+            printf 'NORM_FIELDS%d=%s|%s|%s|%s\n' "${_i}" "${_f4}" "${_f5}" "${_f6}" "${_f7}"
+            printf 'NORM_TYPE%d=%s\n' "${_i}" "${_f10}"
+        else
+            printf 'NORM_USER%d=%s\n' "${_i}" "${_f4}"
+            printf 'NORM_PW%d=%s\n' "${_i}" "${_f5}"
+        fi
+    done
 } > "${ADAPTER_DUMP:?ADAPTER_DUMP required}"
 EOF
 chmod +x "${TMP}/platform/deploy.sh"
@@ -93,7 +115,16 @@ echo "== ② install: cluster.conf/release.env/私有 conf 传递 + LOG_FILE 隔
 run_adapter "${TMP}/dump.txt" >/dev/null 2>&1; rc=$?
 chk "install rc=0" "0" "${rc}"
 chk "install 无参数" "" "$(dumpval args)"
-chk "CLUSTER_CONF 传递" "${TMP}/cluster.conf" "$(dumpval CLUSTER_CONF)"
+# CLUSTER_CONF: 5字段 NODES 会被规范化成副本(⑦), 10字段/无NODES 原样 —— 两者都合规,
+# 这里断言"指向存在且可读的 conf 文件"(② 夹具是 5 字段行 → 期望规范化副本)。
+_dumped_conf="$(dumpval CLUSTER_CONF)"
+case "${_dumped_conf}" in
+    "${TMP}/cluster.conf") echo "  ok  CLUSTER_CONF 原样传递(未触发规范化)" ;;
+    */cubestack-platform-nodes.*)
+        # 适配层 EXIT trap 应已清理副本(部署后不残留含用户名的临时文件)
+        chk "CLUSTER_CONF 指向规范化副本且部署后已清理" "1" "$([ -e "${_dumped_conf}" ] && echo 0 || echo 1)" ;;
+    *) chk "CLUSTER_CONF 原样传递" "${_dumped_conf}" "${TMP}/cluster.conf" ;;
+esac
 chk "CLUSTER_DEFAULTS_CONF 传递" "${REPO_ROOT}/deployments/config/cluster.defaults.conf" "$(dumpval CLUSTER_DEFAULTS_CONF)"
 chk "CUBESTACK_OFFLINE_ROOT 传递" "${TMP}/offline" "$(dumpval CUBESTACK_OFFLINE_ROOT)"
 chk "OFFLINE_FILES_ROOT 传递" "${TMP}/offline" "$(dumpval OFFLINE_FILES_ROOT)"
@@ -145,5 +176,46 @@ run_adapter "${TMP}/dump2.txt" \
 chk "find 到非默认路径 conf" "from-nested-conf" "$(dumpval_file "${TMP}/dump2.txt" PRIVATE_CONF_VAR)"
 chk "CUBESTACK_OPERATOR_CONF 指向实际路径" "${TMP}/nested/platform/modules/custom/conf/cubestack-operator.conf" \
     "$(dumpval_file "${TMP}/dump2.txt" CUBESTACK_OPERATOR_CONF)"
+
+echo "== ⑦ NODES 规范化: 5字段(installer)→10字段(私有层契约, 解耦 2026-12-07) =="
+# 背景: 私有安装器 lib 的 node_parse/ssh_user_for_ip 只认旧 10 字段
+# (role,hostname,ip,mac,mem,cpu,disk,user,password,node_type); installer cluster.conf 是新
+# 5 字段(role,hostname,ip,ssh_user,ssh_password)。适配层直接 export CLUSTER_CONF → 私有层
+# 第 4 位用户名被当 MAC、user 回退全局 SSH_USER → SSH 连错用户(publickey denied, 实机 135)。
+# 解耦原则: installer 修改自己的 NODES 格式**不得依赖** release 树同步升级 —— 适配层负责
+# 把 NODES 规范化成私有层契约(10 字段)再传递; 已是 10 字段的行原样保留(幂等)。
+mkdir -p "${TMP}/norm/platform" "${TMP}/norm/offline"
+cp "${TMP}/platform/deploy.sh" "${TMP}/norm/platform/deploy.sh"
+cp "${TMP}/offline/release.env" "${TMP}/norm/offline/release.env"
+cat > "${TMP}/norm5.conf" <<'EOF'
+SSH_USER="${SSH_USER:-ubuntu}"
+NODES=(
+  "master,cubestack-k8s-master01,10.6.7.135,root,-"
+  "worker,cubestack-k8s-worker01,10.66.3.171,-,-"
+)
+EOF
+cat > "${TMP}/norm10.conf" <<'EOF'
+NODES=(
+  "master,m1,10.0.0.1,aa:bb:cc:dd:ee:01,8,4,100,ubuntu,-,bm"
+)
+EOF
+: > "${TMP}/dump3.txt"
+run_adapter "${TMP}/dump3.txt" \
+    CLUSTER_CONF="${TMP}/norm5.conf" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/norm/platform" \
+    OFFLINE_FILES_ROOT="${TMP}/norm/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/norm/offline" \
+    >/dev/null 2>&1
+chk "5字段: 显式 user 平移到第8位" "$(dumpval_file "${TMP}/dump3.txt" NORM_USER1)" "root"
+chk "5字段: \"-\" user 解析为全局 SSH_USER" "$(dumpval_file "${TMP}/dump3.txt" NORM_USER2)" "ubuntu"
+chk "5字段: mac/mem/cpu/disk 填无信息占位" "$(dumpval_file "${TMP}/dump3.txt" NORM_FIELDS2)" "-|-|-|-"
+chk "5字段: node_type=auto(由私有层 node_is_vm 默认兜底)" "$(dumpval_file "${TMP}/dump3.txt" NORM_TYPE2)" "auto"
+: > "${TMP}/dump4.txt"
+run_adapter "${TMP}/dump4.txt" \
+    CLUSTER_CONF="${TMP}/norm10.conf" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/norm/platform" \
+    OFFLINE_FILES_ROOT="${TMP}/norm/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/norm/offline" \
+    >/dev/null 2>&1
+chk "10字段行原样保留(幂等, 不重排)" "$(dumpval_file "${TMP}/dump4.txt" NORM_RAW1)" \
+    "master,m1,10.0.0.1,aa:bb:cc:dd:ee:01,8,4,100,ubuntu,-,bm"
 
 exit "${fail}"
