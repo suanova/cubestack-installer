@@ -943,13 +943,20 @@ _patch_rook_csi_provisioner_replicas() {
     [ "${_explicit}" = "1" ] && return 0
     # 已存在 deployment 仍保持旧副本(csi-operator 调和有延迟)→ 直接 scale 兜底(幂等;
     # Driver CR 是事实源, csi-operator 后续按它维持)。
+    # ★ best-effort: scale 失败只告警不传播非零 —— 本函数在 CephCluster 建立前裸调用,
+    #   set -e 下非零返回会中止整个部署; 成功的 Driver patch 已保留, csi-operator 会
+    #   按 Driver CR 的 replicas 调和 Deployment(scale 只是提前收敛的优化路径)。
     for _line in rook-ceph.cephfs.csi.ceph.com-ctrlplugin rook-ceph.rbd.csi.ceph.com-ctrlplugin; do
         _dep_replicas="$(SSH "${K} -n ${CEPH_NAMESPACE} get deploy ${_line} -o jsonpath=${_jp_dep} 2>/dev/null || true")"
-        if [ -n "${_dep_replicas}" ] && [ "${_dep_replicas}" != "${_want}" ]; then
-            SSH "${K} -n ${CEPH_NAMESPACE} scale deploy ${_line} --replicas=${_want}" >/dev/null 2>&1 \
-                && ok "  deploy ${_line} scale → ${_want}(立即收敛, csi-operator 后续按 Driver CR 维持)"
+        [ -n "${_dep_replicas}" ] || continue
+        [ "${_dep_replicas}" != "${_want}" ] || continue
+        if SSH "${K} -n ${CEPH_NAMESPACE} scale deploy ${_line} --replicas=${_want}" >/dev/null 2>&1; then
+            ok "  deploy ${_line} scale → ${_want}(立即收敛, csi-operator 后续按 Driver CR 维持)"
+        else
+            warn "  deploy ${_line} scale 兜底失败(不阻塞; csi-operator 将按 Driver CR replicas=${_want} 调和)"
         fi
     done
+    return 0
 }
 
 # Rook 不会把 CephCluster.spec.placement 的变更回写到**已存在**的 mon/mgr/osd Deployment 模板
