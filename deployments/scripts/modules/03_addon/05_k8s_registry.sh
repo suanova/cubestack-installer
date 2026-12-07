@@ -172,6 +172,10 @@ init_remote_kubectl || exit 1
 #   ImagePullBackOff。这里幂等重建(存在不动), SC 用**当前派生值**(internal/external=
 #   ceph-block, none/fallback=local-path; 与 lib-common 二选一派生一致)。与 kubespray
 #   模板 registry-pvc.yml.j2 同字段(accessModes RWO / 容量 REGISTRY_DISK_SIZE)。
+#   ⚠ 调用点在**下方 SC 预检之后**(2026-12-07 CodeRabbit): 先建 PVC 再预检的话, ceph-block
+#   SC 缺失时会先创建指向缺失 SC 的 PVC 再 exit —— PVC 的 storageClassName **不可变**,
+#   用户按报错改回 local-path 重跑后, 本函数见 PVC 已存在而保留错误声明 → registry 永久
+#   Pending。预检先行让"SC 缺失"在创建任何声明前退出, local-path 重试才能建出正确 PVC。
 _ensure_registry_pvc() {
     local _exists
     _exists="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
@@ -201,11 +205,12 @@ EOF
         warn "  registry-pvc 重建失败(registry pod 将 Pending; 手动: kubectl -n kube-system apply 上方 PVC)"
     fi
 }
-_ensure_registry_pvc
+# 调用点在下方 SC 预检之后(顺序见函数注释: SC 缺失时先失败, 不创建指向缺失 SC 的 PVC)。
 
 # ★ 后端 SC 必须已存在(issue #206): --with-k8s 只跑基座, 会跳过 ceph_csi; 若 registry
 #   用 ceph SC, PVC 会 Pending 到 REGISTRY_WAIT_SECONDS 超时。这里立即失败并给出恢复命令。
 #   已 Bound 的 PVC 不依赖 SC 继续存在, 跳过检查避免误伤存量集群。
+#   ⚠ 必须先于 _ensure_registry_pvc(见该函数注释: SC 缺失时不得先创建指向缺失 SC 的 PVC)。
 if [ -n "${REGISTRY_STORAGE_CLASS:-}" ] && [ "${REGISTRY_STORAGE_CLASS}" != "local-path" ]; then
     _reg_pvc_phase="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.status.phase}' 2>/dev/null || true)"
     if [ "${_reg_pvc_phase}" != "Bound" ] \
@@ -214,10 +219,15 @@ if [ -n "${REGISTRY_STORAGE_CLASS:-}" ] && [ "${REGISTRY_STORAGE_CLASS}" != "loc
         err "  external Ceph: 先运行 --steps ceph_csi(创建 CephConnection/StorageClass), 再重跑本模块"
         err "  internal Ceph: 先运行 --steps ceph,ceph_csi"
         err "  或把 REGISTRY_STORAGE_CLASS 改为 local-path"
+        if [ -n "${_reg_pvc_phase}" ]; then
+            err "  ⚠ 已存在的 registry-pvc(status=${_reg_pvc_phase})若 storageClassName 指向缺失的 SC, 该字段不可变 —"
+            err "    切换后端前先删除: kubectl -n kube-system delete pvc registry-pvc(重跑本模块会按新后端重建)"
+        fi
         exit 1
     fi
     unset _reg_pvc_phase
 fi
+_ensure_registry_pvc
 bash "${SCRIPT_DIR}/tools/lb/deploy-registry.sh"
 
 # ---------------- 就绪等待(关键) ----------------
