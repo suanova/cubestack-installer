@@ -195,9 +195,9 @@ if [ "${#_MIP[@]}" -lt 3 ]; then
 fi
 
 echo ""
-echo -e "\033[41m\033[97m ⚠  即将执行 VIP 漂移演练(破坏性) \033[0m"
-echo -e "\033[41m\033[97m   将移走 leader(${_LEADER})的 kube-vip manifest, 等待租约过期后 VIP 应漂到另一台 master。\033[0m"
-echo -e "\033[41m\033[97m   期间 API 会有约 5-15 秒抖动, 演练结束自动恢复。\033[0m"
+echo -e "\033[43m\033[30m ⚠  即将执行 VIP 漂移演练(破坏性) \033[0m"
+echo -e "\033[43m\033[30m   将移走 leader(${_LEADER})的 kube-vip manifest, 等待租约过期后 VIP 应漂到另一台 master。\033[0m"
+echo -e "\033[43m\033[30m   期间 API 会有约 5-15 秒抖动, 演练结束自动恢复。\033[0m"
 
 # 先备份 manifest —— 即使脚本被中断也留可手工恢复的副本
 _BAK="/tmp/kube-vip.yml.verify-bak.$$"

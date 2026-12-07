@@ -612,11 +612,11 @@ fi
 # ---------------- 3) 醒目提醒 + sleep(防覆盖磁盘 double-check) ----------------
 say "[2/8] 部署前安全确认 ..."
 echo ""
-echo -e "\033[41m\033[97m================================================================================\033[0m"
-echo -e "\033[41m\033[97m ⚠⚠⚠  Ceph 集群部署确认(将使用以下节点与裸盘, 请仔细核对)      ⚠⚠⚠\033[0m"
-echo -e "\033[41m\033[97m   Rook ${ROOK_VERSION:-v1.21.1} / Ceph ${CEPH_VERSION} / mon=${CEPH_MON_COUNT} / mgr=${CEPH_MGR_COUNT}\033[0m"
-echo -e "\033[41m\033[97m   副本 size=${CEPH_POOL_REPLICAS} min_size=${CEPH_POOL_MIN_SIZE}(故障域 ${CEPH_EFF_FAILURE_DOMAIN:-host})\033[0m"
-echo -e "\033[41m\033[97m   存储节点 label: ${CEPH_NODE_LABEL}   命名空间: ${CEPH_NAMESPACE}\033[0m"
+echo -e "\033[43m\033[30m================================================================================\033[0m"
+echo -e "\033[43m\033[30m ⚠⚠⚠  Ceph 集群部署确认(将使用以下节点与裸盘, 请仔细核对)      ⚠⚠⚠\033[0m"
+echo -e "\033[43m\033[30m   Rook ${ROOK_VERSION:-v1.21.1} / Ceph ${CEPH_VERSION} / mon=${CEPH_MON_COUNT} / mgr=${CEPH_MGR_COUNT}\033[0m"
+echo -e "\033[43m\033[30m   副本 size=${CEPH_POOL_REPLICAS} min_size=${CEPH_POOL_MIN_SIZE}(故障域 ${CEPH_EFF_FAILURE_DOMAIN:-host})\033[0m"
+echo -e "\033[43m\033[30m   存储节点 label: ${CEPH_NODE_LABEL}   命名空间: ${CEPH_NAMESPACE}\033[0m"
 # 确认屏用: 按分类逐行列出某节点的磁盘 + 证据(供人工核对到底动哪些盘)
 _show_node_class() {   # <hostname> <分类> <标题> <颜色码>
     local _hn="$1" _want="$2" _title="$3" _color="$4" _d _c _e _list=""
@@ -637,7 +637,7 @@ _show_node_class() {   # <hostname> <分类> <标题> <颜色码>
 
 for _hn in "${CEPH_NODE_HOSTS[@]}"; do
     if [ -n "${NODE_TSV[${_hn}]:-}" ]; then
-        _REDBG='\033[41m\033[97m'
+        _REDBG='\033[43m\033[30m'
         _show_node_class "${_hn}" free  "空闲裸盘(将作新 OSD)"            "${_REDBG}"
         _show_node_class "${_hn}" ceph  "上次 Ceph 占用(覆盖安装将清空复用)" "${_REDBG}"
         _show_node_class "${_hn}" mixed "混合盘(不清理, 需人工判断)"       "${_REDBG}"
@@ -646,16 +646,16 @@ for _hn in "${CEPH_NODE_HOSTS[@]}"; do
             || echo -e "${_REDBG}   · ${_hn}  →  <无可用盘! 该节点不会创建 OSD>\033[0m"
         unset _REDBG
     else
-        echo -e "\033[41m\033[97m   · ${_hn}  →  裸盘(显式 CEPH_DATA_DISKS): ${NODE_DISKS[${_hn}]:-<无!>}\033[0m"
+        echo -e "\033[43m\033[30m   · ${_hn}  →  裸盘(显式 CEPH_DATA_DISKS): ${NODE_DISKS[${_hn}]:-<无!>}\033[0m"
     fi
 done
-echo -e "\033[41m\033[97m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
-echo -e "\033[41m\033[97m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
-echo -e "\033[41m\033[97m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
-echo -e "\033[41m\033[97m   ③ 「在用盘/混合盘」默认不动(显式盘 + CEPH_WIPE_FORCE=true 才越过护栏) \033[0m"
-echo -e "\033[41m\033[97m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
-echo -e "\033[41m\033[97m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
-echo -e "\033[41m\033[97m================================================================================\033[0m"
+echo -e "\033[43m\033[30m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
+echo -e "\033[43m\033[30m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
+echo -e "\033[43m\033[30m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
+echo -e "\033[43m\033[30m   ③ 「在用盘/混合盘」默认不动(显式盘 + CEPH_WIPE_FORCE=true 才越过护栏) \033[0m"
+echo -e "\033[43m\033[30m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
+echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
+echo -e "\033[43m\033[30m================================================================================\033[0m"
 echo ""
 if [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
     say "请核对上方 Ceph 存储节点/裸盘(有误输入 n 中止; CEPH_CONFIRM_SLEEP=0 可跳过)..."
