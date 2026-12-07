@@ -160,7 +160,7 @@ _normalize_nodes_for_platform() {
         echo "# 自动生成(54_platform_modules NODES 规范化): installer 5字段 → 私有层 10字段契约"
         echo "# 原 cluster.conf: ${CLUSTER_CONF}(文件保持原样, 未改写)"
         echo "NODES=("
-        printf '  "%s"\n' "${_out[@]}"
+        printf '  %q\n' "${_out[@]}"
         echo ")"
     } > "${_PLATFORM_NODES_CONF}"
     # 私有层通过再 source $CLUSTER_CONF 拿 NODES; 指到规范化副本。SSH_USER 也导出:
