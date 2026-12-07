@@ -41,7 +41,7 @@ SSH_KEY_PATH="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
 _host_ssh() {   # _host_ssh <ip> <command...>
     local h="$1"; shift
     ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
+        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
 }
 
 _MHOST=($(master_hosts))

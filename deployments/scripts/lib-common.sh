@@ -1656,7 +1656,7 @@ CPH_SSH_TIMEOUT="${CEPH_PREFLIGHT_SSH_TIMEOUT:-20}"
 case "${CPH_SSH_TIMEOUT}" in ''|*[!0-9]*) CPH_SSH_TIMEOUT=20 ;; esac
 ceph_preflight_node_ssh() {   # <ip> <remote-cmd>
     timeout "${CPH_SSH_TIMEOUT}" ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-        -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
         -o ConnectTimeout=8 "$(ssh_user_for_ip "$1")@$1" "$2" </dev/null
 }
 
@@ -1908,7 +1908,7 @@ ensure_node_ssh_access() {
             [ -n "${NODE_IP}" ] || continue
             if ! ssh -i "${default_dir}/id_rsa" -F /dev/null -o IdentitiesOnly=yes \
                     -o BatchMode=yes -o StrictHostKeyChecking=no \
-                    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                    -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                     "${NODE_USER}@${NODE_IP}" true 2>/dev/null; then
                 all_ok=0
                 break
@@ -2204,7 +2204,7 @@ kube_vip_derive() {
         for _host in $(master_ips); do
             _u="$(ssh_user_for_ip "${_host}")"
             ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                 "${_u}@${_host}" "${probe//__IP__/${ip}}" >/dev/null 2>&1 || return 1
         done
         return 0
@@ -2262,7 +2262,7 @@ is_cluster_live() {
     local ssh_key="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
     local _user; _user="$(ssh_user_for_ip "${m1}")"
     ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${m1}" \
+        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${m1}" \
         "command -v kubectl >/dev/null 2>&1 && sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o name 2>/dev/null | head -1" \
         2>/dev/null | grep -q .
 }
@@ -2282,7 +2282,7 @@ kube_vip_is_bound() {
     for _host in $(master_ips); do
         _user="$(ssh_user_for_ip "${_host}")"
         if ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${_host}" \
+               -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${_host}" \
                "ip route get '${vip}' 2>/dev/null | grep -q 'local ${vip} '" 2>/dev/null; then
             vlog "VIP ${vip} 已绑定在 ${_host}"
             return 0
@@ -3681,12 +3681,12 @@ EOS
         IFS='|' read -r hn ip user pw <<< "${line}"
         rcmd="sudo bash -s"; [ "${user}" = "root" ] && rcmd="bash -s"
         if [ -f "${key}" ] && ssh -i "${key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                 "${user}@${ip}" "${rcmd}" < "${tmp}" >/dev/null 2>&1; then
             continue
         fi
         if [ -n "${pw}" ] && command -v sshpass >/dev/null 2>&1 && \
-            env SSHPASS="${pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            env SSHPASS="${pw}" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                 -o ConnectTimeout=8 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
                 "${user}@${ip}" "${rcmd}" < "${tmp}" >/dev/null 2>&1; then
             continue
@@ -3721,7 +3721,7 @@ sync_kubeconfig() {
     # BatchMode=yes: 密钥失败立即返回(不读 tty 密码提示; 交互终端下读 tty 会 SIGTTIN
     #   永久卡死, 见 ceph-detect-disks.sh 2026-09-09 注释)
     local _fm_user; _fm_user="$(ssh_user_for_ip "${fm}")"
-    ssh -i "${SSH_KEY:-${HOME}/.ssh/cubestack_k8s}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    ssh -i "${SSH_KEY:-${HOME}/.ssh/cubestack_k8s}" -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
         "${_fm_user}@${fm}" "sudo cat /etc/kubernetes/admin.conf" > "${tmp}" 2>/dev/null \
         || { rm -f "${tmp}"; return 1; }
     [ -s "${tmp}" ] || { rm -f "${tmp}"; return 1; }
@@ -3958,7 +3958,7 @@ check_offline_files() {
 node_gpu_probe() {
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
     _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
         nv=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l | tr -d " ")
         [ -n "${nv}" ] || nv=0
@@ -3997,7 +3997,7 @@ node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
 node_host_nvidia_driver_works() {
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
     _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
         _shim=/usr/local/bin/nvidia-smi
         if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
@@ -4090,10 +4090,10 @@ init_remote_kubectl() {
     # 登录用户按**首个 master 在 NODES 里的解析值**(逐行覆盖优先, 见 ssh_user_for_ip);
     # 未命中/未配置 → 全局 SSH_USER(root|ubuntu 单一旋钮)。
     FIRST_MASTER_USER="$(ssh_user_for_ip "${FIRST_MASTER}")"
-    SSH() { ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    SSH() { ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                "${FIRST_MASTER_USER}@${FIRST_MASTER}" "$@"; }
     # 字符串式(伪代码/单行命令场景, 如 addon_stub 步骤数组): ssh ... ${FIRST_MASTER_USER}@${FIRST_MASTER}
-    SSH_CMD="ssh -i ${SSH_KEY} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 ${FIRST_MASTER_USER}@${FIRST_MASTER}"
+    SSH_CMD="ssh -i ${SSH_KEY} -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 ${FIRST_MASTER_USER}@${FIRST_MASTER}"
     K="sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf"
     _INIT_REMOTE_KUBECTL=1
     return 0

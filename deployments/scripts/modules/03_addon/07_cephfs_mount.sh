@@ -257,7 +257,7 @@ _node_ssh() {
     local user pw line
     user="$(ssh_user_for_ip "${ip}")"
     if timeout 30 ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-            -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${user}@${ip}" "$@" 2>/dev/null; then
+            -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${user}@${ip}" "$@" 2>/dev/null; then
         return 0
     fi
     pw="$(
@@ -268,7 +268,7 @@ _node_ssh() {
         done
     )"
     if [ -n "${pw}" ] && command -v sshpass >/dev/null 2>&1; then
-        timeout 30 sshpass -p "${pw}" ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        timeout 30 sshpass -p "${pw}" ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o ConnectTimeout=8 "${user}@${ip}" "$@"
         return $?
     fi
@@ -403,7 +403,7 @@ _validate_inputs || exit 1
 _apply_yaml() {
     local content="$1"
     printf '%s' "${content}" | ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
         "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} apply -f -"
 }
 

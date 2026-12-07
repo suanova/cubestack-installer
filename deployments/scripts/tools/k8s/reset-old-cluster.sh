@@ -38,7 +38,7 @@ done
 
 _ssh_p() {  # _ssh_p <ip> <cmd>   —— 只读探测
     ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-        -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
         "$(ssh_user_for_ip "${1}")@${1}" "$2" 2>/dev/null
 }
 

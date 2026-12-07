@@ -45,7 +45,7 @@ MANIFEST="/etc/kubernetes/manifests/nginx-proxy.yml"
 _hssh() { local h="$1"; shift
     # 登录用户按目标节点在 NODES 的解析值(逐行覆盖优先; 见 lib-common ssh_user_for_ip)
     ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@"; }
+        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@"; }
 
 # ⚠ **必须显式 return 0**: 循环的退出码 = 末次迭代的命令, 末节点角色不匹配时本函数返回 1。
 #   调用方 `ALL_IPS="$(_by_role master; _by_role worker)"` 会被赋值语句原样拿到该退出码,

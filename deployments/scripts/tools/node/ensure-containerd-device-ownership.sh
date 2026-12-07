@@ -50,7 +50,7 @@ for _a in "$@"; do
 done
 
 SSH_KEY="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
-SSH_BASE_OPTS=(-o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8)
+SSH_BASE_OPTS=(-o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8)
 
 # 按 IP 找 NODES 里的 user/pw(node_parse 归一化); 找不到用全局默认
 # 按 IP 找 NODES 里的 user(node_parse 归一化; "-" → 全局 SSH_USER); 找不到用全局默认

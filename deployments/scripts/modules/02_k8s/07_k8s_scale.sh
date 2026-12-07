@@ -74,11 +74,11 @@ _master_kubectl() {
     # 密钥优先(BatchMode), 失败回退 sshpass 密码
     if [ -f "${ssh_key}" ]; then
         out=$(ssh -i "${ssh_key}" \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 \
+            -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 \
             "${m_user}@${m_ip}" "${m_cmd}" 2>/dev/null || true)
     fi
     if [ -z "${out}" ] && [ -n "${m_pw}" ] && command -v sshpass >/dev/null 2>&1; then
-        out=$(env SSHPASS="${m_pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        out=$(env SSHPASS="${m_pw}" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
             -o ConnectTimeout=10 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "${m_user}@${m_ip}" "${m_cmd}" 2>/dev/null || true)
     fi
@@ -341,11 +341,11 @@ EOF
         local ip="$1" user="$2" pw="$3"
         local key="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
         if [ -f "${key}" ]; then
-            ssh -i "${key}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+            ssh -i "${key}" -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                 "${user}@${ip}" "sudo bash -s" < "${_HOSTS_SCRIPT}" 2>/dev/null && return 0
         fi
         if [ -n "${pw}" ] && command -v sshpass >/dev/null 2>&1; then
-            env SSHPASS="${pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            env SSHPASS="${pw}" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
                 -o ConnectTimeout=8 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
                 "${user}@${ip}" "sudo bash -s" < "${_HOSTS_SCRIPT}" 2>/dev/null && return 0
         fi

@@ -280,7 +280,7 @@ for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ -n "${NODE_IP:-}" ] || continue
-    _info="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    _info="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
         "$(ssh_user_for_ip "${NODE_IP}")@${NODE_IP}" \
         "ng=\$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l); k=\$(uname -r); . /etc/os-release 2>/dev/null; echo \"\$ng \$k \$VERSION_ID\"" 2>/dev/null || echo "0 unknown unknown")"
     _ngpu="${_info%% *}"; _rest="${_info#* }"; _kern="${_rest%% *}"; _osid="${_rest#* }"
@@ -674,7 +674,7 @@ esac'
         _snu="$(ssh_user_for_ip "${_sgip}")"
         _ssu=""; [ "${_snu}" != "root" ] && _ssu="sudo -n "
         _sres="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-            -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_snu}@${_sgip}" \
+            -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_snu}@${_sgip}" \
             "${_ssu}sh -c 'set -e
 if [ -e /usr/local/bin/nvidia-smi ] && grep -q cubestack-nvidia-smi-shim /usr/local/bin/nvidia-smi; then rm -f /usr/local/bin/nvidia-smi; fi
 if [ -e /usr/local/nvidia/bin/nvidia-smi ] && ! grep -q cubestack-nvidia-smi-shim /usr/local/nvidia/bin/nvidia-smi; then echo SKIP_CUSTOM; exit 0; fi

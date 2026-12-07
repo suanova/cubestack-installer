@@ -40,9 +40,9 @@ for line in "${NODES[@]:-}"; do
     # 仅在此节点**免密已可用**时检查(密钥不通已在上面的失败分支覆盖, 不误报到 sudo 上)。
     if [ "${NODE_USER}" = "root" ] \
        && ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${NODE_USER}@${NODE_IP}" 'true' 2>/dev/null; then
+              -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${NODE_USER}@${NODE_IP}" 'true' 2>/dev/null; then
         if ! ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+               -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
                "${NODE_USER}@${NODE_IP}" 'command -v sudo >/dev/null 2>&1' 2>/dev/null; then
             err "  ${NODE_HOSTNAME}(${NODE_IP}) 未安装 sudo —— root 模式下部署的远端管理命令仍经 sudo 提权"
             err "  修复(二选一): ① 节点安装 sudo(apt-get install -y sudo / yum install -y sudo)后重跑;"

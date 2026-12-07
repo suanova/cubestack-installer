@@ -105,7 +105,7 @@ _default_master_iface() {
         ip="${NODE_IP}"
         u="$(ssh_user_for_ip "${ip}")"
         if ! ifc="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                      -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${u}@${ip}" \
+                      -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${u}@${ip}" \
                       "${route_cmd}" 2>/dev/null)"; then
             _bad+=("${ip}(探测失败)")
             continue
@@ -164,7 +164,7 @@ if [ -n "${MASTER_IFACE}" ]; then
         _u="$(ssh_user_for_ip "${_ip}")"
         _res=""
         if ! _res="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" \
+                        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" \
                         "if ip link show dev '${MASTER_IFACE}' >/dev/null 2>&1; then echo OK; else echo NO_IFACE; fi" \
                         2>/dev/null)"; then
             _bad_iface+=("${_ip}(不可达)")

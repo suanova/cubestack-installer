@@ -62,7 +62,7 @@ SSH_N() { SSH "$@" </dev/null; }
 _node_metax_pci_count() {   # <ip> [user]
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _n
     _n="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" '
+              -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" '
         n=0
         for f in /sys/bus/pci/devices/*/vendor; do
             [ "$(cat "$f" 2>/dev/null)" = "0x9999" ] && n=$((n+1))
@@ -598,7 +598,7 @@ for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ "${NODE_ROLE}" = "master" ] && [ -n "${NODE_IP}" ] || continue
-    _GPUCNT="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    _GPUCNT="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
         "$(ssh_user_for_ip "${NODE_IP}")@${NODE_IP}" "sudo mx-smi 2>/dev/null | grep 'Attached GPUs' | awk '{print \$NF}'" 2>/dev/null || echo 0)"
     _GPUCNT="$(echo "${_GPUCNT:-0}" | tr -d '[:space:]')"
     if [ "${_GPUCNT:-0}" -gt 0 ] 2>/dev/null; then
