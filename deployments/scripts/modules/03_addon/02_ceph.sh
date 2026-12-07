@@ -895,6 +895,63 @@ _patch_rook_operator_placement() {
     fi
 }
 
+# ★ CSI provisioner(ctrlplugin)副本数按 **master 数**(Ceph 部署面)自动计算(2026-12-07):
+#   rook CSI provisioner 默认 2 副本(按全节点数), 但平台把 controllerPlugin placement 钉到
+#   control-plane + required podAntiAffinity —— "1 master + N worker"集群里 2 副本数学上
+#   不可调度 ⇒ 永久 1/2 Pending(rook 上游已知类问题; https://github.com/rook/rook/issues/9552)。
+#   权威修复路径(实测 135 验证): csi.ceph.io Driver CR 的 spec.controllerPlugin.replicas
+#   (csi-operator 调和 Deployment 的唯一事实源; kubectl explain driver.spec.controllerPlugin
+#   可见 replicas 字段)。双保险: Driver CR 不存在(旧 rook, ROOK_CREATE_CSI_OPERATOR_RESOURCES
+#   =false)时退回 patch operator env ROOK_CSI_PROVISIONER_REPLICAS。
+#   已显式配置 replicas 时**不覆盖**(显式优先)。
+_patch_rook_csi_provisioner_replicas() {
+    local _masters=0 _line _want _drv _dep_replicas _explicit=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        node_parse "${_line}"
+        [ "${NODE_ROLE}" = "master" ] && _masters=$((_masters + 1))
+    done
+    [ "${_masters}" -ge 1 ] || _masters=1
+    _want=$(( _masters < 2 ? _masters : 2 ))
+    local _jp_drv='{.spec.controllerPlugin.replicas}' _jp_env='{.spec.template.spec.containers[0].env[*].name}' _jp_dep='{.spec.replicas}'
+    for _line in rook-ceph.cephfs.csi.ceph.com rook-ceph.rbd.csi.ceph.com; do
+        _drv="$(SSH "${K} -n ${CEPH_NAMESPACE} get driver ${_line} -o jsonpath=${_jp_drv} 2>/dev/null || true")"
+        if [ -n "${_drv}" ] && [ "${_drv}" != "${_want}" ]; then
+            # 已显式配置(_drv 非空)且非本次拓扑目标 → 尊重现有值, 不覆盖(连带不 scale)
+            say "  Driver ${_line} controllerPlugin.replicas=${_drv}(已显式配置, 不覆盖)"
+            _explicit=1
+            continue
+        fi
+        if [ "${_drv}" = "${_want}" ]; then continue; fi
+        if SSH "${K} -n ${CEPH_NAMESPACE} patch driver ${_line} --type=merge -p '{\"spec\":{\"controllerPlugin\":{\"replicas\":${_want}}}}'" >/dev/null 2>&1; then
+            ok "  Driver ${_line} controllerPlugin.replicas → ${_want}(= min(master 节点数, 2); 防钉 control-plane + anti-affinity 死锁)"
+        else
+            # Driver CR 路径失败(旧 rook / CRD 缺字段)→ 退回 operator env
+            if SSH "${K} -n ${CEPH_NAMESPACE} get deploy rook-ceph-operator -o jsonpath=${_jp_env}" 2>/dev/null \
+                | command grep -q "ROOK_CSI_PROVISIONER_REPLICAS"; then
+                say "  ROOK_CSI_PROVISIONER_REPLICAS 已显式配置, 不覆盖"
+                continue
+            fi
+            if SSH "${K} -n ${CEPH_NAMESPACE} patch deploy rook-ceph-operator --type=strategic -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"rook-ceph-operator\",\"env\":[{\"name\":\"ROOK_CSI_PROVISIONER_REPLICAS\",\"value\":\"${_want}\"}]}]}}}}'" >/dev/null 2>&1; then
+                ok "  rook operator env ROOK_CSI_PROVISIONER_REPLICAS → ${_want}(Driver CR 路径不可用, env 兜底)"
+            else
+                warn "  CSI provisioner 副本修正失败(ctrlplugin 可能 1/2 Pending; 手动: kubectl -n ${CEPH_NAMESPACE} patch driver ${_line} --type=merge -p '{\"spec\":{\"controllerPlugin\":{\"replicas\":${_want}}}}')"
+            fi
+        fi
+    done
+    # 任一 Driver 已显式配置 → 不做 deploy scale(尊重显式副本, 避免被拉回冲突)
+    [ "${_explicit}" = "1" ] && return 0
+    # 已存在 deployment 仍保持旧副本(csi-operator 调和有延迟)→ 直接 scale 兜底(幂等;
+    # Driver CR 是事实源, csi-operator 后续按它维持)。
+    for _line in rook-ceph.cephfs.csi.ceph.com-ctrlplugin rook-ceph.rbd.csi.ceph.com-ctrlplugin; do
+        _dep_replicas="$(SSH "${K} -n ${CEPH_NAMESPACE} get deploy ${_line} -o jsonpath=${_jp_dep} 2>/dev/null || true")"
+        if [ -n "${_dep_replicas}" ] && [ "${_dep_replicas}" != "${_want}" ]; then
+            SSH "${K} -n ${CEPH_NAMESPACE} scale deploy ${_line} --replicas=${_want}" >/dev/null 2>&1 \
+                && ok "  deploy ${_line} scale → ${_want}(立即收敛, csi-operator 后续按 Driver CR 维持)"
+        fi
+    done
+}
+
 # Rook 不会把 CephCluster.spec.placement 的变更回写到**已存在**的 mon/mgr/osd Deployment 模板
 # (2026-10-27 容器 c 实测: CR 已含 unschedulable, Deployment 仍只有 control-plane)。
 # 节点池 cordon 后这些 daemon 重启会 Pending, 因此对存量 Deployment 直接补 toleration(幂等)。
@@ -976,6 +1033,7 @@ else
     warn "  Rook 监控 RBAC 应用失败(ServiceMonitor 可能无法创建; 检查 RBAC)"
 fi
 _patch_rook_operator_placement
+_patch_rook_csi_provisioner_replicas
 SSH "${K} -n ${CEPH_NAMESPACE} rollout status deploy/rook-ceph-operator --timeout=180s" >/dev/null 2>&1 \
     || warn "  Rook operator patch 后 180s 内未 Ready(检查 master 标签/taint 与 operator pod 事件)"
 

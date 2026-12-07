@@ -166,6 +166,43 @@ fi
 #   否则 set -u 下裸引用 unbound → 部署成功(registry 已部署)后模块崩溃(本次事故根因)。
 init_remote_kubectl || exit 1
 
+# ★ registry-pvc 缺失自愈(2026-12-07 实机 135): PVC 由 kubespray k8s 阶段创建, 但
+#   --steps ceph / k8s_registry 单跑等路径不含该阶段; 集群重建/PVC 被清后 registry pod
+#   Pending(claimName 指向不存在的 PVC)→ NodePort 不可达 → 所有走集群 registry 的镜像
+#   ImagePullBackOff。这里幂等重建(存在不动), SC 用**当前派生值**(internal/external=
+#   ceph-block, none/fallback=local-path; 与 lib-common 二选一派生一致)。与 kubespray
+#   模板 registry-pvc.yml.j2 同字段(accessModes RWO / 容量 REGISTRY_DISK_SIZE)。
+_ensure_registry_pvc() {
+    local _exists
+    _exists="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
+    [ -n "${_exists}" ] && return 0
+    local _disk="${REGISTRY_DISK_SIZE:-30Gi}"
+    say "  registry-pvc 不存在(SC=${REGISTRY_STORAGE_CLASS:-local-path})→ 按当前后端重建(kubespray 模板同字段)..."
+    if SSH "${K} -n kube-system apply -f -" <<EOF
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: registry-pvc
+  namespace: kube-system
+  labels:
+    addonmanager.kubernetes.io/mode: Reconcile
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: ${REGISTRY_STORAGE_CLASS:-local-path}
+  resources:
+    requests:
+      storage: ${_disk}
+EOF
+    then
+        ok "  registry-pvc 已重建(${REGISTRY_STORAGE_CLASS:-local-path}, ${_disk})"
+    else
+        warn "  registry-pvc 重建失败(registry pod 将 Pending; 手动: kubectl -n kube-system apply 上方 PVC)"
+    fi
+}
+_ensure_registry_pvc
+
 # ★ 后端 SC 必须已存在(issue #206): --with-k8s 只跑基座, 会跳过 ceph_csi; 若 registry
 #   用 ceph SC, PVC 会 Pending 到 REGISTRY_WAIT_SECONDS 超时。这里立即失败并给出恢复命令。
 #   已 Bound 的 PVC 不依赖 SC 继续存在, 跳过检查避免误伤存量集群。
