@@ -483,6 +483,19 @@ if [ "${CHRONY_OK}" != "1" ]; then
         if date -s "@$(( HOST_MS / 1000 ))" >/dev/null 2>&1; then
             STEPPED=1
             echo "date-stepped-by-${OFF}ms"
+            # ★ 步进后重收敛窗口(2026-12-07 实机 135): date -s 会使 timesyncd 短暂丢
+            #   NTPSynchronized 状态(内核时钟被外置步进, 守护进程需重新收敛), 后续
+            #   verify 立即读会撞上瞬时 "no" → 误报失败(此前安装漂移 ≤1s 不步进, 故未现)。
+            #   有界等待回 yes(90s; timesyncd iburst 周期秒级) — 超时如实降级报告。
+            if systemctl is-active --quiet systemd-timesyncd 2>/dev/null \
+               && ! systemctl is-active --quiet chrony 2>/dev/null; then
+                _RESYNC_OK=0
+                for _ri in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+                    [ "$(timedatectl show -p NTPSynchronized --value 2>/dev/null)" = "yes" ] && { _RESYNC_OK=1; break; }
+                    /bin/sleep 3
+                done
+                [ "${_RESYNC_OK}" = "1" ] && echo "post-step-resync-yes" || echo "post-step-resync-timeout"
+            fi
         else
             echo "date-step-failed"
         fi
@@ -628,9 +641,19 @@ verify_clocks() {
                 FAIL=1; FAIL_LIST="${FAIL_LIST}${hn} "
                 continue
             fi
-            if ! node_cmd "${ip}" "${u}" "${pw}" \
-                "bash -c '[ \"\$(timedatectl show -p NTPSynchronized --value 2>/dev/null)\" = yes ]'" >/dev/null 2>&1; then
-                err "  ${hn}(${ip}) systemd-timesyncd 未同步(NTPSynchronized != yes) —— 一次性 date/小偏差不能算 NTP 通过"
+            # ★ 步进后重收敛窗口(2026-12-07): date -s 硬对齐后 timesyncd 短暂
+            #   NTPSynchronized=no 是预期瞬态 —— 单次立即读会误报(实机 135 竞态)。
+            #   有界重试 90s; 仍 no 才判失败(真正的时间源/网络故障撑不满这个窗口)。
+            _ntp_ok=0
+            for _nti in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do
+                if node_cmd "${ip}" "${u}" "${pw}" \
+                    "bash -c '[ \"\$(timedatectl show -p NTPSynchronized --value 2>/dev/null)\" = yes ]'" >/dev/null 2>&1; then
+                    _ntp_ok=1; break
+                fi
+                /bin/sleep 3
+            done
+            if [ "${_ntp_ok}" != "1" ]; then
+                err "  ${hn}(${ip}) systemd-timesyncd 未同步(NTPSynchronized != yes, 90s 重试后) —— 一次性 date/小偏差不能算 NTP 通过"
                 err "    修复: 检查 timesyncd 上游/DNS/网络, 待 timedatectl show 显示 NTPSynchronized=yes 后重跑"
                 FAIL=1; FAIL_LIST="${FAIL_LIST}${hn} "
                 continue
