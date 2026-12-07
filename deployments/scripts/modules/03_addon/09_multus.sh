@@ -24,8 +24,8 @@
 #   · 默认多网留空: kubespray 的 kube_network_plugin_multus=false 保持不动(本项目用
 #     本方独立 DaemonSet, 不依赖 kubespray 集成)。
 # 数据源: cluster.conf (MULTUS_ENABLED / MULTUS_SAVE_DIR / MULTUS_IMAGE_TAG /
-#         MULTUS_MASTER_IFACE / MULTUS_SUBNET / MULTUS_RANGE_START / MULTUS_RANGE_END /
-#         MULTUS_GATEWAY / MULTUS_NAD_NAME / REGISTRY_* / NODES / SSH_KEY_NAME)
+#         MULTUS_MASTER_IFACE(auto|strict-auto|网卡名) / MULTUS_SUBNET / MULTUS_RANGE_START /
+#         MULTUS_RANGE_END / MULTUS_GATEWAY / MULTUS_NAD_NAME / REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --steps multus  或  MULTUS_ENABLED=true
 # 验证:   sudo ./deploy-cluster.sh --steps verify_multus
 # ============================================================
@@ -80,7 +80,12 @@ MASTER_IFACE="${MULTUS_MASTER_IFACE:-auto}"
 
 # 默认路由网卡探测(2026-10-25): 默认值曾是硬编码 eth0, 但 VM/裸金属常见 enp1s0/ens*,
 # NAD 的 macvlan master 指向不存在的网卡 → 测试 Pod / 业务 Pod 报 "Link not found"。
-# auto = 逐节点探测默认路由出口; 要求所有节点同名(单个 NAD 的 master 对所有节点生效)。
+# auto = 逐节点探测默认路由出口; 所有节点同名 → 写进 NAD master(显式可审计)。
+# 探测出**不同名**(2026-12-07, 10.6.7.135: master 静态 eth0 / worker DHCP enp1s0)→ 不再
+# 中止(报错提示的"显式统一网卡名"在异构集群无解 —— 没有任何名字是各节点共有的), 降级为
+# **master 省略**的 NAD: containernetworking/plugins macvlan 在 master 为空时按
+# getDefaultGatewayInterface() 在 pod 创建时**各节点**取自己的默认路由网卡, 单 NAD 语义
+# 仍对所有节点生效, 且天然支持异构命名。想要旧的"不一致即中止"语义用 strict-auto。
 # 默认路由出口网卡的远端提取命令(2026-10-26): 必须按 "dev <name>" 取, **不能写死第 5 列** ——
 # `default dev eth0 scope link` 的第 5 列是 "link" 而不是网卡名, 写死字段会把 link 当网卡,
 # 随后 `ip link show dev link` 预检失败(自动探测形态的部署直接中止)。
@@ -120,7 +125,7 @@ _default_master_iface() {
     fi
     printf '%s\n' "${out}" | sed '/^$/d' | sort -u
 }
-if [ "${MASTER_IFACE}" = "auto" ] || [ -z "${MASTER_IFACE}" ]; then
+if [ "${MASTER_IFACE}" = "auto" ] || [ "${MASTER_IFACE}" = "strict-auto" ] || [ -z "${MASTER_IFACE}" ]; then
     if ! _ifaces="$(_default_master_iface)"; then
         err "自动探测节点默认路由网卡失败; 请在 cluster.conf 显式设置 MULTUS_MASTER_IFACE=<网卡名>"
         exit 1
@@ -133,36 +138,47 @@ if [ "${MASTER_IFACE}" = "auto" ] || [ -z "${MASTER_IFACE}" ]; then
         err "无法探测节点默认路由网卡; 请在 cluster.conf 显式设置 MULTUS_MASTER_IFACE=<网卡名>"
         exit 1
     else
-        err "各节点默认路由网卡不一致: $(printf '%s' "${_ifaces}" | tr '\n' ' ')"
-        err "  单个 NAD 的 master 对所有节点生效, 请显式设置 MULTUS_MASTER_IFACE=<统一网卡名>"
-        exit 1
+        if [ "${MASTER_IFACE}" = "strict-auto" ]; then
+            # 旧语义(显式要求一致): 不一致即中止 —— 适用于想在 NAD 里钉死网卡名的场景
+            err "各节点默认路由网卡不一致(strict-auto): $(printf '%s' "${_ifaces}" | tr '\n' ' ')"
+            err "  单个 NAD 的 master 对所有节点生效; 请显式设置 MULTUS_MASTER_IFACE=<统一网卡名> 或改回 auto(降级为每节点自选默认路由网卡)"
+            exit 1
+        fi
+        # auto(默认): 异构网卡名集群里"显式统一网卡名"无解(无同名网卡), 降级 master 省略:
+        # macvlan 插件在 pod 创建时按各节点自己的默认路由网卡建 master, 单 NAD 仍全节点可用。
+        warn "  各节点默认路由网卡不一致: $(printf '%s' "${_ifaces}" | tr '\n' ' ')"
+        warn "  降级为 master 省略的 NAD(macvlan 插件在每节点各取默认路由网卡; 想钉死网卡名请显式设置 MULTUS_MASTER_IFACE, 想不一致即中止用 MULTUS_MASTER_IFACE=strict-auto)"
+        MASTER_IFACE=""
     fi
 fi
 # 显式值也做存在性预检: **每个节点**都要有该网卡 —— 集群级 NAD 的 master 对所有节点生效,
 # 只在首个 master 上检查会漏掉缺网卡的 worker(该节点 Pod 报 "Link not found"; 2026-10-26)。
-# (auto 探测结果在这里同样复核一遍, 成本可忽略。)
-_bad_iface=()
-for _line in "${NODES[@]:-}"; do
-    [ -z "${_line}" ] && continue
-    node_parse "${_line}"
-    _ip="${NODE_IP}"
-    _u="$(ssh_user_for_ip "${_ip}")"
-    _res=""
-    if ! _res="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" \
-                    "if ip link show dev '${MASTER_IFACE}' >/dev/null 2>&1; then echo OK; else echo NO_IFACE; fi" \
-                    2>/dev/null)"; then
-        _bad_iface+=("${_ip}(不可达)")
-    elif [ "${_res}" != "OK" ]; then
-        _bad_iface+=("${_ip}(无此网卡)")
+# (auto 探测出统一网卡名时在这里同样复核一遍, 成本可忽略; auto 降级空值/strict-auto 中止
+#  路径不会到这里。)
+if [ -n "${MASTER_IFACE}" ]; then
+    _bad_iface=()
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        node_parse "${_line}"
+        _ip="${NODE_IP}"
+        _u="$(ssh_user_for_ip "${_ip}")"
+        _res=""
+        if ! _res="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+                        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" \
+                        "if ip link show dev '${MASTER_IFACE}' >/dev/null 2>&1; then echo OK; else echo NO_IFACE; fi" \
+                        2>/dev/null)"; then
+            _bad_iface+=("${_ip}(不可达)")
+        elif [ "${_res}" != "OK" ]; then
+            _bad_iface+=("${_ip}(无此网卡)")
+        fi
+    done
+    if [ "${#_bad_iface[@]}" -gt 0 ]; then
+        err "MULTUS_MASTER_IFACE=${MASTER_IFACE} 在以下节点缺失或不可达: ${_bad_iface[*]}"
+        err "  集群级 NAD 的 master 对所有节点生效, 请改成各节点都存在的统一网卡名(或设为 auto)"
+        exit 1
     fi
-done
-if [ "${#_bad_iface[@]}" -gt 0 ]; then
-    err "MULTUS_MASTER_IFACE=${MASTER_IFACE} 在以下节点缺失或不可达: ${_bad_iface[*]}"
-    err "  集群级 NAD 的 master 对所有节点生效, 请改成各节点都存在的统一网卡名(或设为 auto)"
-    exit 1
+    unset _line _ip _u _res _bad_iface
 fi
-unset _line _ip _u _res _bad_iface
 
 NAD_SUBNET="${MULTUS_SUBNET:-192.168.99.0/24}"
 NAD_RANGE_START="${MULTUS_RANGE_START:-192.168.99.200}"
@@ -261,8 +277,12 @@ if ! wait_crd_established "network-attachment-definitions.k8s.cni.cncf.io" "netw
 fi
 
 # 建示例 macvlan NAD(仿官方 quickstart; 不 attach 到任何工作负载, 由 pod 注解选用)
-say "  创建示例网络 NetworkAttachmentDefinition(${NAD_NAMESPACE:-kube-system}/${NAD_NAME}; macvlan@${MASTER_IFACE})..."
+# MASTER_IFACE 为空(auto 探测异构降级) → 省略 master 字段: macvlan 插件在 pod 创建时
+# 按各节点自己的默认路由网卡建 master(getDefaultGatewayInterface), 单 NAD 全节点可用。
 _NAD_NS="${NAD_NAMESPACE:-kube-system}"
+_NAD_MASTER=""
+[ -n "${MASTER_IFACE}" ] && _NAD_MASTER="\"master\": \"${MASTER_IFACE}\","
+say "  创建示例网络 NetworkAttachmentDefinition(${_NAD_NS}/${NAD_NAME}; macvlan@${MASTER_IFACE:-<每节点默认路由网卡>})..."
 SSH "${K} -n ${_NAD_NS} apply -f -" <<EOF
 apiVersion: "k8s.cni.cncf.io/v1"
 kind: NetworkAttachmentDefinition
@@ -273,7 +293,7 @@ spec:
   config: '{
       "cniVersion": "0.3.0",
       "type": "macvlan",
-      "master": "${MASTER_IFACE}",
+      ${_NAD_MASTER}
       "mode": "bridge",
       "ipam": {
         "type": "host-local",
@@ -284,8 +304,8 @@ spec:
       }
     }'
 EOF
-ok "  示例网络已创建: ${_NAD_NS}/${NAD_NAME}(macvlan@${MASTER_IFACE}, subnet ${NAD_SUBNET})"
-unset _NAD_NS
+ok "  示例网络已创建: ${_NAD_NS}/${NAD_NAME}(macvlan@${MASTER_IFACE:-<每节点默认路由网卡>}, subnet ${NAD_SUBNET})"
+unset _NAD_NS _NAD_MASTER
 
 echo "---------------------------------------------"
 ok "Multus CNI 部署完成(kube-multus-ds 全节点 Ready)"
