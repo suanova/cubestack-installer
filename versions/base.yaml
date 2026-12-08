@@ -402,6 +402,22 @@ images:
   version: v1.6.0
   dest: offline-files/nvidia-gpu-operator
   tar: nvcr.io_nvidia_kubevirt-gpu-device-plugin_v1.6.0.tar
+# T-Head PPU device-plugin stack (official ACK images, 2026-12-08). The mirror
+# catalog (container-image-mirror images/thead.yaml) pins the digests; the
+# materializer copies from harbor.isuanova.com/mirrors/registry-cn-wulanchabu.ack.aliyuncs.com/acs/
+# and exports tars into offline-files/t-head-ppu, where the t_head_ppu module
+# resolves them via find_offline_tar (tar names = source ref with /,:, → _).
+# Not optional: T_HEAD_PPU_ENABLED defaults to true (same policy as nvidia).
+- key: t-head-ppu:registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin
+  catalog_id: thead/ppu-device-plugin
+  version: v1.4.0-8a13b6d4-topology-aliyun
+  dest: offline-files/t-head-ppu
+  tar: registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_v1.4.0-8a13b6d4-topology-aliyun.tar
+- key: t-head-ppu:registry-cn-wulanchabu.ack.aliyuncs.com/acs/gpu-prometheus-exporter-ppu
+  catalog_id: thead/gpu-prometheus-exporter-ppu
+  version: ppu-v4.5.3-1.12.16-4.8.2.1-2-0a7d2d1c-aliyun
+  dest: offline-files/t-head-ppu
+  tar: registry-cn-wulanchabu.ack.aliyuncs.com_acs_gpu-prometheus-exporter-ppu_ppu-v4.5.3-1.12.16-4.8.2.1-2-0a7d2d1c-aliyun.tar
 # MetaX GPU operator images. The mirror carries both 0.15.3 and 0.15.3-amd64
 # (same amd64 manifest); use the -amd64 tag to match the release overlay.
 # The mirror index carries the amd64 manifest digests; catalog_id + version
