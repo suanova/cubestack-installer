@@ -469,9 +469,10 @@ Rook 官方 import 流程 —— 消费者侧 apply `cluster-external.yaml`(`Cep
 (只清 `ceph` 类盘)/ `--all`(先删 CephCluster 再清)。显式指定盘时 `--wipe-node <ip> --disks "..."`
 默认会**拒绝**被判为 `inuse`/`mixed` 的盘, 需 `--force` 才越过。
 
-> 部署模块 7a 的标准清理同样默认拒绝 `inuse`/`mixed`; 显式 `CEPH_DATA_DISKS` +
-> `CEPH_WIPE_FORCE=true`(cluster.conf/defaults)时才会给 `ceph-cleanup.sh` 传 `--force`
-> (仅确认盘上数据可销毁时使用)。盘名支持裸名或 `/dev/<name>`, 尾部 `/` 会自动规范化;
+> 部署模块 7a 的标准清理默认拒绝 `inuse`/`mixed`; **`CEPH_DATA_DISK_POLICY=explicit` 时
+> 默认给 `ceph-cleanup.sh` 传 `--force`**(逐盘列出 = 已确认数据可销毁; 2026-12-08 口径,
+> 曾实测 GPFS 残留分区导致 explicit 六盘全被护栏卡死 0 擦除)—— 显式 `CEPH_WIPE_FORCE=false`
+> 可关, `auto` 策略保持护栏。盘名支持裸名或 `/dev/<name>`, 尾部 `/` 会自动规范化;
 > 显式盘仍会在 7a-② 做 bluestore label 残留校验, 校验失败即中止部署(不再带残留进入 CR)。
 >
 > ⚠ `--wipe-node`/`--wipe-disks` 在集群内仍有 **internal CephCluster** 时会直接拒绝
