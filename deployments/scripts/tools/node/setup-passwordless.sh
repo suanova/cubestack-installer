@@ -43,8 +43,7 @@ FAILED=0
 #     身份。IdentityAgent=none 会让这种密钥在无节点密码时被误判为不可用(2026-10-23 CodeRabbit)。
 _key_ok() {
     ssh -i "${SSH_KEY}" -F /dev/null -o IdentitiesOnly=yes \
-        -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 "$1@${IP}" true 2>/dev/null
+        -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=10 "$1@${IP}" true 2>/dev/null
 }
 
 for user in "${USERS[@]}"; do
@@ -65,7 +64,7 @@ for user in "${USERS[@]}"; do
     _err="$(mktemp)"
     # 强制密码认证注入公钥(幂等: 已存在则跳过); 只尝试一次密码, 避免错误密码反复重试
     if SSHPASS="${PASSWORD}" sshpass -e ssh \
-        -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        ${SSH_OPTS} \
         -o ConnectTimeout=10 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
         -o NumberOfPasswordPrompts=1 \
         "${user}@${IP}" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && touch ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys && grep -qF '${PUBKEY}' ~/.ssh/authorized_keys 2>/dev/null || echo '${PUBKEY}' >> ~/.ssh/authorized_keys" 2>"${_err}"; then

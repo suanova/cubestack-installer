@@ -150,8 +150,7 @@ _os_ver="${OS_PACKAGES_VERSION:-}"
 if [ -z "${_os_ver}" ] && [ "${#IPS[@]}" -gt 0 ]; then
     _det_key="${SSH_KEY_DIR:-${REAL_HOME:-$HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
     _det_user="${USER:-$(ssh_user_for_ip "${IPS[0]}")}"
-    _os_ver="$(ssh -i "${_det_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_det_user}@${IPS[0]}" \
+    _os_ver="$(ssh -i "${_det_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_det_user}@${IPS[0]}" \
         "bash -c '. /etc/os-release; echo \"\$VERSION_ID\"'" 2>/dev/null | tr -d '\r' | head -1 || true)"
     unset _det_key _det_user
 fi
@@ -215,7 +214,7 @@ unset _excl_pats _base _skip _pat 2>/dev/null || true
 say "离线包: ${#DEBS[@]} 个; 目标节点: ${#IPS[@]} 个"
 
 SSH_KEY="${SSH_KEY_DIR:-${REAL_HOME:-$HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
-SSH_OPTS=(-i "${SSH_KEY}" -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8)
+SSH_OPTS=(-i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8)
 
 # ---------------- 控制器侧前置探测(2026-10-19 实机事故) ----------------
 # 在分发离线包/装包之前, 用短超时探测每个节点是否有**旧集群 Ceph/RBD 残留**:

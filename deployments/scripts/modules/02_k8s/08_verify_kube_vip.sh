@@ -40,8 +40,7 @@ SSH_KEY_PATH="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
 #   用主机名会静默连不上(stderr 被丢弃时表现为"VIP 未绑定"这类假故障)。
 _host_ssh() {   # _host_ssh <ip> <command...>
     local h="$1"; shift
-    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
+    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
 }
 
 _MHOST=($(master_hosts))

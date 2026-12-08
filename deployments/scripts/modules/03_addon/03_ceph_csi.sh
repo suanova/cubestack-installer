@@ -370,7 +370,7 @@ apply_remote() {   # <本地YAML内容> <临时文件名> → 远端 kubectl app
     #   sudo rm -f 在新旧两种身份下都能清(与 02_ceph.sh / ceph-backup.sh 同一预清口径)。
     #   ★ 用完即删(2026-10-16): apply 成功后删除该文件 —— 节点 /tmp 不留固定名残留,
     #   root↔ubuntu 任意方向切换部署都无需依赖"下一次的预清"。
-    printf '%s' "${content}" | ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    printf '%s' "${content}" | ssh -i "${SSH_KEY}" ${SSH_OPTS} \
         "${FIRST_MASTER_USER}@${FIRST_MASTER}" "sudo rm -f /tmp/${name}.yaml; cat > /tmp/${name}.yaml && ${K} apply -f /tmp/${name}.yaml && rm -f /tmp/${name}.yaml"
 }
 

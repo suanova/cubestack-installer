@@ -61,7 +61,7 @@ load_config
 _reg_node_ssh() {
     local _nip="$1" _nuser="$2"
     shift 2
-    ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 \
         "${_nuser}@${_nip}" "$@"
 }
 _reg_current_ref_uids() {   # <pv-json> <pvc-json>
@@ -427,7 +427,7 @@ spec:
           printf 'GET /v2/ HTTP/1.0\r\n\r\n' | nc -w 5 ${_DNS_TARGET} ${_DNS_PORT} | head -n1 | grep -q 'HTTP/'
           echo OK
 DNSYAML
-scp -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 -q \
+scp -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 -q \
     "/tmp/${_DNS_POD}.yaml" "${FIRST_MASTER_USER}@${FIRST_MASTER}:/tmp/${_DNS_POD}.yaml" \
     && SSH "${K} apply -f /tmp/${_DNS_POD}.yaml" >/dev/null \
     || { rm -f "/tmp/${_DNS_POD}.yaml"; err "  创建 DNS 自检 Pod 失败"; }

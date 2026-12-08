@@ -18,7 +18,7 @@ ONLY=""
 SSH_KEY_DIR="${SSH_KEY_DIR:-${REAL_HOME}/.ssh}"
 SSH_KEY_NAME="${SSH_KEY_NAME:-cubestack_k8s}"
 SSH_KEY="${SSH_KEY_DIR}/${SSH_KEY_NAME}"
-SSH_OPTS="-i ${SSH_KEY} -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+SSH_OPTS="-i ${SSH_KEY} ${SSH_OPTS}"
 
 # 确定第一个 master
 FIRST_MASTER=""; FIRST_MASTER_IP=""; FIRST_MASTER_USER=""

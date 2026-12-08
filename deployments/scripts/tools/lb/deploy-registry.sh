@@ -34,7 +34,7 @@ esac
 [ -n "${REGISTRY_IP:-}" ] && [ -n "${REGISTRY_PORT:-}" ] && [ -n "${REGISTRY_DOMAIN:-}" ] || { err "未配置 REGISTRY_DOMAIN/REGISTRY_IP/REGISTRY_PORT(cluster.conf)"; exit 1; }
 
 SSH_KEY="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
-SSH_OPTS=(-i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8)
+SSH_OPTS=(-i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8)
 
 # ---------- 节点远程执行(密钥优先, 密码回退; 密码场景 sudo -S) ----------
 node_pw() { node_password "$1" "$2"; }   # 复用 lib-common: 显式密码优先, "-"→默认密码
@@ -45,7 +45,7 @@ node_cmd() {
     local full="sudo $*"
     if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "${u}@${ip}" "$full" 2>/dev/null; then return 0; fi
     [ -n "${pw}" ] || return 1
-    SSHPASS="${pw}" sshpass -e ssh -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    SSHPASS="${pw}" sshpass -e ssh ${SSH_OPTS} \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 \
         "${u}@${ip}" "echo '${pw}' | sudo -S -p '' $*"
 }
@@ -64,7 +64,7 @@ node_scp() {
     fi
     if scp "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=8 "$l" "${u}@${ip}:${r}" 2>/dev/null; then return 0; fi
     [ -n "${pw}" ] || return 1
-    SSHPASS="${pw}" sshpass -e scp -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    SSHPASS="${pw}" sshpass -e scp ${SSH_OPTS} \
         -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 "$l" "${u}@${ip}:${r}"
 }
 

@@ -229,13 +229,13 @@ if [ -n "${METALLB_POOL:-}" ] && [ "${SERVICE_EXPOSE_MODE:-metallb}" = "metallb"
     if [ -n "${_FM_IP}" ]; then
         _FM_USER="$(ssh_user_for_ip "${_FM_IP}")"
         _cur_pool="$(ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-            -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+            ${SSH_OPTS} -o ConnectTimeout=5 \
             "${_FM_USER}@${_FM_IP}" \
             "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n metallb-system get ipaddresspool -o jsonpath='{.items[0].spec.addresses[0]}' 2>/dev/null" 2>/dev/null || true)"
         if [ -n "${_cur_pool}" ] && [ "${_cur_pool}" != "${METALLB_POOL}" ]; then
             warn "集群 MetalLB 池=${_cur_pool} 与 cluster.conf METALLB_POOL=${METALLB_POOL} 不一致, 重新应用池 CR..."
             ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-                -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+                ${SSH_OPTS} -o ConnectTimeout=5 \
                 "${_FM_USER}@${_FM_IP}" \
                 "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n metallb-system patch ipaddresspool primary --type=merge -p '{\"spec\":{\"addresses\":[\"${METALLB_POOL}\"]}}' 2>/dev/null" >/dev/null 2>&1 \
                 && ok "已重新应用 MetalLB 池 → ${METALLB_POOL}" \

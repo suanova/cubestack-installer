@@ -962,7 +962,7 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
         _FM_IP="$(first_master_ip 2>/dev/null || true)"
         _CEPH_SSH_KEY="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
         if [ -n "${_FM_IP}" ] && [ -f "${_CEPH_SSH_KEY}" ]; then
-            _CEPH_EXIST="$(ssh -i "${_CEPH_SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "$(ssh_user_for_ip "${_FM_IP}")@${_FM_IP}" "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n rook-ceph get cephcluster --no-headers 2>/dev/null" 2>/dev/null || true)"
+            _CEPH_EXIST="$(ssh -i "${_CEPH_SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=5 "$(ssh_user_for_ip "${_FM_IP}")@${_FM_IP}" "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n rook-ceph get cephcluster --no-headers 2>/dev/null" 2>/dev/null || true)"
         fi
         if [ -n "${_CEPH_EXIST}" ]; then
             _CEPH_STATE="$(get_state "ceph")"

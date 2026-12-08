@@ -208,8 +208,7 @@ unmount_node_ceph_mounts() {
         [ -n "${_ip}" ] || continue
         _u="$(ssh_user_for_ip "${_ip}")"
         _rc=0
-        _left="$(timeout 60 ssh -n -i "${_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-            -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" "
+        _left="$(timeout 60 ssh -n -i "${_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" "
                 for _m in \$(findmnt -Rrn -o TARGET,SOURCE,FSTYPE /var/lib/kubelet 2>/dev/null \
                     | awk '\$3 ~ /ceph/ || \$2 ~ /^\\/dev\\/rbd/ {print \$1}' | tac); do
                     timeout 10 sudo -n umount -l \"\${_m}\" 2>/dev/null || true

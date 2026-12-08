@@ -111,7 +111,7 @@ init_remote_kubectl || exit 1
 node_ssh() {
     local _nip="$1" _nuser="$2"
     shift 2
-    ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 \
         "${_nuser}@${_nip}" "$@"
 }
 
@@ -837,7 +837,7 @@ fi
 SSH "sudo rm -rf ${REMOTE_DIR} && sudo mkdir -p ${REMOTE_DIR} && sudo chown ${FIRST_MASTER_USER}:${FIRST_MASTER_USER} ${REMOTE_DIR}" >/dev/null 2>&1
 for f in crds.yaml common.yaml csi-operator.yaml operator.yaml toolbox.yaml; do
     [ -f "${_ROOK_MANIFEST_SRC}/${f}" ] || { warn "  缺 manifest: ${f}(重跑 rook-fetch-manifests.sh)"; continue; }
-    scp -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q \
+    scp -i "${SSH_KEY}" ${SSH_OPTS} -q \
         "${_ROOK_MANIFEST_SRC}/${f}" "${FIRST_MASTER_USER}@${FIRST_MASTER}:${REMOTE_DIR}/${f}" \
         || { err "  scp ${f} 到 master 失败(检查 SSH 密钥/节点连通)"; exit 1; }
 done
@@ -854,9 +854,9 @@ done
 #   已存在 ceph-csi-operator 且 CSI 驱动(csi-rbdplugin DS)已就绪 **且镜像版本 == 当前钉子** → 跳过;
 #   未就绪 或 版本落后 → 安装/升级(否则升级 Rook 时 csi-operator 永远停在旧版本)。
 #   用 ssh 直连规避 "函数 + $(函数 \"串\")" 嵌套解析异常。
-_CSI_OP="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator --no-headers 2>/dev/null")" || true
-_CSI_DS="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get ds rook-ceph.rbd.csi.ceph.com-nodeplugin --no-headers 2>/dev/null")" || true
-_CSI_IMG="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null")" || true
+_CSI_OP="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator --no-headers 2>/dev/null")" || true
+_CSI_DS="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get ds rook-ceph.rbd.csi.ceph.com-nodeplugin --no-headers 2>/dev/null")" || true
+_CSI_IMG="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null")" || true
 if [ -n "${_CSI_OP}" ] && [ -n "${_CSI_DS}" ] && [ "${_CSI_IMG##*:}" = "${CEPH_CSI_OPERATOR_VERSION}" ]; then
     say "  ceph-csi-operator ${CEPH_CSI_OPERATOR_VERSION} + CSI 驱动已存在, 跳过安装 csi-operator.yaml(不需要重复安装)"
 else
@@ -1355,7 +1355,7 @@ else
     done
 } > "${LOCAL_CR}"
 SSH "sudo rm -f /tmp/cephcluster.yaml" >/dev/null 2>&1 || true   # 清陈旧目标(fs.protected_regular: 他人遗留文件会让 scp 被拒)
-scp -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q \
+scp -i "${SSH_KEY}" ${SSH_OPTS} -q \
     "${LOCAL_CR}" "${FIRST_MASTER_USER}@${FIRST_MASTER}:/tmp/cephcluster.yaml" >/dev/null 2>&1
 SSH "${K} apply -f /tmp/cephcluster.yaml" || { rm -f "${LOCAL_CR}"; err "应用 CephCluster CR 失败(检查 /tmp/cephcluster.yaml 与 rook operator 日志)"; exit 1; }
 SSH "rm -f /tmp/cephcluster.yaml" >/dev/null 2>&1 || true   # 用完即删(2026-10-16): 不留固定名残留(失败路径保留供诊断, 下次预清兜底)

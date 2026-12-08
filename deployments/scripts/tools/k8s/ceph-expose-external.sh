@@ -211,7 +211,7 @@ _apply_yaml() {
     # ★ 先清陈旧目标再写(2026-10-16 实机, 同 03_ceph_csi.sh apply_remote): sticky /tmp +
     #   fs.protected_regular=2 下, 他人遗留的同名文件会让 O_CREAT 打开被拒(root 也不例外);
     #   SSH_USER 切换后必炸。sudo rm -f 两种身份下都能清。
-    printf '%s' "${content}" | ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    printf '%s' "${content}" | ssh -i "${SSH_KEY}" ${SSH_OPTS} \
         "$(ssh_user_for_ip "${FIRST_MASTER}")@${FIRST_MASTER}" "sudo rm -f /tmp/${name}.yaml; cat > /tmp/${name}.yaml && ${K} apply -f /tmp/${name}.yaml" \
         && SSH "rm -f /tmp/${name}.yaml" >/dev/null 2>&1 || true
 }
@@ -626,7 +626,7 @@ apply_main() {
             "${ROOK_DIR}/external/03-cephfilesystem-external.yaml")" \
             || { warn "  CephFilesystem CR 模板缺失: ${ROOK_DIR}/external/03-cephfilesystem-external.yaml"; unset _fp _fp_pool _fp_pg; return 0; }
         unset _ext_rs
-        printf '%s' "${_FS_CR}" | ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        printf '%s' "${_FS_CR}" | ssh -i "${SSH_KEY}" ${SSH_OPTS} \
             "$(ssh_user_for_ip "${FIRST_MASTER}")@${FIRST_MASTER}" "sudo rm -f /tmp/ceph-ext-fs.yaml; cat > /tmp/ceph-ext-fs.yaml && ${K} apply -f /tmp/ceph-ext-fs.yaml && rm -f /tmp/ceph-ext-fs.yaml" \
             && ok "  CephFilesystem CR ${EXT_FS} 已 apply(Rook 部署 MDS)" \
             || warn "  CephFilesystem CR apply 失败"

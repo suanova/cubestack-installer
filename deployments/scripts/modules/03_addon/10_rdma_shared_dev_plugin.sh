@@ -215,7 +215,7 @@ REMOTE_DETECT
         [ -z "${_line}" ] && continue
         node_parse "${_line}"   # → NODE_IP / NODE_ROLE ...
         [ -n "${NODE_IP:-}" ] || continue
-        _ifc="$(ssh -i "${SSH_KEY}" -o LogLevel=ERROR -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        _ifc="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
                 "$(ssh_user_for_ip "${NODE_IP}")@${NODE_IP}" "ACTIVE_ONLY=${ACTIVE_ONLY} bash -s" < "${_DET_TMP}" 2>/dev/null || true)"
         if [ -n "${_ifc}" ]; then
             # 按节点汇总到 DETECTED_HCAS(去重, 逗号分隔)

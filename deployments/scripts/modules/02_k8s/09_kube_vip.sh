@@ -73,8 +73,7 @@ SSH_KEY_PATH="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
 # ⚠ 一律用 **IP** 做 SSH, 不用主机名: 部署容器里通常没有节点名的 /etc/hosts 解析,
 #   用主机名会静默连不上(stderr 被丢弃时极难排查)。主机名只用于 vip_nodename。
 _ssh() {   # _ssh <ip> <cmd>
-    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o LogLevel=ERROR -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${1}")@${1}" "$2" 2>/dev/null
+    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "$(ssh_user_for_ip "${1}")@${1}" "$2" 2>/dev/null
 }
 
 # 并行数组: _MHOST[i] = 主机名(vip_nodename), _MIP[i] = IP(SSH 目标)

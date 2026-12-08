@@ -126,7 +126,7 @@ check_host() {
         return 0
     fi
 
-    local ssh_opts=(-i "${SSH_KEY}" -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8)
+    local ssh_opts=(-i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8)
     # Capture the first attempt's output: a non-zero exit from the remote script
     # (missing packages -> rc=1) must not be mistaken for an SSH auth failure,
     # otherwise the password fallback reruns the check and prints the list twice.
@@ -141,7 +141,7 @@ check_host() {
     if [ -n "${SSH_PASSWORD}" ] && command -v sshpass >/dev/null 2>&1; then
         rc=0
         out="$(printf '%s\n' "${REMOTE_SCRIPT}" | SSHPASS="${SSH_PASSWORD}" sshpass -e ssh \
-            -o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            ${SSH_OPTS} \
             -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             -o ConnectTimeout=8 "${user}@${ip}" "bash -s" 2>/dev/null)" || rc=$?
         [ -n "${out}" ] && printf '%s\n' "${out}"
