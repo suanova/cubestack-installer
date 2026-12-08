@@ -28,7 +28,7 @@ load_config
 
 init_remote_kubectl || exit 1
 
-NS="${T_HEAD_PPU_NAMESPACE:-kube-system}"
+NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
 TEST_NS="verify-t-head-ppu-$$"
 TEST_POD="ppu-smoke"
 IMAGE=""

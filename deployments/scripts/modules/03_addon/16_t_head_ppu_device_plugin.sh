@@ -34,7 +34,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-NS="${T_HEAD_PPU_NAMESPACE:-kube-system}"
+NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
 
 # ---------------- 卸载分支(必须在 TOGGLE 之前) ----------------
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
@@ -45,7 +45,7 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     SSH "${K} delete clusterrole ppu-device-plugin --ignore-not-found >/dev/null 2>&1 || true"
     SSH "${K} delete clusterrolebinding ppu-device-plugin --ignore-not-found >/dev/null 2>&1 || true"
     SSH "${K} -n ${NS} delete cm t-head-ppu-config --ignore-not-found >/dev/null 2>&1 || true"
-    ok "  T-Head PPU device plugin 已卸载(KMD/SDK/节点标签保留)"
+    ok "  T-Head PPU device plugin 已卸载(命名空间 ${NS} 保留, KMD/SDK/节点标签保留)"
     exit 0
 fi
 
