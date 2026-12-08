@@ -21,6 +21,9 @@ BASELINE="${REPO_ROOT}/versions/base.yaml"
 GROUP="all"
 HOSTS=""
 SSH_KEY="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
+# ★ 本工具**独立执行**(联网机, 不 source lib-common): SSH 三件套本地定义, 值与
+#   lib-common 的 SSH_OPTS 唯一事实源保持一致(改信任策略两处同步)。
+SSH_OPTS="-o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 SSH_PASSWORD=""
 STRICT=0
 WARN_ONLY=0
