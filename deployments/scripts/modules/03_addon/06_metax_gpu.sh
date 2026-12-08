@@ -78,6 +78,19 @@ _node_metax_pci_count() {   # <ip> [user]
 #   MACA runtime, 驱动就绪(driver.ready=true)即等效 maca 就绪 → 本函数对"有沐曦 PCI
 #   设备 + 驱动已就绪 + 缺 maca.ready"的节点补打标签, 让设备插件正常拉起。
 #   _MACA_DEPLOY=true(独立 maca DS 模式)时跳过 — 标签由 maca DS 自己维护。
+# ★ 2026-12-08 pre-install 自动检测(用户口径): 先探测节点**宿主驱动**(mx-smi 可用 /
+#   /dev/mxdev* / /proc/driver/maca)—— 宿主驱动已在 ⇒ pre-install 模式, 无 metax-driver
+#   pod(driver.ready 永远不会出现), 直接补打 maca.ready; 未检测到宿主驱动才走原
+#   driver.ready 等待(容器驱动模式)。自动选择, 显式 METAX_HOST_DRIVER 覆盖。
+_node_has_host_driver() {   # <ip> <user> → yes|no|unknown
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "$2@$1" '
+        if command -v mx-smi >/dev/null 2>&1 && mx-smi -L >/dev/null 2>&1; then
+            echo yes; exit 0
+        fi
+        [ -e /dev/mxdev_ctl ] || ls /dev/mxdev* >/dev/null 2>&1 && { echo yes; exit 0; }
+        [ -d /proc/driver/maca ] && { echo yes; exit 0; }
+        echo no' </dev/null 2>/dev/null || echo unknown
+}
 _metax_maca_ready_fallback() {
     [ "${_MACA_DEPLOY}" = "false" ] || return 0
     [ "${METAX_PCI_NODES:-0}" -gt 0 ] || return 0
@@ -89,19 +102,40 @@ _metax_maca_ready_fallback() {
         local _pci
         _pci="$(_node_metax_pci_count "${NODE_IP}" "${NODE_USER}")"
         [ "${_pci}" != "unknown" ] && [ "${_pci:-0}" -gt 0 ] 2>/dev/null || continue
-        # 等驱动就绪(driver.ready 标签由 metax-driver pod 打; 最长 120s)
-        local _drv=""
-        for _i in $(seq 1 24); do
-            _drv="$( (SSH "${K} get node ${NODE_HOSTNAME} -o jsonpath='{.metadata.labels}' 2>/dev/null" || true) | command grep -o '"metax-tech.com/driver.ready":"true"' || true)"
-            [ -n "${_drv}" ] && break
-            sleep 5
-        done
-        [ -n "${_drv}" ] || { warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 容器驱动 120s 内未就绪(缺 driver.ready 标签), 跳过 maca.ready 兜底"; continue; }
+        # pre-install 自动检测: 宿主驱动已在 → 直接补打 maca.ready(宿主驱动即 runtime,
+        # 不存在也不会出现 metax-driver pod); 容器驱动模式才等 driver.ready 标签。
+        local _mode="" _drv=""
+        case "${METAX_HOST_DRIVER:-auto}" in
+            true|yes|1) _mode="host" ;;
+            false|no|0) _mode="container" ;;
+            *)
+                case "$(_node_has_host_driver "${NODE_IP}" "${NODE_USER}")" in
+                    yes) _mode="host" ;;
+                    no)  _mode="container" ;;
+                    *)   _mode="unknown" ;;
+                esac
+                ;;
+        esac
+        if [ "${_mode}" = "host" ]; then
+            ok "  ${NODE_HOSTNAME}(${NODE_IP}): 宿主驱动已检测到(mx-smi//dev/mxdev*) → pre-install 模式, 直接补打 maca.ready(跳过 driver.ready 等待)"
+        else
+            if [ "${_mode}" = "unknown" ]; then
+                warn "  ${NODE_HOSTNAME}(${NODE_IP}): 宿主驱动探测失败(mx-smi//dev/mxdev* 均不可达) → 按**容器驱动**模式等待 driver.ready"
+            fi
+            # 等驱动就绪(driver.ready 标签由 metax-driver pod 打; 最长 120s)
+            local _i
+            for _i in $(seq 1 24); do
+                _drv="$( (SSH "${K} get node ${NODE_HOSTNAME} -o jsonpath='{.metadata.labels}' 2>/dev/null" || true) | command grep -o '"metax-tech.com/driver.ready":"true"' || true)"
+                [ -n "${_drv}" ] && break
+                sleep 5
+            done
+            [ -n "${_drv}" ] || { warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 容器驱动 120s 内未就绪(缺 driver.ready 标签), 跳过 maca.ready 兜底"; continue; }
+        fi
         local _maca
         _maca="$( (SSH "${K} get node ${NODE_HOSTNAME} -o jsonpath='{.metadata.labels}' 2>/dev/null" || true) | command grep -o '"metax-tech.com/maca.ready":"true"' || true)"
         if [ -z "${_maca}" ]; then
             if SSH "${K} label node ${NODE_HOSTNAME} metax-tech.com/maca.ready=true --overwrite >/dev/null 2>&1"; then
-                ok "节点 ${NODE_HOSTNAME}(${NODE_IP}) 已补打 maca.ready=true(精简模式: 容器驱动内置 MACA runtime; 解锁 gpu-device 设备插件)"
+                ok "节点 ${NODE_HOSTNAME}(${NODE_IP}) 已补打 maca.ready=true(模式=${_mode}; 解锁 gpu-device 设备插件)"
                 _labeled=$((_labeled + 1))
             else
                 warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) maca.ready 标签打标失败(gpu-device 将保持 0 副本, 手动: kubectl label node ${NODE_HOSTNAME} metax-tech.com/maca.ready=true)"
