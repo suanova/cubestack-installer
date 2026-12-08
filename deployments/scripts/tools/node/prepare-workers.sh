@@ -38,7 +38,12 @@ fi
 SSH_KEY="${PRIMARY_KEY}"
 SSH_SUDO="${PRIMARY_SUDO}"
 KEY_PUB="${SSH_KEY}.pub"
-SSH_OPTS="-i ${SSH_KEY} ${SSH_OPTS}"
+# ★ 策略/身份分离(CodeRabbit 2026-12-08): SSH_POLICY = lib-common 三件套(纯策略选项);
+#   SSH_OPTS = "-i 当前密钥 + SSH_POLICY"。此前 41/73/85 行反复 "-i ${SSH_KEY} ${SSH_OPTS}"
+#   前置叠加 —— 身份列表跨 worker 累积; 80/107 行的选中密钥探测也带主密钥身份, OpenSSH
+#   逐身份尝试 → 主密钥能登录就误判 SEL_KEY 已授权 → 跳过注入 → kubespray 连不上。
+SSH_POLICY="${SSH_OPTS}"
+SSH_OPTS="-i ${SSH_KEY} ${SSH_POLICY}"
 
 [ -f "${SSH_KEY}" ] || { err "SSH 密钥不存在: ${SSH_KEY}, 先运行 gen-ssh-key.sh"; exit 1; }
 
@@ -70,19 +75,19 @@ for line in "${NODES[@]:-}"; do
     # 每节点复位为主登录密钥(上个节点可能临时切到过选中密钥)
     SSH_KEY="${PRIMARY_KEY}"
     SSH_SUDO="${PRIMARY_SUDO}"
-    SSH_OPTS="-i ${SSH_KEY} ${SSH_OPTS}"
+    SSH_OPTS="-i ${SSH_KEY} ${SSH_POLICY}"   # 从策略串重建, 不叠加(身份串累积回归修复)
 
     # 1. 免密检测(root id_rsa / 当前选中密钥) → 并确保选中密钥公钥已在 authorized_keys
     if ${SSH_SUDO} timeout 5 ssh ${SSH_OPTS} -o BatchMode=yes "${NODE_USER}@${NODE_IP}" 'true' >/dev/null 2>&1; then
         ok "root id_rsa 免密登录 OK"
     elif [ "${SEL_KEY}" != "${SSH_KEY}" ] && [ -f "${SEL_KEY}" ] \
          && ${SEL_SUDO} timeout 5 ssh -i "${SEL_KEY}" -o BatchMode=yes \
-                ${SSH_OPTS} -o ConnectTimeout=5 \
+                ${SSH_POLICY} -o ConnectTimeout=5 \
                 "${NODE_USER}@${NODE_IP}" 'true' >/dev/null 2>&1; then
         # 节点只授权了选中密钥(id_rsa / 自定义) → 切到该密钥, 不再走密码回退
         SSH_KEY="${SEL_KEY}"
         SSH_SUDO="${SEL_SUDO}"
-        SSH_OPTS="-i ${SSH_KEY} ${SSH_OPTS}"
+        SSH_OPTS="-i ${SSH_KEY} ${SSH_POLICY}"   # 只带选中密钥身份
         ok "选中密钥 ${SSH_KEY_NAME} 免密登录 OK"
     else
         # root id_rsa 免密失败: 尝试密码注入 root id_rsa 公钥
@@ -93,7 +98,7 @@ for line in "${NODES[@]:-}"; do
         # 静默死), 而现在会明确告知"没公钥可选、跳过这台"。
         PUBKEY="$(sudo cat /root/.ssh/id_rsa.pub 2>/dev/null || true)"
         [ -n "${PUBKEY}" ] || { warn "本机 /root/.ssh/id_rsa.pub 不存在, 无法注入公钥, 跳过 ${NODE_HOSTNAME}"; continue; }
-        SSHPASS="${PWD}" sshpass -e ssh ${SSH_OPTS} \
+        SSHPASS="${PWD}" sshpass -e ssh ${SSH_POLICY} \
             -o ConnectTimeout=10 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "${NODE_USER}@${NODE_IP}" "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '${PUBKEY}' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys" 2>/dev/null \
             && ok "root 公钥已注入" || { warn "公钥注入失败,跳过 ${NODE_HOSTNAME}"; continue; }
@@ -103,8 +108,8 @@ for line in "${NODES[@]:-}"; do
     #     已在 authorized_keys(kubespray inventory 用同一把密钥连接)。
     #     · 选中密钥已能免密登录 → 无需注入(它本就被 ensure_node_ssh_access 验证过);
     #     · .pub 缺失时从私钥导出(ssh-keygen -y), 不再因"只授权了 id_rsa/没有 id_rsa.pub"而中止。
-    if [ -f "${SEL_KEY}" ] && ${SEL_SUDO} timeout 5 ssh -i "${SEL_KEY}" \
-            ${SSH_OPTS} -o BatchMode=yes \
+    if [ -f "${SEL_KEY}" ] && ${SEL_SUDO} timeout 5 ssh -i "${SEL_KEY}" -o BatchMode=yes \
+            ${SSH_POLICY} \
             -o ConnectTimeout=5 "${NODE_USER}@${NODE_IP}" 'true' >/dev/null 2>&1; then
         ok "${SSH_KEY_NAME} 免密已可用, 跳过公钥注入"
     else
