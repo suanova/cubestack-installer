@@ -111,6 +111,72 @@ else
     echo "  FAIL 缺少 _patch_cephfs_rgw_placement"; fail=1
 fi
 
+echo "== ⑥ CSI provisioner(ctrlplugin)副本按 master 数自动计算(2026-12-07 实机 135) =="
+# 背景: rook CSI provisioner 默认 2 副本, 而 controllerPlugin placement 钉 control-plane +
+# required anti-affinity —— "1 master + N worker" 集群里 2 副本数学上不可调度 ⇒ 永久
+# 1/2 Pending(rook issue #9552 同类)。权威修复: csi.ceph.io Driver CR
+# spec.controllerPlugin.replicas(实测 135: patch 后 ctrlplugin 1/1, Pending 清零);
+# Driver CR 不可用时退回 operator env ROOK_CSI_PROVISIONER_REPLICAS。
+# 已显式配置 replicas 时**不覆盖**(显式优先)。
+if grep -q '^_patch_rook_csi_provisioner_replicas()' "${CEPH_MOD}"; then
+    sed -n '/^_patch_rook_csi_provisioner_replicas() {/,/^}/p' "${CEPH_MOD}" > "${TMP}/csi_rep.sh"
+    run_csi_rep() {  # <stdin: NODES + 可选 SSH 覆盖> → stdout ok/say; ssh 日志 TMP/ssh-rep.log
+        : > "${TMP}/ssh-rep.log"
+        ( set -u
+            CEPH_NAMESPACE=rook-ceph K="kubectl --kubeconfig=/etc/kubernetes/admin.conf"
+            FAKE_SSH_LOG="${TMP}/ssh-rep.log"
+            warn() { echo "WARN $*"; }
+            ok() { echo "OK $*"; }
+            say() { echo "SAY $*"; }
+            node_parse() { IFS=, read -r NODE_ROLE NODE_HOSTNAME NODE_IP _rest <<<"$1"; }
+            SSH() { printf '%s\n' "$*" >> "${FAKE_SSH_LOG}"; return 0; }
+            eval "$(cat)"    # 注入调用方 NODES / SSH 覆盖
+            . "${TMP}/csi_rep.sh"
+            _patch_rook_csi_provisioner_replicas
+        ) 2>/dev/null
+    }
+    # ① 1 master + 1 worker → Driver CR replicas=1 + deploy scale=1
+    #    桩: get driver(无 replicas)→ 空; get deploy(replicas)→ 2(旧值, 触发 scale)
+    out="$(run_csi_rep <<'IN'
+export NODES=("master,m1,10.0.0.1,u,-" "worker,w1,10.0.0.2,u,-")
+SSH() {
+    case "$*" in
+        *get\ deploy*jsonpath*) echo "2" ;;
+        *) return 0 ;; esac
+}
+IN
+)"
+    log="$(cat "${TMP}/ssh-rep.log")"
+    chk_contains "① patch Driver CR cephfs(ok 消息)" "Driver rook-ceph.cephfs.csi.ceph.com controllerPlugin.replicas" "${out}"
+    chk_contains "① patch Driver CR rbd(ok 消息)" "Driver rook-ceph.rbd.csi.ceph.com controllerPlugin.replicas" "${out}"
+    chk_contains "① replicas=1(单 master)" "replicas → 1" "${out}"
+    chk_contains "① deploy scale 兜底" "scale → 1" "${out}"
+    # ② 3 master → replicas=2(封顶)
+    out="$(run_csi_rep <<'IN'
+export NODES=("master,m1,10.0.0.1,u,-" "master,m2,10.0.0.2,u,-" "master,m3,10.0.0.3,u,-")
+IN
+)"
+    chk_contains "② 3 master: replicas=2(封顶)" "replicas → 2" "${out}"
+    # ③ 已显式配置(replicas=2 ≠ 目标 1)→ say 不覆盖, 且不 patch/scale
+    out="$(run_csi_rep <<'IN'
+export NODES=("master,m1,10.0.0.1,u,-" "worker,w1,10.0.0.2,u,-")
+SSH() {
+    case "$*" in
+        *get\ driver*jsonpath*) echo "2" ;;
+        *get\ deploy*jsonpath*) echo "2" ;;
+        *) return 0 ;; esac
+}
+IN
+)"
+    chk "③ 显式配置: 不 patch Driver" "0" "$(printf '%s' "${out}" | command grep -c 'controllerPlugin.replicas →' || true)"
+    chk "③ 显式配置: 不 scale deploy" "0" "$(printf '%s' "${out}" | command grep -c 'scale →' || true)"
+    chk "③ 提示已显式配置" "2" "$(printf '%s' "${out}" | command grep -c '已显式配置')"
+    # ④ env 兜底路径存在(Driver CR patch 失败时用 ROOK_CSI_PROVISIONER_REPLICAS)
+    chk_contains "④ env 兜底路径存在" 'ROOK_CSI_PROVISIONER_REPLICAS' "$(awk '/^_patch_rook_csi_provisioner_replicas\(\) \{/,/^\}$/' "${CEPH_MOD}")"
+else
+    echo "  FAIL 缺少 _patch_rook_csi_provisioner_replicas"; fail=1
+fi
+
 echo ""
 if [ "${fail}" = "0" ]; then
     echo "✅ test-ceph-placement: 全部通过"

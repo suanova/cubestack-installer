@@ -794,27 +794,27 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
         _EXT_ENV_FILE="${CEPH_EXTERNAL_ENV_FILE:-${REPO_ROOT}/deployments/config/external-ceph.env}"
         _EXT_MONS="${CEPH_MONITORS:-}"
         _EXT_USER="${CEPH_USER:-admin}"
-        echo -e "\033[41m\033[97m================================================================================\033[0m"
-        echo -e "\033[41m\033[97m ⚠⚠⚠  CEPH_MODE=external — 接入外部已有 Ceph 集群(不创建集群内 CephCluster) ⚠⚠⚠\033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
+        echo -e "\033[43m\033[30m ⚠⚠⚠  CEPH_MODE=external — 接入外部已有 Ceph 集群(不创建集群内 CephCluster) ⚠⚠⚠\033[0m"
         if [ -f "${_EXT_ENV_FILE}" ]; then
             # 官方导入路径文件已就绪 → 展示其真实连接参数(mon 端点/用户名, 供人工核对)
             _EXT_ENV_MONS="$( (source "${_EXT_ENV_FILE}" 2>/dev/null && printf '%s' "${ROOK_EXTERNAL_CEPH_MON_DATA:-}") )"
             _EXT_ENV_USER="$( (source "${_EXT_ENV_FILE}" 2>/dev/null && printf '%s' "${ROOK_EXTERNAL_USERNAME:-}") )"
             [ -n "${_EXT_MONS}" ] || _EXT_MONS="${_EXT_ENV_MONS}"
             [ -n "${_EXT_ENV_USER}" ] && _EXT_USER="${_EXT_ENV_USER}"
-            echo -e "\033[41m\033[97m   ✅ 官方 external-ceph.env 已就绪: ${_EXT_ENV_FILE}\033[0m"
+            echo -e "\033[43m\033[30m   ✅ 官方 external-ceph.env 已就绪: ${_EXT_ENV_FILE}\033[0m"
         else
-            echo -e "\033[41m\033[97m   ⚠ 未检测到 external-ceph.env(默认路径: ${_EXT_ENV_FILE})\033[0m"
+            echo -e "\033[43m\033[30m   ⚠ 未检测到 external-ceph.env(默认路径: ${_EXT_ENV_FILE})\033[0m"
         fi
-        echo -e "\033[41m\033[97m   monitors: ${_EXT_MONS:-<未配置, ceph_csi 模块将报错>}\033[0m"
-        echo -e "\033[41m\033[97m   pool: ${CEPH_POOL:-rbd}   user: ${_EXT_USER:-admin}\033[0m"
+        echo -e "\033[43m\033[30m   monitors: ${_EXT_MONS:-<未配置, ceph_csi 模块将报错>}\033[0m"
+        echo -e "\033[43m\033[30m   pool: ${CEPH_POOL:-rbd}   user: ${_EXT_USER:-admin}\033[0m"
         if [ -f "${_EXT_ENV_FILE}" ]; then
-            echo -e "\033[41m\033[97m   ceph_csi 将走官方导入路径读取 env 文件(优先于手填 CEPH_MONITORS); 不执行裸盘检测/覆盖确认\033[0m"
+            echo -e "\033[43m\033[30m   ceph_csi 将走官方导入路径读取 env 文件(优先于手填 CEPH_MONITORS); 不执行裸盘检测/覆盖确认\033[0m"
         else
-            echo -e "\033[41m\033[97m   未放文件时请 cluster.conf 设 CEPH_MONITORS/CEPH_KEYRING(手填路径可用, 但无健康上报)      \033[0m"
-            echo -e "\033[41m\033[97m   不执行裸盘检测/覆盖确认; 由 ceph_csi 模块经 CephConnection 连外部集群  \033[0m"
+            echo -e "\033[43m\033[30m   未放文件时请 cluster.conf 设 CEPH_MONITORS/CEPH_KEYRING(手填路径可用, 但无健康上报)      \033[0m"
+            echo -e "\033[43m\033[30m   不执行裸盘检测/覆盖确认; 由 ceph_csi 模块经 CephConnection 连外部集群  \033[0m"
         fi
-        echo -e "\033[41m\033[97m================================================================================\033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
         # ★ 部署前确认(与 internal 裸盘确认对称): 供人工核对外部连接参数;
         #   CEPH_ENV_CONFIRM_SLEEP(默认 60s, 设 0 跳过)现为兼容开关: 非 0 时询问 [Y/n](不再等待)。
         #   monitors 未配置 → 红底强调"将失败"。
@@ -841,10 +841,10 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
         if [ -n "${_ceph_confirm_in}" ]; then
         _ceph_cs="${CEPH_CONFIRM_SLEEP:-60}"
         echo ""
-        echo -e "\033[41m\033[97m================================================================================\033[0m"
-        echo -e "\033[41m\033[97m ⚠⚠⚠  CEPH_MODE=${CEPH_MODE} — 部署开始前最后确认存储节点/裸盘(避免覆盖磁盘) ⚠⚠⚠\033[0m"
-        echo -e "\033[41m\033[97m   node label: ${CEPH_NODE_LABEL:-ceph-storage=rook-ceph}   裸盘策略: ${CEPH_DATA_DISK_POLICY:-auto}\033[0m"
-        echo -e "\033[41m\033[97m   存储节点与将使用的裸盘(SSH 直连自动检测/或 CEPH_DATA_DISKS 显式):\033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
+        echo -e "\033[43m\033[30m ⚠⚠⚠  CEPH_MODE=${CEPH_MODE} — 部署开始前最后确认存储节点/裸盘(避免覆盖磁盘) ⚠⚠⚠\033[0m"
+        echo -e "\033[43m\033[30m   node label: ${CEPH_NODE_LABEL:-ceph-storage=rook-ceph}   裸盘策略: ${CEPH_DATA_DISK_POLICY:-auto}\033[0m"
+        echo -e "\033[43m\033[30m   存储节点与将使用的裸盘(SSH 直连自动检测/或 CEPH_DATA_DISKS 显式):\033[0m"
         # 候选存储节点(hostname): 统一走 ceph_storage_hosts(CEPH_NODES 显式 > CEPH_NODE_ROLE)
         declare -A _CEPH_CONFIRM_DISKS
         # 分类原始 TSV(<设备>\t<分类>\t<证据>): 确认框按类分组显示, 让"上次 Ceph 占用的盘"
@@ -915,11 +915,11 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
                 _slist="${_slist:+${_slist},}${_sd}"
             done <<< "${_CEPH_CONFIRM_TSV[${_sh}]}"
             [ -n "${_slist}" ] || return 0
-            echo -e "\033[41m\033[97m   · ${_sh}  ${_st}: ${_slist}\033[0m"
+            echo -e "\033[43m\033[30m   · ${_sh}  ${_st}: ${_slist}\033[0m"
             while IFS=$'\t' read -r _sd _sc _se; do
                 [ -n "${_sd}" ] || continue
                 [ "${_sc}" = "${_sw}" ] || continue
-                echo -e "\033[41m\033[97m        ${_sd} ← ${_se}\033[0m"
+                echo -e "\033[43m\033[30m        ${_sd} ← ${_se}\033[0m"
             done <<< "${_CEPH_CONFIRM_TSV[${_sh}]}"
         }
         for _h in "${_CEPH_CONFIRM_HOSTS[@]:-}"; do
@@ -930,29 +930,29 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
                 [ "${NODE_HOSTNAME}" = "${_h}" ] && { _ip="${NODE_IP}"; break; }
             done
             if [ -n "${_CEPH_CONFIRM_TSV[${_h}]:-}" ]; then
-                echo -e "\033[41m\033[97m  ── ${_h}${_ip:+(${_ip})} ──\033[0m"
+                echo -e "\033[43m\033[30m  ── ${_h}${_ip:+(${_ip})} ──\033[0m"
                 _ceph_show_cls "${_h}" free  "空闲裸盘(将作新 OSD)"
                 _ceph_show_cls "${_h}" ceph  "上次 Ceph 占用(覆盖安装将清空复用)"
                 _ceph_show_cls "${_h}" mixed "混合盘(不清理, 需人工判断)"
                 _ceph_show_cls "${_h}" inuse "在用盘(不会触碰)"
                 [ -n "${_CEPH_CONFIRM_DISKS[${_h}]:-}" ] \
-                    || echo -e "\033[41m\033[97m     <无可用盘! 该节点不会创建 OSD>\033[0m"
+                    || echo -e "\033[43m\033[30m     <无可用盘! 该节点不会创建 OSD>\033[0m"
             else
-                echo -e "\033[41m\033[97m   · ${_h}${_ip:+(${_ip})}  →  裸盘(显式): ${_CEPH_CONFIRM_DISKS[${_h}]:-<未检测到>}\033[0m"
+                echo -e "\033[43m\033[30m   · ${_h}${_ip:+(${_ip})}  →  裸盘(显式): ${_CEPH_CONFIRM_DISKS[${_h}]:-<未检测到>}\033[0m"
             fi
         done
         unset -f _ceph_show_cls
         if [ "${_CEPH_CONFIRM_DETECT_FAIL}" = "1" ]; then
-            echo -e "\033[41m\033[97m   ⚠ 自动检测未返回(节点 SSH 免密可能未配置); 将在 ceph 模块部署时(SSH 就绪后)再确认盘名\033[0m"
+            echo -e "\033[43m\033[30m   ⚠ 自动检测未返回(节点 SSH 免密可能未配置); 将在 ceph 模块部署时(SSH 就绪后)再确认盘名\033[0m"
         fi
         if [ -n "${REGISTRY_STORAGE_CLASS:-}" ] && [ "${REGISTRY_STORAGE_CLASS}" != "local-path" ]; then
-            echo -e "\033[41m\033[97m   registry 后端: REGISTRY_STORAGE_CLASS=${REGISTRY_STORAGE_CLASS}(PVC 等 ceph 就绪后自动绑定)\033[0m"
+            echo -e "\033[43m\033[30m   registry 后端: REGISTRY_STORAGE_CLASS=${REGISTRY_STORAGE_CLASS}(PVC 等 ceph 就绪后自动绑定)\033[0m"
         fi
-        echo -e "\033[41m\033[97m   auto 自动分类磁盘 = 空闲裸盘 + 上次 Ceph 占用盘(后者覆盖安装会清空复用)\033[0m"
-        echo -e "\033[41m\033[97m   在用盘(挂载中/非 ceph 文件系统/非 ceph LVM/系统盘)与混合盘一律不选不清理\033[0m"
-        echo -e "\033[41m\033[97m   判定证据见各盘下方(判定按强证据, 不做猜测); 显式用 CEPH_DATA_DISKS 可指定盘\033[0m"
-        echo -e "\033[41m\033[97m   有误请输入 n 中止, 修正 ${CLUSTER_CONF} 后重跑                    \033[0m"
-        echo -e "\033[41m\033[97m================================================================================\033[0m"
+        echo -e "\033[43m\033[30m   auto 自动分类磁盘 = 空闲裸盘 + 上次 Ceph 占用盘(后者覆盖安装会清空复用)\033[0m"
+        echo -e "\033[43m\033[30m   在用盘(挂载中/非 ceph 文件系统/非 ceph LVM/系统盘)与混合盘一律不选不清理\033[0m"
+        echo -e "\033[43m\033[30m   判定证据见各盘下方(判定按强证据, 不做猜测); 显式用 CEPH_DATA_DISKS 可指定盘\033[0m"
+        echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正 ${CLUSTER_CONF} 后重跑                    \033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
 
         # ★ 检测已有 CephCluster(覆盖 K8s 重装时决定"清理销毁"还是"保留数据"):
         #   默认清理(CEPH_PRE_CLEANUP_EXISTING=true): 重装前完整清空上次 ceph 所用磁盘, 旧数据销毁;
@@ -962,24 +962,26 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
         _FM_IP="$(first_master_ip 2>/dev/null || true)"
         _CEPH_SSH_KEY="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
         if [ -n "${_FM_IP}" ] && [ -f "${_CEPH_SSH_KEY}" ]; then
-            _CEPH_EXIST="$(ssh -i "${_CEPH_SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 "$(ssh_user_for_ip "${_FM_IP}")@${_FM_IP}" "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n rook-ceph get cephcluster --no-headers 2>/dev/null" 2>/dev/null || true)"
+            _CEPH_EXIST="$(ssh -i "${_CEPH_SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=5 "$(ssh_user_for_ip "${_FM_IP}")@${_FM_IP}" "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n rook-ceph get cephcluster --no-headers 2>/dev/null" 2>/dev/null || true)"
         fi
         if [ -n "${_CEPH_EXIST}" ]; then
             _CEPH_STATE="$(get_state "ceph")"
             echo ""
-            echo -e "\033[41m\033[97m================================================================================\033[0m"
-            echo -e "\033[41m\033[97m ⚠⚠⚠  检测到已有 CephCluster: $(echo "${_CEPH_EXIST}" | awk '{print $1}') ⚠⚠⚠\033[0m"
+            # 黄底黑字(33/30): 覆盖安装提示是**需要人工核对**的告知, 不是致命错误
+            # (done=断点续跑更非问题; 2026-12-07 用户口径: 红色保留给真失败)
+            echo -e "\033[43m\033[30m================================================================================\033[0m"
+            echo -e "\033[43m\033[30m ⚠⚠⚠  检测到已有 CephCluster: $(echo "${_CEPH_EXIST}" | awk '{print $1}') ⚠⚠⚠\033[0m"
             if [ "${_CEPH_STATE}" = "done" ]; then
                 # ★ 断点续跑保护: ceph 上次已成功(done) → 不清理不覆盖, 保留现有数据
-                echo -e "\033[41m\033[97m   ✅ ceph 已部署成功(done) → 断点续跑: 跳过清理/覆盖, 保留现有 Ceph 数据  \033[0m"
-                echo -e "\033[41m\033[97m   如需重装 Ceph: --fresh(全量) 或 CEPH_PRE_CLEANUP_EXISTING=true + 清状态    \033[0m"
-            elif [ "${CEPH_PRE_CLEANUP_EXISTING:-true}" = "true" ]; then                echo -e "\033[41m\033[97m   覆盖 K8s 前将清理旧 Ceph(mon/osd/池, OSD 数据将销毁) —— 仅显式启用时  \033[0m"
+                echo -e "\033[43m\033[30m   ✅ ceph 已部署成功(done) → 断点续跑: 跳过清理/覆盖, 保留现有 Ceph 数据  \033[0m"
+                echo -e "\033[43m\033[30m   如需重装 Ceph: --fresh(全量) 或 CEPH_PRE_CLEANUP_EXISTING=true + 清状态    \033[0m"
+            elif [ "${CEPH_PRE_CLEANUP_EXISTING:-true}" = "true" ]; then                echo -e "\033[43m\033[30m   覆盖 K8s 前将清理旧 Ceph(mon/osd/池, OSD 数据将销毁) —— 仅显式启用时  \033[0m"
             else
-                echo -e "\033[41m\033[97m   默认【全新部署】: 重装生成新 fsid, 不认领旧 OSD 数据(盘上残留旧数据会被拒绝用) \033[0m"
-                echo -e "\033[41m\033[97m   销毁旧数据: CEPH_PRE_CLEANUP_EXISTING=true(覆盖安装); 备份/恢复: --steps ceph_backup \033[0m"
+                echo -e "\033[43m\033[30m   默认【全新部署】: 重装生成新 fsid, 不认领旧 OSD 数据(盘上残留旧数据会被拒绝用) \033[0m"
+                echo -e "\033[43m\033[30m   销毁旧数据: CEPH_PRE_CLEANUP_EXISTING=true(覆盖安装); 备份/恢复: --steps ceph_backup \033[0m"
             fi
-            echo -e "\033[41m\033[97m   保留 csi-operator(重装不再重复安装); 检测不影响其他 operator 部署    \033[0m"
-            echo -e "\033[41m\033[97m================================================================================\033[0m"
+            echo -e "\033[43m\033[30m   保留 csi-operator(重装不再重复安装); 检测不影响其他 operator 部署    \033[0m"
+            echo -e "\033[43m\033[30m================================================================================\033[0m"
             # ★ 断点续跑保护: ceph 已 done 时不清理不覆盖(备份/恢复已拆出为独立模块 ceph_backup,
             #   部署预检不再自动备份 —— 需要时单独执行 --steps ceph_backup, 见 15_ceph_backup.sh)
             if [ "${_CEPH_STATE}" != "done" ]; then

@@ -80,7 +80,7 @@ _CEPH_ABORT_WIPE=0     # 1 = 关键查询失败/集群状态无法确认; cleanu
 # ---------------- 工具: 节点 SSH ----------------
 node_cmd() {   # <ip> <user> <cmd...>
     local ip="$1" user="$2"; shift 2
-    ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=10 \
+    ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=10 \
         "${user}@${ip}" "$@"
 }
 

@@ -121,6 +121,59 @@ case "${_platform_action}" in
     install|*) _platform_args=() ;;
 esac
 
+# ---- NODES 规范化: installer 5字段 → 私有层契约 10字段(解耦边界, 2026-12-07) ----
+# 私有安装器 lib 的 node_parse/ssh_user_for_ip 按**旧 10 字段**
+# (role,hostname,ip,mac,mem,cpu,disk,user,password,node_type)消费 NODES; installer
+# cluster.conf 现行是**新 5 字段**(role,hostname,ip,ssh_user,ssh_password)。私有 lib 会
+# 再 source $CLUSTER_CONF 重建 NODES(数组不可跨进程 export, bash 5.1 实测)—— 不规范化
+# 的话私有层把第 4 位用户名当 MAC、user 回退全局 SSH_USER, SSH 连错用户(实机 135:
+# master=root 被当 ubuntu → publickey denied)。
+# 解耦原则: installer 改自己的格式**不得依赖** release 树同步升级 —— 在边界上生成一份
+# **规范化副本**(10 字段 NODES; 原(cluster.conf)文件保持原样, 副本 0600 防密码泄漏),
+# CLUSTER_CONF 指向副本。已是 10 字段的行(MAC 形态第4位 / "-" 且第8位非空)原样保留(幂等)。
+# ⚠ 副本路径用模块级变量(_PLATFORM_NODES_CONF): EXIT trap 在 unset -f 之后触发,
+#   函数 local 变量已销毁, set -u 下 trap 引用会 unbound(实机 2026-12-07)。
+_PLATFORM_NODES_CONF=""
+_normalize_nodes_for_platform() {
+    local _line _r _h _ip _f4 _f5 _f6 _f7 _f8 _f9 _f10 _user _pw
+    local _out=() _changed=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        IFS=, read -r _r _h _ip _f4 _f5 _f6 _f7 _f8 _f9 _f10 <<<"${_line}"
+        if [[ "${_f4}" =~ ^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$ ]] \
+           || { [ "${_f4}" = "-" ] && [ -n "${_f8}" ]; }; then
+            _out+=("${_line}")          # 旧 10 字段: 原样保留
+            continue
+        fi
+        # 新 5 字段: mac/mem/cpu/disk 填 "-"(无信息 → 私有 node_is_vm 按 bm 兜底, 与
+        # installer 不区分 vm/bm 的语义一致), user/pw 平移到第 8/9 位, type=auto。
+        _user="${_f4}"; _pw="${_f5}"
+        if [ -z "${_user}" ] || [ "${_user}" = "-" ]; then _user="${SSH_USER:-ubuntu}"; fi
+        [ -n "${_pw}" ] || _pw="-"
+        _out+=("${_r},${_h},${_ip},-,-,-,-,${_user},${_pw},auto")
+        _changed=1
+    done
+    [ "${_changed}" = "1" ] || return 0
+    _PLATFORM_NODES_CONF="$(mktemp "${TMPDIR:-/tmp}/cubestack-platform-nodes.XXXXXX")"
+    chmod 600 "${_PLATFORM_NODES_CONF}"
+    {
+        echo "# 自动生成(54_platform_modules NODES 规范化): installer 5字段 → 私有层 10字段契约"
+        echo "# 原 cluster.conf: ${CLUSTER_CONF}(文件保持原样, 未改写)"
+        echo "NODES=("
+        printf '  %q\n' "${_out[@]}"
+        echo ")"
+    } > "${_PLATFORM_NODES_CONF}"
+    # 私有层通过再 source $CLUSTER_CONF 拿 NODES; 指到规范化副本。SSH_USER 也导出:
+    # 私有层 node_parse 的 "-"/空 回退用它(与 installer 全局一致)。
+    export CLUSTER_CONF="${_PLATFORM_NODES_CONF}"
+    export SSH_USER
+    say "  NODES 已规范化为私有层 10 字段契约(副本 ${_PLATFORM_NODES_CONF}; 原 cluster.conf 保持原样)"
+}
+_normalize_nodes_for_platform
+unset -f _normalize_nodes_for_platform
+# 副本含节点 SSH 用户(密码仅在节点行显式写时才有): 私有安装器退出后即清(含异常路径)。
+trap '[ -n "${_PLATFORM_NODES_CONF:-}" ] && rm -f "${_PLATFORM_NODES_CONF}"' EXIT
+
 say "调用私有平台安装器: ${PLATFORM_DEPLOY} ${_platform_args[*]:-}(action=${_platform_action})"
 if ! ( cd "${PLATFORM_DIR}" && bash "${PLATFORM_DEPLOY}" ${_platform_args[@]+"${_platform_args[@]}"} ); then
     err "私有平台安装器失败: ${PLATFORM_DEPLOY}(日志见私有安装器输出)"

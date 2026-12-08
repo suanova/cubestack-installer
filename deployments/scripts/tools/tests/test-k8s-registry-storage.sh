@@ -27,4 +27,27 @@ init_line="$(printf '%s\n' "${txt}" | grep -n '^init_remote_kubectl' | head -1 |
 chk "检查在 deploy-registry 之前" "1" "$([ -n "${sc_line}" ] && [ -n "${deploy_line}" ] && [ "${sc_line}" -lt "${deploy_line}" ] && echo 1 || echo 0)"
 chk "检查在 init_remote_kubectl 之后" "1" "$([ -n "${sc_line}" ] && [ -n "${init_line}" ] && [ "${sc_line}" -gt "${init_line}" ] && echo 1 || echo 0)"
 
+echo "== ② registry-pvc 缺失自愈(2026-12-07 实机 135) =="
+# 背景: PVC 由 kubespray k8s 阶段创建; ceph 覆盖安装(k8s_registry 不在本次计划)后集群
+# 重建/local-path SC 消失等场景下 PVC 可能不存在 → registry pod Pending(claimName 指向
+# 不存在的 PVC) → NodePort 不可达 → 所有走集群 registry 的镜像 ImagePullBackOff。
+# 修复: 模块在 SC 预检**通过后**幂等重建 PVC(存在不动; 缺失才建), SC 用当前派生值。
+# ⚠ 顺序(CodeRabbit 2026-12-07): 自愈必须在 SC 预检**之后** —— 先建 PVC 再预检的话,
+#   ceph-block SC 缺失时会先创建指向缺失 SC 的 PVC 再 exit; PVC 的 storageClassName
+#   不可变, 用户改回 local-path 重跑后错误声明无法自愈 → registry 永久 Pending。
+chk_contains "PVC 缺失时按当前 SC 幂等重建" '_ensure_registry_pvc' "${MODULE}"
+_tail="$(printf '%s\n' "${txt}" | sed -n "${sc_line},\$p")"
+if printf '%s' "${_tail}" | grep -qF '_ensure_registry_pvc'; then
+    echo "  ok  自愈在 SC 预检之后(SC 缺失先失败, 不建错误声明)"
+else
+    echo "  FAIL 自愈应在 SC 预检之后"; fail=1
+fi
+_deploy_line="$(printf '%s\n' "${txt}" | grep -n '^[[:space:]]*bash .*deploy-registry\.sh' | head -1 | cut -d: -f1)"
+_call_line="$(printf '%s\n' "${txt}" | grep -n '^[[:space:]]*_ensure_registry_pvc$' | head -1 | cut -d: -f1)"
+chk "自愈调用在 deploy-registry 之前" "1" \
+    "$([ -n "${_call_line}" ] && [ -n "${_deploy_line}" ] && [ "${_call_line}" -lt "${_deploy_line}" ] && echo 1 || echo 0)"
+chk "自愈调用唯一(旧调用点已移除)" "1" "$(printf '%s\n' "${txt}" | grep -cE '^[[:space:]]*_ensure_registry_pvc$')"
+chk_contains "重建的 PVC 挂当前 REGISTRY_STORAGE_CLASS" 'storageClassName: ${REGISTRY_STORAGE_CLASS:-local-path}' "${MODULE}"
+chk_contains "SC 缺失时提示删除错误 SC 的存量 PVC(不可变)" 'delete pvc registry-pvc' "${MODULE}"
+
 [ "${fail}" = "0" ] && echo "✅ test-k8s-registry-storage: 全部通过" || { echo "❌ 有失败项"; exit 1; }

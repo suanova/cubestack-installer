@@ -932,7 +932,7 @@ cluster_exists() {
     key="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
     [ -f "${key}" ] || return 1     # 无密钥 → 连不上(新容器初始态), 交给接入引导, 不算"已存在"
     # ⚠ -n: 不让 ssh 读 stdin —— 否则会把调用方的 stdin(如 `bash -s < script`、管道)吃掉。
-    ssh -n -i "${key}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    ssh -n -i "${key}" ${SSH_OPTS} -o BatchMode=yes \
         -o ConnectTimeout=8 "$(ssh_user_for_ip "${fm}")@${fm}" \
         "sudo -n kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o name >/dev/null 2>&1" \
         >/dev/null 2>&1
@@ -1149,7 +1149,7 @@ warn_unhealthy_pods() {
     fm="$(first_master_ip 2>/dev/null)" || return 0
     key="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
     # ⚠ -n: 不让 ssh 读 stdin(与 cluster_exists 同款防护)
-    out="$(ssh -n -i "${key}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    out="$(ssh -n -i "${key}" ${SSH_OPTS} -o BatchMode=yes \
         -o ConnectTimeout=8 "$(ssh_user_for_ip "${fm}")@${fm}" \
         "sudo -n kubectl --kubeconfig=/etc/kubernetes/admin.conf get pods -A --no-headers 2>/dev/null" \
         2>/dev/null || true)"

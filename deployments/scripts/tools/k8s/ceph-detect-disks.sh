@@ -88,11 +88,11 @@ CLASSIFY_PY="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/ceph-disk-classify.py
 node_run() {   # <user> <ip> <pw> <remote-cmd> → stdout(空=两种认证均失败)
     local user="$1" ip="$2" pw="$3" cmd="$4" out=""
     if [ -f "${SSH_KEY}" ]; then
-        out="$(timeout 25 ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        out="$(timeout 25 ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
             "${user}@${ip}" "${cmd}" </dev/null 2>/dev/null || true)"
     fi
     if [ -z "${out}" ] && [ -n "${pw}" ] && command -v sshpass >/dev/null 2>&1; then
-        out="$(timeout 25 env SSHPASS="${pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        out="$(timeout 25 env SSHPASS="${pw}" sshpass -e ssh ${SSH_OPTS} \
             -o ConnectTimeout=8 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "${user}@${ip}" "${cmd}" 2>/dev/null || true)"
     fi

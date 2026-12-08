@@ -238,6 +238,17 @@ except Exception: print("{}")')"
     return 0
 }
 
+# ---------------- SSH 批量连接公共参数(全仓唯一事实源, 2026-12-07) ----------------
+# 三件套: 静音 banner(LogLevel=ERROR, 只压 "Permanently added" 类提示, 真实错误照常
+# 输出) + 免交互主机钥匙信任(覆盖安装场景; 独立的主机密钥信任改进另线推进)。
+# 用法: ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 user@host cmd
+#   · BatchMode/ConnectTimeout 因场景差异大(探测 5s/部署 8s/长任务 30s)由调用点自定;
+#   · ${SSH_OPTS} 为普通字符串, 未加引号展开即按空白分词成独立选项(值内无空白);
+#   · 本变量覆盖所有 source lib-common 的模块/工具(47 处调用点);
+#     独立执行的节点侧脚本(pre-install-check 等)用各自已有的本地数组;
+#   · ⚠ 不得放进单引号字符串(${VAR} 不展开)。
+SSH_OPTS="-o LogLevel=ERROR -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+
 # ---------------- 输出函数(同时写入日志文件) ----------------
 # 日志文件路径: 设置 LOG_FILE 后, 所有输出同时写入该文件
 # 用法: sudo env LOG_FILE=/tmp/deploy.log ./deploy-cluster.sh ...
@@ -1656,7 +1667,7 @@ CPH_SSH_TIMEOUT="${CEPH_PREFLIGHT_SSH_TIMEOUT:-20}"
 case "${CPH_SSH_TIMEOUT}" in ''|*[!0-9]*) CPH_SSH_TIMEOUT=20 ;; esac
 ceph_preflight_node_ssh() {   # <ip> <remote-cmd>
     timeout "${CPH_SSH_TIMEOUT}" ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-        -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        ${SSH_OPTS} -o BatchMode=yes \
         -o ConnectTimeout=8 "$(ssh_user_for_ip "$1")@$1" "$2" </dev/null
 }
 
@@ -1823,18 +1834,21 @@ ceph_apply_fallback_decision() {
     [ "${_chk_rc}" = "0" ] && return 0
     [ -n "${_miss}" ] || _miss="条件探测未通过(原因未知, 见上方日志)"
     echo ""
-    echo -e "\033[41m\033[97m================================================================================\033[0m"
+    # 黄底黑字(33/30): 回退 local-path 是**降级运行**不是致命错误 —— 红色会让人误读为
+    # 部署失败(2026-12-07 用户口径); fallback 关闭的中止分支才是硬失败, 保留红底。
     if [ "${_fallback}" = "true" ]; then
-        echo -e "\033[41m\033[97m ⚠⚠⚠  Ceph 安装条件不足 → 自动回退 local-path(CEPH_MODE=${_orig})  ⚠⚠⚠\033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
+        echo -e "\033[43m\033[30m ⚠⚠⚠  Ceph 安装条件不足 → 自动回退 local-path(CEPH_MODE=${_orig})  ⚠⚠⚠\033[0m"
+        echo -e "\033[43m\033[30m   不满足项: ${_miss}\033[0m"
+        echo -e "\033[43m\033[30m   本次运行改为: CEPH_MODE=none, registry 后端 local-path, 启用 local-path-provisioner\033[0m"
+        echo -e "\033[43m\033[30m   条件备齐后把 cluster.conf 改回 CEPH_MODE=${_orig} 重跑即可\033[0m"
+        echo -e "\033[43m\033[30m================================================================================\033[0m"
     else
+        echo -e "\033[41m\033[97m================================================================================\033[0m"
         echo -e "\033[41m\033[97m ⚠⚠⚠  Ceph 安装条件不足且 CEPH_FALLBACK_TO_LOCALPATH=false → 中止  ⚠⚠⚠\033[0m"
+        echo -e "\033[41m\033[97m   不满足项: ${_miss}\033[0m"
+        echo -e "\033[41m\033[97m================================================================================\033[0m"
     fi
-    echo -e "\033[41m\033[97m   不满足项: ${_miss}\033[0m"
-    if [ "${_fallback}" = "true" ]; then
-        echo -e "\033[41m\033[97m   本次运行改为: CEPH_MODE=none, registry 后端 local-path, 启用 local-path-provisioner\033[0m"
-        echo -e "\033[41m\033[97m   条件备齐后把 cluster.conf 改回 CEPH_MODE=${_orig} 重跑即可\033[0m"
-    fi
-    echo -e "\033[41m\033[97m================================================================================\033[0m"
     if [ "${_fallback}" != "true" ]; then
         err "Ceph 条件不足; 修复上述项, 或设 CEPH_FALLBACK_TO_LOCALPATH=true 允许回退"
         return 1
@@ -1907,8 +1921,7 @@ ensure_node_ssh_access() {
             case "${NODE_ROLE}" in master|worker) ;; *) continue ;; esac
             [ -n "${NODE_IP}" ] || continue
             if ! ssh -i "${default_dir}/id_rsa" -F /dev/null -o IdentitiesOnly=yes \
-                    -o BatchMode=yes -o StrictHostKeyChecking=no \
-                    -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+                    -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
                     "${NODE_USER}@${NODE_IP}" true 2>/dev/null; then
                 all_ok=0
                 break
@@ -2203,8 +2216,7 @@ kube_vip_derive() {
         #   都误判成"被占用" ⇒ VIP 自动推导失效(显式 K8S_API_VIP 不受影响)
         for _host in $(master_ips); do
             _u="$(ssh_user_for_ip "${_host}")"
-            ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+            ssh -i "${ssh_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
                 "${_u}@${_host}" "${probe//__IP__/${ip}}" >/dev/null 2>&1 || return 1
         done
         return 0
@@ -2261,8 +2273,7 @@ is_cluster_live() {
     local m1; m1="$(first_master_ip)" || return 1
     local ssh_key="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
     local _user; _user="$(ssh_user_for_ip "${m1}")"
-    ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${m1}" \
+    ssh -i "${ssh_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_user}@${m1}" \
         "command -v kubectl >/dev/null 2>&1 && sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o name 2>/dev/null | head -1" \
         2>/dev/null | grep -q .
 }
@@ -2281,8 +2292,7 @@ kube_vip_is_bound() {
     #   —— 那时本函数**恒返回 1("VIP 未绑定")**, 哪怕 VIP 明明已绑(2026-09-28 实机, 见 master_ips 注释)
     for _host in $(master_ips); do
         _user="$(ssh_user_for_ip "${_host}")"
-        if ssh -i "${ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-               -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_user}@${_host}" \
+        if ssh -i "${ssh_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_user}@${_host}" \
                "ip route get '${vip}' 2>/dev/null | grep -q 'local ${vip} '" 2>/dev/null; then
             vlog "VIP ${vip} 已绑定在 ${_host}"
             return 0
@@ -3680,13 +3690,12 @@ EOS
     for line in "${targets[@]}"; do
         IFS='|' read -r hn ip user pw <<< "${line}"
         rcmd="sudo bash -s"; [ "${user}" = "root" ] && rcmd="bash -s"
-        if [ -f "${key}" ] && ssh -i "${key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        if [ -f "${key}" ] && ssh -i "${key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
                 "${user}@${ip}" "${rcmd}" < "${tmp}" >/dev/null 2>&1; then
             continue
         fi
         if [ -n "${pw}" ] && command -v sshpass >/dev/null 2>&1 && \
-            env SSHPASS="${pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+            env SSHPASS="${pw}" sshpass -e ssh ${SSH_OPTS} \
                 -o ConnectTimeout=8 -o PreferredAuthentications=password -o PubkeyAuthentication=no \
                 "${user}@${ip}" "${rcmd}" < "${tmp}" >/dev/null 2>&1; then
             continue
@@ -3721,7 +3730,7 @@ sync_kubeconfig() {
     # BatchMode=yes: 密钥失败立即返回(不读 tty 密码提示; 交互终端下读 tty 会 SIGTTIN
     #   永久卡死, 见 ceph-detect-disks.sh 2026-09-09 注释)
     local _fm_user; _fm_user="$(ssh_user_for_ip "${fm}")"
-    ssh -i "${SSH_KEY:-${HOME}/.ssh/cubestack_k8s}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    ssh -i "${SSH_KEY:-${HOME}/.ssh/cubestack_k8s}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
         "${_fm_user}@${fm}" "sudo cat /etc/kubernetes/admin.conf" > "${tmp}" 2>/dev/null \
         || { rm -f "${tmp}"; return 1; }
     [ -s "${tmp}" ] || { rm -f "${tmp}"; return 1; }
@@ -3957,8 +3966,7 @@ check_offline_files() {
 # 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供); SSH 失败/不可达 → "0 unknown"
 node_gpu_probe() {
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
-    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
         nv=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l | tr -d " ")
         [ -n "${nv}" ] || nv=0
@@ -3996,8 +4004,7 @@ node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
 # 前置: SSH_KEY 已设置
 node_host_nvidia_driver_works() {
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
-    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
               "${_u}@${_ip}" '
         _shim=/usr/local/bin/nvidia-smi
         if [ -e "${_shim}" ] && grep -q cubestack-nvidia-smi-shim "${_shim}" 2>/dev/null; then
@@ -4090,10 +4097,10 @@ init_remote_kubectl() {
     # 登录用户按**首个 master 在 NODES 里的解析值**(逐行覆盖优先, 见 ssh_user_for_ip);
     # 未命中/未配置 → 全局 SSH_USER(root|ubuntu 单一旋钮)。
     FIRST_MASTER_USER="$(ssh_user_for_ip "${FIRST_MASTER}")"
-    SSH() { ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    SSH() { ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
                "${FIRST_MASTER_USER}@${FIRST_MASTER}" "$@"; }
     # 字符串式(伪代码/单行命令场景, 如 addon_stub 步骤数组): ssh ... ${FIRST_MASTER_USER}@${FIRST_MASTER}
-    SSH_CMD="ssh -i ${SSH_KEY} -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 ${FIRST_MASTER_USER}@${FIRST_MASTER}"
+    SSH_CMD="ssh -i ${SSH_KEY} ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 ${FIRST_MASTER_USER}@${FIRST_MASTER}"
     K="sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf"
     _INIT_REMOTE_KUBECTL=1
     return 0

@@ -157,11 +157,10 @@ _set_dirs_for_version() {
 _detect_target_os() {  # <ip> <user> <pw>
     local _ip="$1" _u="$2" _pw="$3" _key _out
     _key="${SSH_KEY_DIR:-${REAL_HOME:-${HOME}}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
-    _out="$(ssh -i "${_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" \
+    _out="$(ssh -i "${_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" \
         "bash -c '. /etc/os-release; echo \"\$VERSION_ID\"'" 2>/dev/null | tr -d '\r' | head -1 || true)"
     if [ -z "${_out}" ] && [ -n "${_pw}" ] && command -v sshpass >/dev/null 2>&1; then
-        _out="$(SSHPASS="${_pw}" sshpass -e ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+        _out="$(SSHPASS="${_pw}" sshpass -e ssh ${SSH_OPTS} \
             -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 \
             "${_u}@${_ip}" "bash -c '. /etc/os-release; echo \"\$VERSION_ID\"'" 2>/dev/null | tr -d '\r' | head -1 || true)"
     fi

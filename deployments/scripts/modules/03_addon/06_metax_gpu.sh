@@ -61,8 +61,7 @@ SSH_N() { SSH "$@" </dev/null; }
 #       "有卡但缺宿主驱动"(PCI>0 且 mx-smi unknown → 必须部署容器驱动)。
 _node_metax_pci_count() {   # <ip> [user]
     local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _n
-    _n="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${_u}@${_ip}" '
+    _n="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" '
         n=0
         for f in /sys/bus/pci/devices/*/vendor; do
             [ "$(cat "$f" 2>/dev/null)" = "0x9999" ] && n=$((n+1))
@@ -70,6 +69,117 @@ _node_metax_pci_count() {   # <ip> [user]
         echo "$n"
     ' 2>/dev/null || true)"
     case "${_n}" in ''|*[!0-9]*) echo unknown ;; *) echo "${_n}" ;; esac
+}
+
+# ★ maca.ready 兜底标签(精简模式, 2026-12-07 实机 135 根因修复):
+#   gpu-device 设备插件 nodeSelector 要求 metax-tech.com/maca.ready=true; 该标签原由
+#   metax-maca DS 打(#234 精简后 maca.deploy=false, DS 不存在 → 标签缺失 → 设备插件
+#   0 副本 → GPU 资源永不注册, 尽管容器驱动已 bind+ready)。精简模式下容器驱动内置
+#   MACA runtime, 驱动就绪(driver.ready=true)即等效 maca 就绪 → 本函数对"有沐曦 PCI
+#   设备 + 驱动已就绪 + 缺 maca.ready"的节点补打标签, 让设备插件正常拉起。
+#   _MACA_DEPLOY=true(独立 maca DS 模式)时跳过 — 标签由 maca DS 自己维护。
+_metax_maca_ready_fallback() {
+    [ "${_MACA_DEPLOY}" = "false" ] || return 0
+    [ "${METAX_PCI_NODES:-0}" -gt 0 ] || return 0
+    local _labeled=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        node_parse "${_line}"
+        [ -n "${NODE_IP}" ] || continue
+        local _pci
+        _pci="$(_node_metax_pci_count "${NODE_IP}" "${NODE_USER}")"
+        [ "${_pci}" != "unknown" ] && [ "${_pci:-0}" -gt 0 ] 2>/dev/null || continue
+        # 等驱动就绪(driver.ready 标签由 metax-driver pod 打; 最长 120s)
+        local _drv=""
+        for _i in $(seq 1 24); do
+            _drv="$( (SSH "${K} get node ${NODE_HOSTNAME} -o jsonpath='{.metadata.labels}' 2>/dev/null" || true) | command grep -o '"metax-tech.com/driver.ready":"true"' || true)"
+            [ -n "${_drv}" ] && break
+            sleep 5
+        done
+        [ -n "${_drv}" ] || { warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 容器驱动 120s 内未就绪(缺 driver.ready 标签), 跳过 maca.ready 兜底"; continue; }
+        local _maca
+        _maca="$( (SSH "${K} get node ${NODE_HOSTNAME} -o jsonpath='{.metadata.labels}' 2>/dev/null" || true) | command grep -o '"metax-tech.com/maca.ready":"true"' || true)"
+        if [ -z "${_maca}" ]; then
+            if SSH "${K} label node ${NODE_HOSTNAME} metax-tech.com/maca.ready=true --overwrite >/dev/null 2>&1"; then
+                ok "节点 ${NODE_HOSTNAME}(${NODE_IP}) 已补打 maca.ready=true(精简模式: 容器驱动内置 MACA runtime; 解锁 gpu-device 设备插件)"
+                _labeled=$((_labeled + 1))
+            else
+                warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) maca.ready 标签打标失败(gpu-device 将保持 0 副本, 手动: kubectl label node ${NODE_HOSTNAME} metax-tech.com/maca.ready=true)"
+            fi
+        fi
+    done
+    [ "${_labeled}" -gt 0 ] || return 0
+    # 有补打 → 等设备插件拉起(最长 120s)并确认资源注册
+    local _dev_ready=0
+    for _i in $(seq 1 24); do
+        _dev_ready="$( (SSH "${K} -n ${METAX_NAMESPACE} get ds --no-headers 2>/dev/null" || true) | awk '$1 ~ /gpu-device$/ && $2>0 && $2==$4 {r=1} END{print r+0}' )"
+        [ "${_dev_ready}" = "1" ] && break
+        sleep 5
+    done
+    [ "${_dev_ready}" = "1" ] \
+        && ok "gpu-device 设备插件已就绪(等待 metax-tech.com/gpu 资源注册...)" \
+        || warn "gpu-device 设备插件 120s 内未 Ready(用 kubectl -n ${METAX_NAMESPACE} get ds,pods 复查)"
+}
+
+# ---------------- 宿主机 mx-smi shim(容器化驱动节点; 对齐 nvidia-smi shim 口径) ----------------
+# 容器驱动(driver-image)把完整驱动栈共享到宿主 /usr/local/metax/mxdriver.container/(实测
+# worker01: bin/mx-smi 存在), 但**不在宿主 PATH** —— 排障时不便。本 shim:
+#   · 写 /usr/local/metax/bin/mx-smi(LD_LIBRARY_PATH 指向 .container 根)+ /etc/profile.d 注入
+#     登录 shell PATH;
+#   · ⚠ 绝不写 /usr/local/bin 等默认 PATH: 本模块的宿主驱动探测(node_gpu_probe 经非交互 SSH
+#     `command -v mx-smi`)若命中 shim 会误判"宿主驱动可用" → driver.deploy=false → 容器驱动
+#     被拆 → 节点失去驱动(对齐 nvidia-smi shim 的 LookPath 教训); profile.d 只进登录 shell,
+#     非交互探测不受影响;
+#   · 宿主已有原生 mx-smi(默认 PATH)或目标已有非本工具文件 → 跳过, 绝不覆盖;
+#   · 驱动根未就绪时 shim 运行期给出明确报错(driver DS 起来后自动可用)。
+# 只处理 _DRIVER_DEPLOY=true(容器驱动)的节点; 宿主驱动节点本就有原生 mx-smi。
+_metax_host_smi_shim() {
+    [ "${_DRIVER_DEPLOY}" = "true" ] || return 0
+    [ "${METAX_HOST_SMI_SHIM_ENABLED:-true}" = "true" ] || return 0
+    [ "${METAX_PCI_NODES:-0}" -gt 0 ] || return 0
+    say "  宿主机 mx-smi shim(容器化驱动节点; /usr/local/metax/bin, 不进默认 PATH)..."
+    _MX_SHIM='#!/bin/sh
+# cubestack-mx-smi-shim: managed by cubestack-installer (MetaX containerized driver)
+_MX_ROOT="/usr/local/metax/mxdriver.container"
+if [ ! -x "${_MX_ROOT}/bin/mx-smi" ]; then
+    echo "mx-smi: 容器驱动根未就绪(${_MX_ROOT}); 检查 metax-driver DaemonSet(driver-image 初始化)" >&2
+    exit 1
+fi
+exec env LD_LIBRARY_PATH="${_MX_ROOT}/lib:${_MX_ROOT}/lib64:${_MX_ROOT}/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
+    "${_MX_ROOT}/bin/mx-smi" "$@"'
+    _MX_PROFILE='# cubestack: 宿主机 mx-smi shim(MetaX 容器化驱动; 不放默认 PATH, 避免宿主驱动探测误判)
+case ":$PATH:" in
+  *":/usr/local/metax/bin:"*) ;;
+  *) PATH="/usr/local/metax/bin:$PATH"; export PATH ;;
+esac'
+    _mx_shim_b64="$(printf '%s\n' "${_MX_SHIM}" | base64 | tr -d '\n')"
+    _mx_prof_b64="$(printf '%s\n' "${_MX_PROFILE}" | base64 | tr -d '\n')"
+    _n=0; _skip=0; _fail=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        node_parse "${_line}"
+        [ -n "${NODE_IP}" ] || continue
+        _pci="$(_node_metax_pci_count "${NODE_IP}" "${NODE_USER}")"
+        [ "${_pci}" != "unknown" ] && [ "${_pci:-0}" -gt 0 ] 2>/dev/null || continue
+        _res="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${NODE_USER}@${NODE_IP}" \
+            "${NODE_USER:+sudo -n }sh -c 'set -e
+if command -v mx-smi >/dev/null 2>&1; then echo SKIP_NATIVE; exit 0; fi
+if [ -e /usr/local/metax/bin/mx-smi ] && ! grep -q cubestack-mx-smi-shim /usr/local/metax/bin/mx-smi; then echo SKIP_CUSTOM; exit 0; fi
+mkdir -p /usr/local/metax/bin
+echo ${_mx_shim_b64} | base64 -d > /usr/local/metax/bin/mx-smi
+chmod 0755 /usr/local/metax/bin/mx-smi
+echo ${_mx_prof_b64} | base64 -d > /etc/profile.d/cubestack-mx-smi.sh
+chmod 0644 /etc/profile.d/cubestack-mx-smi.sh
+echo INSTALLED'" 2>/dev/null || true)"
+        case "${_res}" in
+            INSTALLED) ok "  ${NODE_HOSTNAME}(${NODE_IP}): 已写入 /usr/local/metax/bin/mx-smi(+ profile.d; 登录 shell 生效)"; _n=$((_n + 1)) ;;
+            SKIP_NATIVE) say "  ${NODE_HOSTNAME}(${NODE_IP}): 检测到原生 mx-smi → 跳过"; _skip=$((_skip + 1)) ;;
+            SKIP_CUSTOM) say "  ${NODE_HOSTNAME}(${NODE_IP}): 目标已存在(非本工具) → 跳过"; _skip=$((_skip + 1)) ;;
+            *) warn "  ${NODE_HOSTNAME}(${NODE_IP}): shim 写入失败(SSH/sudo/权限?)"; _fail=$((_fail + 1)) ;;
+        esac
+    done
+    ok "  宿主机 mx-smi shim: 写入 ${_n} / 跳过 ${_skip} / 失败 ${_fail}"
+    unset _MX_SHIM _MX_PROFILE _mx_shim_b64 _mx_prof_b64 _n _skip _fail _line _pci _res
 }
 
 # 探测 metax 命名空间状态, 区分"确认不存在"与"探针失败":
@@ -352,6 +462,13 @@ fi
 #   有 PCI 但 mx-smi 不可用的节点才需要容器驱动(此时要求 driver-image 含对应内核模块)。
 #   任一节点 PCI 探测失败(METAX_PCI_UNKNOWN>0)时状态未知, 保留容器驱动兜底。
 _DRIVER_DEPLOY="${METAX_DRIVER_DEPLOY:-auto}"
+# MACA 组件(#234 精简默认 false): 容器驱动 driver-image 已内置 MACA runtime —— 精简模式下
+# 不再部署独立 metax-maca DS。⚠ 但 gpu-device 设备插件的 nodeSelector 要求
+# `metax-tech.com/maca.ready=true`, 该标签原本由 maca DS 打 —— 精简模式下没人打 →
+# 设备插件 0 副本 → GPU 资源永不注册(2026-12-07 实机 135: 透传/驱动/容器全就绪, 只缺此标签)。
+# 兜底见 _metax_maca_ready_fallback(driver.ready 后由本模块补打); 显式 METAX_MACA_DEPLOY=true
+# 恢复独立 maca DS(需 maca 镜像在 registry, 精简版本树已移除其 tar)。
+_MACA_DEPLOY="${METAX_MACA_DEPLOY:-false}"
 case "${_DRIVER_DEPLOY}" in
     true|false) ;;
     auto)
@@ -561,7 +678,7 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     --set "driver.deploy=${_DRIVER_DEPLOY}" \
     --set "driver.deployPolicy=${METAX_DRIVER_DEPLOY_POLICY}" \
     --set "driver.payload.version=${METAX_DRIVER_VERSION}" \
-    --set "maca.deploy=false" \
+    --set "maca.deploy=${_MACA_DEPLOY}" \
     --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain=" \
     --set "vendor.charDev=" --set "vendor.virtDriver=" \
     --wait --timeout 300s \
@@ -598,7 +715,7 @@ for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
     [ "${NODE_ROLE}" = "master" ] && [ -n "${NODE_IP}" ] || continue
-    _GPUCNT="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    _GPUCNT="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 \
         "$(ssh_user_for_ip "${NODE_IP}")@${NODE_IP}" "sudo mx-smi 2>/dev/null | grep 'Attached GPUs' | awk '{print \$NF}'" 2>/dev/null || echo 0)"
     _GPUCNT="$(echo "${_GPUCNT:-0}" | tr -d '[:space:]')"
     if [ "${_GPUCNT:-0}" -gt 0 ] 2>/dev/null; then
@@ -644,6 +761,9 @@ try:
 except Exception: pass'
 }
 GPU_NODES=""
+# 精简模式 maca.ready 兜底(全路径同样适用: 宿主驱动场景 gpu-label 不打 maca.ready 时补打)
+_metax_maca_ready_fallback
+_metax_host_smi_shim
 for _gpui in $(seq 1 60); do   # 最长 300s(每 5s; 设备插件注册通常数秒内完成)
     GPU_NODES="$(_gpu_allocatable)"
     [ -n "${GPU_NODES}" ] && break
@@ -701,6 +821,10 @@ if [ "${GPU_LABEL_READY}" = "1" ]; then
 else
     warn "gpu-label DaemonSet 120s 内未 Ready(不阻塞; 用 kubectl -n ${METAX_NAMESPACE} get ds,pods 复查)"
 fi
+# 精简模式 maca.ready 兜底: 有沐曦 PCI 设备但 mx-smi 不可用(容器驱动路径)的集群,
+# 驱动就绪后补打标签解锁 gpu-device → GPU 资源注册(否则快速路径结束仍无资源)。
+_metax_maca_ready_fallback
+_metax_host_smi_shim
 echo "---------------------------------------------"
 if [ "${HAS_NVIDIA_GPU}" = "1" ]; then
     ok "沐曦 GPU Operator 部署完成(无沐曦 GPU, 但检测到 NVIDIA GPU: operator + gpu-label 已就绪, 无沐曦 GPU 资源)"

@@ -111,7 +111,7 @@ init_remote_kubectl || exit 1
 node_ssh() {
     local _nip="$1" _nuser="$2"
     shift 2
-    ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+    ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 \
         "${_nuser}@${_nip}" "$@"
 }
 
@@ -612,11 +612,11 @@ fi
 # ---------------- 3) 醒目提醒 + sleep(防覆盖磁盘 double-check) ----------------
 say "[2/8] 部署前安全确认 ..."
 echo ""
-echo -e "\033[41m\033[97m================================================================================\033[0m"
-echo -e "\033[41m\033[97m ⚠⚠⚠  Ceph 集群部署确认(将使用以下节点与裸盘, 请仔细核对)      ⚠⚠⚠\033[0m"
-echo -e "\033[41m\033[97m   Rook ${ROOK_VERSION:-v1.21.1} / Ceph ${CEPH_VERSION} / mon=${CEPH_MON_COUNT} / mgr=${CEPH_MGR_COUNT}\033[0m"
-echo -e "\033[41m\033[97m   副本 size=${CEPH_POOL_REPLICAS} min_size=${CEPH_POOL_MIN_SIZE}(故障域 ${CEPH_EFF_FAILURE_DOMAIN:-host})\033[0m"
-echo -e "\033[41m\033[97m   存储节点 label: ${CEPH_NODE_LABEL}   命名空间: ${CEPH_NAMESPACE}\033[0m"
+echo -e "\033[43m\033[30m================================================================================\033[0m"
+echo -e "\033[43m\033[30m ⚠⚠⚠  Ceph 集群部署确认(将使用以下节点与裸盘, 请仔细核对)      ⚠⚠⚠\033[0m"
+echo -e "\033[43m\033[30m   Rook ${ROOK_VERSION:-v1.21.1} / Ceph ${CEPH_VERSION} / mon=${CEPH_MON_COUNT} / mgr=${CEPH_MGR_COUNT}\033[0m"
+echo -e "\033[43m\033[30m   副本 size=${CEPH_POOL_REPLICAS} min_size=${CEPH_POOL_MIN_SIZE}(故障域 ${CEPH_EFF_FAILURE_DOMAIN:-host})\033[0m"
+echo -e "\033[43m\033[30m   存储节点 label: ${CEPH_NODE_LABEL}   命名空间: ${CEPH_NAMESPACE}\033[0m"
 # 确认屏用: 按分类逐行列出某节点的磁盘 + 证据(供人工核对到底动哪些盘)
 _show_node_class() {   # <hostname> <分类> <标题> <颜色码>
     local _hn="$1" _want="$2" _title="$3" _color="$4" _d _c _e _list=""
@@ -637,7 +637,7 @@ _show_node_class() {   # <hostname> <分类> <标题> <颜色码>
 
 for _hn in "${CEPH_NODE_HOSTS[@]}"; do
     if [ -n "${NODE_TSV[${_hn}]:-}" ]; then
-        _REDBG='\033[41m\033[97m'
+        _REDBG='\033[43m\033[30m'
         _show_node_class "${_hn}" free  "空闲裸盘(将作新 OSD)"            "${_REDBG}"
         _show_node_class "${_hn}" ceph  "上次 Ceph 占用(覆盖安装将清空复用)" "${_REDBG}"
         _show_node_class "${_hn}" mixed "混合盘(不清理, 需人工判断)"       "${_REDBG}"
@@ -646,16 +646,16 @@ for _hn in "${CEPH_NODE_HOSTS[@]}"; do
             || echo -e "${_REDBG}   · ${_hn}  →  <无可用盘! 该节点不会创建 OSD>\033[0m"
         unset _REDBG
     else
-        echo -e "\033[41m\033[97m   · ${_hn}  →  裸盘(显式 CEPH_DATA_DISKS): ${NODE_DISKS[${_hn}]:-<无!>}\033[0m"
+        echo -e "\033[43m\033[30m   · ${_hn}  →  裸盘(显式 CEPH_DATA_DISKS): ${NODE_DISKS[${_hn}]:-<无!>}\033[0m"
     fi
 done
-echo -e "\033[41m\033[97m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
-echo -e "\033[41m\033[97m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
-echo -e "\033[41m\033[97m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
-echo -e "\033[41m\033[97m   ③ 「在用盘/混合盘」默认不动(显式盘 + CEPH_WIPE_FORCE=true 才越过护栏) \033[0m"
-echo -e "\033[41m\033[97m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
-echo -e "\033[41m\033[97m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
-echo -e "\033[41m\033[97m================================================================================\033[0m"
+echo -e "\033[43m\033[30m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
+echo -e "\033[43m\033[30m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
+echo -e "\033[43m\033[30m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
+echo -e "\033[43m\033[30m   ③ 「在用盘/混合盘」默认不动(显式盘 + CEPH_WIPE_FORCE=true 才越过护栏) \033[0m"
+echo -e "\033[43m\033[30m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
+echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
+echo -e "\033[43m\033[30m================================================================================\033[0m"
 echo ""
 if [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
     say "请核对上方 Ceph 存储节点/裸盘(有误输入 n 中止; CEPH_CONFIRM_SLEEP=0 可跳过)..."
@@ -837,7 +837,7 @@ fi
 SSH "sudo rm -rf ${REMOTE_DIR} && sudo mkdir -p ${REMOTE_DIR} && sudo chown ${FIRST_MASTER_USER}:${FIRST_MASTER_USER} ${REMOTE_DIR}" >/dev/null 2>&1
 for f in crds.yaml common.yaml csi-operator.yaml operator.yaml toolbox.yaml; do
     [ -f "${_ROOK_MANIFEST_SRC}/${f}" ] || { warn "  缺 manifest: ${f}(重跑 rook-fetch-manifests.sh)"; continue; }
-    scp -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q \
+    scp -i "${SSH_KEY}" ${SSH_OPTS} -q \
         "${_ROOK_MANIFEST_SRC}/${f}" "${FIRST_MASTER_USER}@${FIRST_MASTER}:${REMOTE_DIR}/${f}" \
         || { err "  scp ${f} 到 master 失败(检查 SSH 密钥/节点连通)"; exit 1; }
 done
@@ -854,9 +854,9 @@ done
 #   已存在 ceph-csi-operator 且 CSI 驱动(csi-rbdplugin DS)已就绪 **且镜像版本 == 当前钉子** → 跳过;
 #   未就绪 或 版本落后 → 安装/升级(否则升级 Rook 时 csi-operator 永远停在旧版本)。
 #   用 ssh 直连规避 "函数 + $(函数 \"串\")" 嵌套解析异常。
-_CSI_OP="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator --no-headers 2>/dev/null")" || true
-_CSI_DS="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get ds rook-ceph.rbd.csi.ceph.com-nodeplugin --no-headers 2>/dev/null")" || true
-_CSI_IMG="$(ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null")" || true
+_CSI_OP="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator --no-headers 2>/dev/null")" || true
+_CSI_DS="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get ds rook-ceph.rbd.csi.ceph.com-nodeplugin --no-headers 2>/dev/null")" || true
+_CSI_IMG="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8 "${FIRST_MASTER_USER}@${FIRST_MASTER}" "${K} -n ${CEPH_NAMESPACE} get deploy ceph-csi-operator -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null")" || true
 if [ -n "${_CSI_OP}" ] && [ -n "${_CSI_DS}" ] && [ "${_CSI_IMG##*:}" = "${CEPH_CSI_OPERATOR_VERSION}" ]; then
     say "  ceph-csi-operator ${CEPH_CSI_OPERATOR_VERSION} + CSI 驱动已存在, 跳过安装 csi-operator.yaml(不需要重复安装)"
 else
@@ -893,6 +893,70 @@ _patch_rook_operator_placement() {
     else
         warn "  Rook operator placement patch 失败(不影响已运行 operator; 检查 RBAC)"
     fi
+}
+
+# ★ CSI provisioner(ctrlplugin)副本数按 **master 数**(Ceph 部署面)自动计算(2026-12-07):
+#   rook CSI provisioner 默认 2 副本(按全节点数), 但平台把 controllerPlugin placement 钉到
+#   control-plane + required podAntiAffinity —— "1 master + N worker"集群里 2 副本数学上
+#   不可调度 ⇒ 永久 1/2 Pending(rook 上游已知类问题; https://github.com/rook/rook/issues/9552)。
+#   权威修复路径(实测 135 验证): csi.ceph.io Driver CR 的 spec.controllerPlugin.replicas
+#   (csi-operator 调和 Deployment 的唯一事实源; kubectl explain driver.spec.controllerPlugin
+#   可见 replicas 字段)。双保险: Driver CR 不存在(旧 rook, ROOK_CREATE_CSI_OPERATOR_RESOURCES
+#   =false)时退回 patch operator env ROOK_CSI_PROVISIONER_REPLICAS。
+#   已显式配置 replicas 时**不覆盖**(显式优先)。
+_patch_rook_csi_provisioner_replicas() {
+    local _masters=0 _line _want _drv _dep_replicas _explicit=0
+    for _line in "${NODES[@]:-}"; do
+        [ -z "${_line}" ] && continue
+        node_parse "${_line}"
+        [ "${NODE_ROLE}" = "master" ] && _masters=$((_masters + 1))
+    done
+    [ "${_masters}" -ge 1 ] || _masters=1
+    _want=$(( _masters < 2 ? _masters : 2 ))
+    local _jp_drv='{.spec.controllerPlugin.replicas}' _jp_env='{.spec.template.spec.containers[0].env[*].name}' _jp_dep='{.spec.replicas}'
+    for _line in rook-ceph.cephfs.csi.ceph.com rook-ceph.rbd.csi.ceph.com; do
+        _drv="$(SSH "${K} -n ${CEPH_NAMESPACE} get driver ${_line} -o jsonpath=${_jp_drv} 2>/dev/null || true")"
+        if [ -n "${_drv}" ] && [ "${_drv}" != "${_want}" ]; then
+            # 已显式配置(_drv 非空)且非本次拓扑目标 → 尊重现有值, 不覆盖(连带不 scale)
+            say "  Driver ${_line} controllerPlugin.replicas=${_drv}(已显式配置, 不覆盖)"
+            _explicit=1
+            continue
+        fi
+        if [ "${_drv}" = "${_want}" ]; then continue; fi
+        if SSH "${K} -n ${CEPH_NAMESPACE} patch driver ${_line} --type=merge -p '{\"spec\":{\"controllerPlugin\":{\"replicas\":${_want}}}}'" >/dev/null 2>&1; then
+            ok "  Driver ${_line} controllerPlugin.replicas → ${_want}(= min(master 节点数, 2); 防钉 control-plane + anti-affinity 死锁)"
+        else
+            # Driver CR 路径失败(旧 rook / CRD 缺字段)→ 退回 operator env
+            if SSH "${K} -n ${CEPH_NAMESPACE} get deploy rook-ceph-operator -o jsonpath=${_jp_env}" 2>/dev/null \
+                | command grep -q "ROOK_CSI_PROVISIONER_REPLICAS"; then
+                say "  ROOK_CSI_PROVISIONER_REPLICAS 已显式配置, 不覆盖"
+                continue
+            fi
+            if SSH "${K} -n ${CEPH_NAMESPACE} patch deploy rook-ceph-operator --type=strategic -p '{\"spec\":{\"template\":{\"spec\":{\"containers\":[{\"name\":\"rook-ceph-operator\",\"env\":[{\"name\":\"ROOK_CSI_PROVISIONER_REPLICAS\",\"value\":\"${_want}\"}]}]}}}}'" >/dev/null 2>&1; then
+                ok "  rook operator env ROOK_CSI_PROVISIONER_REPLICAS → ${_want}(Driver CR 路径不可用, env 兜底)"
+            else
+                warn "  CSI provisioner 副本修正失败(ctrlplugin 可能 1/2 Pending; 手动: kubectl -n ${CEPH_NAMESPACE} patch driver ${_line} --type=merge -p '{\"spec\":{\"controllerPlugin\":{\"replicas\":${_want}}}}')"
+            fi
+        fi
+    done
+    # 任一 Driver 已显式配置 → 不做 deploy scale(尊重显式副本, 避免被拉回冲突)
+    [ "${_explicit}" = "1" ] && return 0
+    # 已存在 deployment 仍保持旧副本(csi-operator 调和有延迟)→ 直接 scale 兜底(幂等;
+    # Driver CR 是事实源, csi-operator 后续按它维持)。
+    # ★ best-effort: scale 失败只告警不传播非零 —— 本函数在 CephCluster 建立前裸调用,
+    #   set -e 下非零返回会中止整个部署; 成功的 Driver patch 已保留, csi-operator 会
+    #   按 Driver CR 的 replicas 调和 Deployment(scale 只是提前收敛的优化路径)。
+    for _line in rook-ceph.cephfs.csi.ceph.com-ctrlplugin rook-ceph.rbd.csi.ceph.com-ctrlplugin; do
+        _dep_replicas="$(SSH "${K} -n ${CEPH_NAMESPACE} get deploy ${_line} -o jsonpath=${_jp_dep} 2>/dev/null || true")"
+        [ -n "${_dep_replicas}" ] || continue
+        [ "${_dep_replicas}" != "${_want}" ] || continue
+        if SSH "${K} -n ${CEPH_NAMESPACE} scale deploy ${_line} --replicas=${_want}" >/dev/null 2>&1; then
+            ok "  deploy ${_line} scale → ${_want}(立即收敛, csi-operator 后续按 Driver CR 维持)"
+        else
+            warn "  deploy ${_line} scale 兜底失败(不阻塞; csi-operator 将按 Driver CR replicas=${_want} 调和)"
+        fi
+    done
+    return 0
 }
 
 # Rook 不会把 CephCluster.spec.placement 的变更回写到**已存在**的 mon/mgr/osd Deployment 模板
@@ -976,6 +1040,7 @@ else
     warn "  Rook 监控 RBAC 应用失败(ServiceMonitor 可能无法创建; 检查 RBAC)"
 fi
 _patch_rook_operator_placement
+_patch_rook_csi_provisioner_replicas
 SSH "${K} -n ${CEPH_NAMESPACE} rollout status deploy/rook-ceph-operator --timeout=180s" >/dev/null 2>&1 \
     || warn "  Rook operator patch 后 180s 内未 Ready(检查 master 标签/taint 与 operator pod 事件)"
 
@@ -1290,7 +1355,7 @@ else
     done
 } > "${LOCAL_CR}"
 SSH "sudo rm -f /tmp/cephcluster.yaml" >/dev/null 2>&1 || true   # 清陈旧目标(fs.protected_regular: 他人遗留文件会让 scp 被拒)
-scp -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -q \
+scp -i "${SSH_KEY}" ${SSH_OPTS} -q \
     "${LOCAL_CR}" "${FIRST_MASTER_USER}@${FIRST_MASTER}:/tmp/cephcluster.yaml" >/dev/null 2>&1
 SSH "${K} apply -f /tmp/cephcluster.yaml" || { rm -f "${LOCAL_CR}"; err "应用 CephCluster CR 失败(检查 /tmp/cephcluster.yaml 与 rook operator 日志)"; exit 1; }
 SSH "rm -f /tmp/cephcluster.yaml" >/dev/null 2>&1 || true   # 用完即删(2026-10-16): 不留固定名残留(失败路径保留供诊断, 下次预清兜底)

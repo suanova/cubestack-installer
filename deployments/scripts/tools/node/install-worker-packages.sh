@@ -67,7 +67,7 @@ else
     SSH_KEY="${SSH_KEY_DIR}/${SSH_KEY_NAME}"
     SSH_SUDO=""
 fi
-SSH_OPTS="-i ${SSH_KEY} -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+SSH_OPTS="-i ${SSH_KEY} ${SSH_OPTS}"
 
 # 按目标 OS 版本选择离线包目录:
 #   新布局 <OFFLINE_FILES_ROOT>/os/packages/ubuntu-<VERSION_ID>/*.deb;

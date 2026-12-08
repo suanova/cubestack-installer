@@ -8,7 +8,8 @@
 # 判据:
 #   ① 每个配置节点都返回网卡名且一致 → 正常选出一个;
 #   ② 任一节点 SSH 探测失败 / 无默认路由 → 函数返回非 0, 调用方中止(不自动选择);
-#   ③ 各节点都返回但网卡名不一致 → 仍交给调用方报"不一致"(函数返回全部候选);
+#   ③ 各节点都返回但网卡名不一致 → 仍交给调用方决策(2026-12-07 起调用方降级为
+#      master 省略的 NAD, 每节点运行时各取默认路由网卡; strict-auto 才中止);
 #   ④ 默认路由解析按 "dev <name>" 取网卡, 不写死第 5 列
 #      (`default dev eth0 scope link` 的第 5 列是 link, 不是网卡名);
 #   ⑤ 选中的 MASTER_IFACE 必须在**每个**节点上存在(只查首个 master 会漏掉缺网卡的 worker)。
@@ -163,6 +164,60 @@ chk "点名缺网卡的 worker" "1" "$(command grep -c '192\.0\.2\.11(无此网�
 rc="$(run_preflight FAKE_11_LINK=fail)"
 chk "worker 不可达 → 非 0" "1" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)"
 chk "点名不可达的 worker" "1" "$(command grep -c '192\.0\.2\.11(不可达)' "${TMP}/perr" || true)"
+
+echo "== ⑧ 异构网卡名(2026-12-07 实机 10.6.7.135: master=eth0 worker=enp1s0)→ 降级 master 省略 =="
+# 背景: 集群节点默认路由网卡名不一致(master 静态 eth0 / worker DHCP enp1s0)时, 旧实现直接
+# 中止 —— 但报错提示的"设 MULTUS_MASTER_IFACE=<统一网卡名>"在集群里无解(无同名物理网卡)。
+# 新语义: macvlan 插件省略 master 时(containernetworking/plugins getDefaultGatewayInterface),
+# pod 创建时在各节点各自取默认路由网卡 —— 天然支持异构命名。auto 探测不一致 → 不再硬失败,
+# 改建 master 省略的 NAD(空 MASTER_IFACE); strict-auto 保留旧的"不一致即中止"。
+mk_master_block() {  # 从模块抽取 auto 探测决策块(第 123 行 if 到探测 fi), 包上桩
+    {
+        cat <<'SH'
+set -e
+err() { echo "ERR $*" >&2; }
+say() { echo "SAY $*"; }
+warn() { echo "WARN $*"; }
+ssh_user_for_ip() { echo ubuntu; }
+node_parse() { IFS=, read -r NODE_ROLE NODE_HOSTNAME NODE_IP _rest <<< "$1"; }
+SSH_KEY=/tmp/fake-key
+NODES=("master,m1,192.0.2.10,u,-" "worker,w1,192.0.2.11,u,-")
+SH
+        cat "${TMP}/route_cmd.sh"
+        cat "${TMP}/fn.sh"
+        sed -n '/^if \[ "\${MASTER_IFACE}" = "auto" \]/,/^fi$/p' "${MOD}"
+        cat <<'SH'
+echo "RESULT_MASTER_IFACE=[${MASTER_IFACE}]"
+SH
+    } > "${TMP}/master_block.sh"
+    [ -s "${TMP}/master_block.sh" ] || { echo "FAIL 抽取 auto 决策块失败"; exit 1; }
+}
+run_master_block() {  # <env...> → out/perr/退出码
+    env PATH="${TMP}/bin:${PATH}" "$@" bash "${TMP}/master_block.sh" > "${TMP}/mout" 2> "${TMP}/merr"
+    echo $?
+}
+mk_master_block
+
+echo "  ⑧-a 一致 → 选出该网卡(写进 NAD master)"
+rc="$(run_master_block FAKE_10_IFACE=ens3 FAKE_11_IFACE=ens3)"
+chk "退出码 0" "0" "${rc}"
+chk "MASTER_IFACE=ens3" "RESULT_MASTER_IFACE=[ens3]" "$(command grep '^RESULT_MASTER_IFACE' "${TMP}/mout")"
+
+echo "  ⑧-b 不一致 → 不中止, MASTER_IFACE 置空(NAD master 省略=每节点自选)"
+rc="$(run_master_block FAKE_10_IFACE=eth0 FAKE_11_IFACE=enp1s0)"
+chk "退出码 0" "0" "${rc}"
+chk "MASTER_IFACE 为空" "RESULT_MASTER_IFACE=[]" "$(command grep '^RESULT_MASTER_IFACE' "${TMP}/mout")"
+chk "响亮说明降级原因" "1" "$(command grep -c '各节点默认路由网卡不一致' "${TMP}/mout" || true)"
+
+echo "  ⑧-c strict-auto 不一致 → 保留中止语义"
+rc="$(run_master_block MASTER_IFACE=strict-auto FAKE_10_IFACE=eth0 FAKE_11_IFACE=enp1s0)"
+chk "退出码非 0" "1" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)"
+chk "提示显式设置或改 auto" "1" "$(command grep -c 'strict-auto' "${TMP}/merr" || true)"
+
+echo "  ⑧-d strict-auto 一致 → 正常选出"
+rc="$(run_master_block MASTER_IFACE=strict-auto FAKE_10_IFACE=ens3 FAKE_11_IFACE=ens3)"
+chk "退出码 0" "0" "${rc}"
+chk "MASTER_IFACE=ens3" "RESULT_MASTER_IFACE=[ens3]" "$(command grep '^RESULT_MASTER_IFACE' "${TMP}/mout")"
 
 echo "---------------------------------------------"
 if [ "${fail}" = "0" ]; then echo "✅ test-multus-iface-detect: 全部通过"; else echo "❌ test-multus-iface-detect: 有失败"; fi

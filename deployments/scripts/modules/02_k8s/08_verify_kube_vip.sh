@@ -40,8 +40,7 @@ SSH_KEY_PATH="${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
 #   用主机名会静默连不上(stderr 被丢弃时表现为"VIP 未绑定"这类假故障)。
 _host_ssh() {   # _host_ssh <ip> <command...>
     local h="$1"; shift
-    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-        -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
+    ssh -i "${SSH_KEY_PATH}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "$(ssh_user_for_ip "${h}")@${h}" "$@" 2>/dev/null
 }
 
 _MHOST=($(master_hosts))
@@ -195,9 +194,9 @@ if [ "${#_MIP[@]}" -lt 3 ]; then
 fi
 
 echo ""
-echo -e "\033[41m\033[97m ⚠  即将执行 VIP 漂移演练(破坏性) \033[0m"
-echo -e "\033[41m\033[97m   将移走 leader(${_LEADER})的 kube-vip manifest, 等待租约过期后 VIP 应漂到另一台 master。\033[0m"
-echo -e "\033[41m\033[97m   期间 API 会有约 5-15 秒抖动, 演练结束自动恢复。\033[0m"
+echo -e "\033[43m\033[30m ⚠  即将执行 VIP 漂移演练(破坏性) \033[0m"
+echo -e "\033[43m\033[30m   将移走 leader(${_LEADER})的 kube-vip manifest, 等待租约过期后 VIP 应漂到另一台 master。\033[0m"
+echo -e "\033[43m\033[30m   期间 API 会有约 5-15 秒抖动, 演练结束自动恢复。\033[0m"
 
 # 先备份 manifest —— 即使脚本被中断也留可手工恢复的副本
 _BAK="/tmp/kube-vip.yml.verify-bak.$$"

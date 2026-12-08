@@ -141,8 +141,7 @@ if [ -n "${FROM_NODES}" ]; then
         [ -z "${_line}" ] && continue
         node_parse "${_line}"
         [ -n "${NODE_IP:-}" ] || continue
-        _info="$(ssh -i "${_ssh_key}" -o BatchMode=yes -o StrictHostKeyChecking=no \
-                 -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+        _info="$(ssh -i "${_ssh_key}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
                  "${NODE_USER}@${NODE_IP}" \
                  'ng=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l); . /etc/os-release 2>/dev/null; printf "%s %s %s" "$ng" "$(uname -r)" "$VERSION_ID"' 2>/dev/null || true)"
         if [ -z "${_info}" ]; then

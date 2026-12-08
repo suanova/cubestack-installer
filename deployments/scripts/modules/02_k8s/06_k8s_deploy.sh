@@ -73,34 +73,34 @@ fi
 #   metallb  → 提示地址池要求(METALLB_POOL)与池管理注意事项。
 _EXPOSE_MODE="$(echo "${SERVICE_EXPOSE_MODE:-metallb}" | tr '[:upper:]' '[:lower:]')"
 echo ""
-echo -e "\033[41m\033[97m================================================================\033[0m"
+echo -e "\033[43m\033[30m================================================================\033[0m"
 if [ "${_EXPOSE_MODE}" = "nodeport" ]; then
     _NIP="$(first_node_ip 2>/dev/null || echo '<节点IP>')"
-    echo -e "\033[41m\033[97m ⚠⚠⚠  即将部署 kubespray — 当前为 NodePort 暴露模式  ⚠⚠⚠\033[0m"
-    echo -e "\033[41m\033[97m  当前: SERVICE_EXPOSE_MODE=nodeport(未部署 MetalLB)\033[0m"
-    echo -e "\033[41m\033[97m  访问入口 = 任意节点 IP + NodePort(自动取首个节点 IP: ${_NIP}):\033[0m"
-    echo -e "\033[41m\033[97m    · registry: http://${_NIP}:${REGISTRY_NODEPORT:-31148}/\033[0m"
-    echo -e "\033[41m\033[97m  ⚠ NodePort 注意事项:\033[0m"
-    echo -e "\033[41m\033[97m    · 端口默认 30000-32767, 超限需改 kube-apiserver --service-node-port-range\033[0m"
-    echo -e "\033[41m\033[97m    · 无固定 VIP, 入口=单节点 IP, 节点重启/换 IP 后入口会变\033[0m"
-    echo -e "\033[41m\033[97m    · 对外服务用单节点 IP 有单点风险; 生产请用 metallb(SERVICE_EXPOSE_MODE=metallb)\033[0m"
-    echo -e "\033[41m\033[97m  如需修改: ${CLUSTER_CONF} 的 SERVICE_EXPOSE_MODE 行\033[0m"
+    echo -e "\033[43m\033[30m ⚠⚠⚠  即将部署 kubespray — 当前为 NodePort 暴露模式  ⚠⚠⚠\033[0m"
+    echo -e "\033[43m\033[30m  当前: SERVICE_EXPOSE_MODE=nodeport(未部署 MetalLB)\033[0m"
+    echo -e "\033[43m\033[30m  访问入口 = 任意节点 IP + NodePort(自动取首个节点 IP: ${_NIP}):\033[0m"
+    echo -e "\033[43m\033[30m    · registry: http://${_NIP}:${REGISTRY_NODEPORT:-31148}/\033[0m"
+    echo -e "\033[43m\033[30m  ⚠ NodePort 注意事项:\033[0m"
+    echo -e "\033[43m\033[30m    · 端口默认 30000-32767, 超限需改 kube-apiserver --service-node-port-range\033[0m"
+    echo -e "\033[43m\033[30m    · 无固定 VIP, 入口=单节点 IP, 节点重启/换 IP 后入口会变\033[0m"
+    echo -e "\033[43m\033[30m    · 对外服务用单节点 IP 有单点风险; 生产请用 metallb(SERVICE_EXPOSE_MODE=metallb)\033[0m"
+    echo -e "\033[43m\033[30m  如需修改: ${CLUSTER_CONF} 的 SERVICE_EXPOSE_MODE 行\033[0m"
 else
-    echo -e "\033[41m\033[97m ⚠⚠⚠  即将部署 kubespray — 当前为 MetalLB LoadBalancer 暴露模式(生产默认)  ⚠⚠⚠\033[0m"
-    echo -e "\033[41m\033[97m  当前: METALLB_POOL=${METALLB_POOL:-<未设置>}\033[0m"
-    echo -e "\033[41m\033[97m  要求: 池内 IP 必须与集群节点同一二层网络且空闲(避免被 DHCP 占用):\033[0m"
+    echo -e "\033[43m\033[30m ⚠⚠⚠  即将部署 kubespray — 当前为 MetalLB LoadBalancer 暴露模式(生产默认)  ⚠⚠⚠\033[0m"
+    echo -e "\033[43m\033[30m  当前: METALLB_POOL=${METALLB_POOL:-<未设置>}\033[0m"
+    echo -e "\033[43m\033[30m  要求: 池内 IP 必须与集群节点同一二层网络且空闲(避免被 DHCP 占用):\033[0m"
     # 仅当 cluster.conf 由 create-vms.sh 自动推导过 METALLB_POOL(带该注释)时才提示 VM 网段;
     # 手工创建的 VM / 裸金属集群不显示这条, 避免误导(2026-10-26 用户要求)。
     if command grep -qF '由 create-vms.sh 自动推导' "${CLUSTER_CONF}" 2>/dev/null; then
-        echo -e "\033[41m\033[97m    · 虚拟机集群: 已由 create-vms.sh 自动推导为 VM 网段(如 10.244.1.200-209)\033[0m"
+        echo -e "\033[43m\033[30m    · 虚拟机集群: 已由 create-vms.sh 自动推导为 VM 网段(如 10.244.1.200-209)\033[0m"
     fi
-    echo -e "\033[41m\033[97m    · 裸金属集群: 手动填节点物理网段空闲段(如 192.168.100.130-139)\033[0m"
-    echo -e "\033[41m\033[97m  ⚠ MetalLB 注意事项:\033[0m"
-    echo -e "\033[41m\033[97m    · 地址池建议 >1 个地址, 否则新建 LoadBalancer 可能无 VIP 可分配(verify_metallb 会校验)\033[0m"
-    echo -e "\033[41m\033[97m    · 改池后部署会自动核对并重 apply 池 CR(见 kubespray 前预检); 已存在的 LoadBalancer 需删除重建才换新 VIP\033[0m"
-    echo -e "\033[41m\033[97m  如需修改: ${CLUSTER_CONF} 的 METALLB_POOL / SERVICE_EXPOSE_MODE 行\033[0m"
+    echo -e "\033[43m\033[30m    · 裸金属集群: 手动填节点物理网段空闲段(如 192.168.100.130-139)\033[0m"
+    echo -e "\033[43m\033[30m  ⚠ MetalLB 注意事项:\033[0m"
+    echo -e "\033[43m\033[30m    · 地址池建议 >1 个地址, 否则新建 LoadBalancer 可能无 VIP 可分配(verify_metallb 会校验)\033[0m"
+    echo -e "\033[43m\033[30m    · 改池后部署会自动核对并重 apply 池 CR(见 kubespray 前预检); 已存在的 LoadBalancer 需删除重建才换新 VIP\033[0m"
+    echo -e "\033[43m\033[30m  如需修改: ${CLUSTER_CONF} 的 METALLB_POOL / SERVICE_EXPOSE_MODE 行\033[0m"
 fi
-echo -e "\033[41m\033[97m================================================================\033[0m"
+echo -e "\033[43m\033[30m================================================================\033[0m"
 echo -e "\033[33m  ⚠ 确认期间修改 ${CLUSTER_CONF} 会被检测到并中止本次部署, 需重新运行 \033[0m"
 # 交互确认(两种模式统一): [Y/n] 直接回车默认继续, n/EOF 中止。
 confirm_yes_no "已核对当前暴露模式/配置, 继续部署 kubespray?" 1 \
@@ -171,14 +171,14 @@ if [ "${KUBE_VIP_ENABLED:-false}" = "true" ]; then
     if [ -n "${_KV_VIP}" ] && kube_vip_is_bound "${_KV_VIP}" && [ -n "${_KV_OLD}" ]; then
         if [ "${_KV_OLD}" != "${_KV_VIP}" ]; then
             echo ""
-            echo -e "\033[41m\033[97m================================================================\033[0m"
-            echo -e "\033[41m\033[97m ⚠⚠⚠  kube-vip: API 入口切换(阶段二)即将执行  ⚠⚠⚠\033[0m"
-            echo -e "\033[41m\033[97m   API 入口  ${_KV_OLD:-<未设置>}  →  ${_KV_VIP}\033[0m"
-            echo -e "\033[41m\033[97m   VIP ${_KV_VIP} 已绑定, 切换后全集群经 VIP 访问 API Server;\033[0m"
-            echo -e "\033[41m\033[97m   会重签证书 SAN 并重启各节点 apiserver。\033[0m"
-            echo -e "\033[41m\033[97m   回滚: docs/kube-vip-api-ha.md 7.4 节\033[0m"
-            echo -e "\033[41m\033[97m   输入 n 可中止(不改动入口)\033[0m"
-            echo -e "\033[41m\033[97m================================================================\033[0m"
+            echo -e "\033[43m\033[30m================================================================\033[0m"
+            echo -e "\033[43m\033[30m ⚠⚠⚠  kube-vip: API 入口切换(阶段二)即将执行  ⚠⚠⚠\033[0m"
+            echo -e "\033[43m\033[30m   API 入口  ${_KV_OLD:-<未设置>}  →  ${_KV_VIP}\033[0m"
+            echo -e "\033[43m\033[30m   VIP ${_KV_VIP} 已绑定, 切换后全集群经 VIP 访问 API Server;\033[0m"
+            echo -e "\033[43m\033[30m   会重签证书 SAN 并重启各节点 apiserver。\033[0m"
+            echo -e "\033[43m\033[30m   回滚: docs/kube-vip-api-ha.md 7.4 节\033[0m"
+            echo -e "\033[43m\033[30m   输入 n 可中止(不改动入口)\033[0m"
+            echo -e "\033[43m\033[30m================================================================\033[0m"
             confirm_yes_no "确认将 API 入口切换到 VIP ${_KV_VIP}?" 1 \
                 || { err "已取消 kube-vip API 入口切换 → 部署中止"; exit 1; }
             # CodeRabbit Major: 确认后、导出切换标志前再校验 cluster.conf。
@@ -229,13 +229,13 @@ if [ -n "${METALLB_POOL:-}" ] && [ "${SERVICE_EXPOSE_MODE:-metallb}" = "metallb"
     if [ -n "${_FM_IP}" ]; then
         _FM_USER="$(ssh_user_for_ip "${_FM_IP}")"
         _cur_pool="$(ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-            -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+            ${SSH_OPTS} -o ConnectTimeout=5 \
             "${_FM_USER}@${_FM_IP}" \
             "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n metallb-system get ipaddresspool -o jsonpath='{.items[0].spec.addresses[0]}' 2>/dev/null" 2>/dev/null || true)"
         if [ -n "${_cur_pool}" ] && [ "${_cur_pool}" != "${METALLB_POOL}" ]; then
             warn "集群 MetalLB 池=${_cur_pool} 与 cluster.conf METALLB_POOL=${METALLB_POOL} 不一致, 重新应用池 CR..."
             ssh -i "${SSH_KEY_DIR:-${HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}" \
-                -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=5 \
+                ${SSH_OPTS} -o ConnectTimeout=5 \
                 "${_FM_USER}@${_FM_IP}" \
                 "sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf -n metallb-system patch ipaddresspool primary --type=merge -p '{\"spec\":{\"addresses\":[\"${METALLB_POOL}\"]}}' 2>/dev/null" >/dev/null 2>&1 \
                 && ok "已重新应用 MetalLB 池 → ${METALLB_POOL}" \

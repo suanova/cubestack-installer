@@ -57,7 +57,7 @@ Multus 只提供"多网卡 attach 能力"; 附加网卡需 CNI plugin(macvlan/br
 NetworkAttachmentDefinition。**`macvlan/vlan/bridge` 等参考插件由 kubelet 预装在各节点
 `/opt/cni/bin`**, 本模块**不另推插件镜像**(方案 A: 零额外镜像, 直接复用节点内置插件)。
 16_multus 按 cluster.conf 的 `MULTUS_*` 自动创建一个 host-local macvlan 示例 NAD
-(默认 `kube-system/multus-nad`, master=eth0, `192.168.99.0/24`), 给 pod 挂网卡:
+(默认 `kube-system/multus-nad`, master=探测统一网卡或省略(每节点自选), `192.168.99.0/24`), 给 pod 挂网卡:
 
 ```bash
 kubectl get -n kube-system network-attachment-definitions.k8s.cni.cncf.io multus-nad
@@ -69,8 +69,12 @@ kubectl run samplepod --image=busybox --restart=Never \
 kubectl exec samplepod -- ip a        # 应多出 net1 接口
 ```
 
-> ⚠ `MULTUS_MASTER_IFACE`(默认 eth0)须是集群节点真实网卡名; subnet 范围须不与集群网段冲突。
-> macvlan 直连宿主机网卡, 默认与宿主同网段时才可达网关(否则按需调整 IPAM)。
+> ⚠ `MULTUS_MASTER_IFACE`(默认 auto): 显式名字(如 eth0)会逐节点校验存在性后写进 NAD;
+> auto 探测各节点**一致**→写进 NAD master, 探测**不一致**(异构网卡名集群, 如 master=eth0 /
+> worker=enp1s0)→降级为 **master 省略**的 NAD(macvlan 插件在 pod 创建时按各节点自己的
+> 默认路由网卡建 master, 单 NAD 仍全节点可用); strict-auto=不一致即中止(旧行为)。
+> subnet 范围须不与集群网段冲突。macvlan 直连宿主机网卡, 默认与宿主同网段时才可达网关
+> (否则按需调整 IPAM)。
 
 ## 卸载
 
