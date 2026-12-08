@@ -203,6 +203,8 @@ for _line in "${NODES[@]:-}"; do
     else
         warn "  打标签失败: ${NODE_HOSTNAME} ${NODE_LABEL}=true(节点可能尚未加入集群)"
     fi
+    # 2026-12-08 标签改名迁移: 清理旧占位标签(ppu.example.com/device), 只保留新名
+    SSH "${K} label node ${NODE_HOSTNAME} ppu.example.com/device- >/dev/null 2>&1" || true
     if [ -n "${BOARD_TYPE}" ]; then
         SSH "${K} label node ${NODE_HOSTNAME} board-type=${BOARD_TYPE} --overwrite" >/dev/null 2>&1 \
             || warn "  打 board-type 标签失败: ${NODE_HOSTNAME}"
