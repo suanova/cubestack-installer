@@ -103,6 +103,6 @@ METAX_GPU_ENABLED="${METAX_GPU_ENABLED:-true}"  # 沐曦 GPU Operator(默认启�
 NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU Operator(默认启用; 显式 false 关闭; 离线树需含 nvidia-gpu-operator 物料; 见 4.7b)
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)
-T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-false}"       # 平头哥真武 PPU 设备插件(默认关; --enable t_head_ppu; 见 4.8c)
+T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU 设备插件(默认启用, 2026-12-08 用户口径; --enable t_head_ppu; 见 4.8c)
 # 来源切换(默认 ack): 在 cluster.conf 写 T_HEAD_PPU_PLUGIN_SOURCE=native 可切到自研 fallback;
 # 其余 T_HEAD_PPU_* 细节见 cluster.defaults.conf §4.8c 与 docs/t-head-ppu.md。
