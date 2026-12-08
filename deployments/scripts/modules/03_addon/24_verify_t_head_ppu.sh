@@ -52,6 +52,13 @@ _pods="$(SSH "${K}" -n ${NS} get pods -l app.kubernetes.io/name=ppu-device-plugi
 _total="$(printf '%s\n' "${_pods}" | grep -c . || true)"
 _running="$(printf '%s\n' "${_pods}" | awk '$2=="1/1" && $3=="Running"{n++} END{print n+0}')"
 [ "${_running:-0}" -ge 1 ] || {
+    # ★ 与 16 模块同口径的空跑逃生口: 节点全无 PPU 卡时 DS 的 nodeAffinity 未命中任何
+    #   节点 → 0 副本(此时 allow_no_device=true 放行); 但 DS 已调度(total>0)而 Pod 非
+    #   Running 仍是真异常(镜像/权限/KMD 问题), 不放行。
+    if [ "${T_HEAD_PPU_ALLOW_NO_DEVICE:-false}" = "true" ] && [ "${_total:-0}" -eq 0 ]; then
+        warn "    ppu-device-plugin 0 副本(节点无 PPU 卡, nodeAffinity 未命中; ALLOW_NO_DEVICE=true → 跳过验证)"
+        exit 0
+    fi
     err "ppu-device-plugin 无 Running pod(${_running}/${_total})"
     SSH "${K}" -n ${NS} get pods -l app.kubernetes.io/name=ppu-device-plugin -o wide 2>/dev/null | sed 's/^/    /' || true
     exit 1
