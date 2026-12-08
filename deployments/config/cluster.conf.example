@@ -103,6 +103,7 @@ NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU
 # NFD(kubespray 独立部署, 节点 GPU/PCI 标签发现; 2026-12-08 默认启用 —— 不依赖 NVIDIA operator
 #   是否安装; 08_nvidia 检测到会自动关 operator 内嵌 NFD 避免双 NFD 抢账本)
 NFD_ENABLED="${NFD_ENABLED:-true}"
+NFD_NAMESPACE="${NFD_NAMESPACE:-nfd-operator}"          # NFD 命名空间(2026-12-08: 原 node-feature-discovery 默认值改 nfd-operator)
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)
 T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU 设备插件(默认启用, 2026-12-08 用户口径; --enable t_head_ppu; 见 4.8c)
