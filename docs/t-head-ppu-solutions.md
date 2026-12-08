@@ -507,7 +507,7 @@ index -> driver minor -> driver minor-1 -> ppu-smi minor -> ppu-smi minor-1
 **节点选择：**
 
 - NFD `feature.node.kubernetes.io/pci-1ded.present=true`；
-- 或 installer fallback `ppu.example.com/device=true`；
+- 或 installer fallback `thead.com/ppu.present=true`；
 - 二者在 DaemonSet `nodeAffinity` 中 OR。
 
 ### 4.3 CubeStack 集成

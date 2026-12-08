@@ -19,7 +19,7 @@
 #   · 镜像先推入集群内置 registry(节点只从内置 registry 拉); 离线 tar 由联网机
 #     skopeo copy 导出到 T_HEAD_PPU_OFFLINE_DIR。
 #   · 节点选择: DaemonSet 用 NFD PCI 标签(feature.node.kubernetes.io/pci-1ded.present=true)
-#     或 installer fallback 标签(ppu.example.com/device=true), 二者 OR。
+#     或 installer fallback 标签(thead.com/ppu.present=true), 二者 OR。
 #   · 验证: 24_verify_t_head_ppu.sh(DaemonSet/allocatable/冒烟 Pod)。
 # 数据源: cluster.conf (T_HEAD_PPU_* / REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --enable t_head_ppu

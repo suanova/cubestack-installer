@@ -20,7 +20,7 @@ CubeStack 对平头哥真武 PPU **仅集成官方 ACK 镜像方案**(2026-12-08
 3. **SAIL SDK**：可选,ACK 镜像自带 PPU 用户态库,SDK 仅用于节点侧验证/运维。
 4. **节点标签**：
    - NFD 自动提供 `feature.node.kubernetes.io/pci-1ded.present=true`；或
-   - installer fallback 标签 `ppu.example.com/device=true`。
+   - installer fallback 标签 `thead.com/ppu.present=true`(NFD NodeFeatureRule 与 SSH 探测双源打标)。
    DaemonSet 的 `nodeAffinity` 对两者取 OR。
 5. **镜像**：官方 ACK 上游(见顶部),由模块推入集群内置 registry。
 

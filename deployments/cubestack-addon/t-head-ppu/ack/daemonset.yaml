@@ -23,8 +23,9 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 30
-      # Either the NFD PCI-presence label (GPUStack convention) or the
-      # installer-managed fallback label. nodeSelectorTerms are ORed.
+      # Either the NFD-produced label (via NodeFeatureRule thead-ppu-presence,
+      # PCI vendor 1ded → thead.com/ppu.present) or the installer-managed
+      # fallback label. nodeSelectorTerms are ORed.
       affinity:
         nodeAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
@@ -34,7 +35,7 @@ spec:
                     operator: In
                     values: ["true"]
               - matchExpressions:
-                  - key: ppu.example.com/device
+                  - key: thead.com/ppu.present
                     operator: In
                     values: ["true"]
       tolerations:

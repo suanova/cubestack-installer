@@ -2,7 +2,7 @@
 # ============================================================
 # MODULE: t_head_ppu_runtime
 # DESC: 平头哥真武 PPU 节点运行时准备: 预检 KMD/SAIL SDK/设备节点, 可选从离线目录安装,
-#       并给 PPU 节点打 NFD 之外的 fallback 标签(ppu.example.com/device=true)与 board-type。
+#       并给 PPU 节点打标签(thead.com/ppu.present: SSH 探测 fallback + NFD NodeFeatureRule 双源)与 board-type。
 #       不创建任何 Kubernetes 工作负载; device plugin 由 16_t_head_ppu_device_plugin.sh 负责。
 # PHASE: addon
 # DEFAULT: 0
@@ -35,7 +35,7 @@ load_config
 init_remote_kubectl || exit 1
 
 OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/t-head-ppu}"
-NODE_LABEL="${T_HEAD_PPU_NODE_LABEL:-ppu.example.com/device}"
+NODE_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
 BOARD_TYPE="${T_HEAD_PPU_BOARD_TYPE:-}"
 INSTALL_KMD="${T_HEAD_PPU_INSTALL_KMD:-false}"
 INSTALL_SDK="${T_HEAD_PPU_INSTALL_SDK:-false}"
@@ -224,4 +224,31 @@ if [ "${FAILED}" -gt 0 ]; then
 fi
 
 ok "T-Head PPU 节点运行时准备完成: ${FOUND} 个节点"
+
+# ---------------- NFD NodeFeatureRule(存在性标签, 2026-12-08) ----------------
+# NFD(kubespray 独立部署, NFD_ENABLED 默认 true)按 PCI vendor 1ded 打
+# ${NODE_LABEL}=true —— 与上面的 SSH 探测打标**同名同值**(双源: NFD 未部署时
+# 靠 SSH fallback; NFD 在管时账本接管, 同值无冲突)。CRD 缺失(NFD 关闭)→ 跳过。
+if SSH "${K} get crd nodefeaturerules.nfd.k8s-sigs.io >/dev/null 2>&1"; then
+    cat <<EOF | SSH "${K} apply -f -" >/dev/null 2>&1 \
+        && ok "已应用 NodeFeatureRule(thead-ppu-presence): PCI vendor 1ded → ${NODE_LABEL}=true(NFD 管理)" \
+        || warn "NodeFeatureRule apply 失败(不影响部署: SSH fallback 标签已就位)"
+apiVersion: nfd.k8s-sigs.io/v1alpha1
+kind: NodeFeatureRule
+metadata:
+  name: thead-ppu-presence
+spec:
+  rules:
+    - name: thead.ppu.present
+      labels:
+        ${NODE_LABEL}: "true"
+      matchFeatures:
+        - feature: pci.device
+          matchExpressions:
+            vendor: {op: In, value: ["1ded"]}
+EOF
+else
+    warn "NFD NodeFeatureRule CRD 不存在(NFD_ENABLED=false?) → 跳过规则, 仅 SSH fallback 标签"
+fi
+
 echo "  下一步: sudo ./deploy-cluster.sh --steps t_head_ppu   # 部署 ACK device plugin"
