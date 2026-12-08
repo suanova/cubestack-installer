@@ -58,7 +58,9 @@ done
 
 # ---------------- SSH 助手(与 setup-ntp.sh 同口径: 密钥优先, 密码回退) ----------------
 SSH_KEY="${SSH_KEY_DIR:-${REAL_HOME:-$HOME}/.ssh}/${SSH_KEY_NAME:-cubestack_k8s}"
-SSH_OPTS=(-i "${SSH_KEY}" ${SSH_OPTS} -o ConnectTimeout=8)
+# 共享策略选项(字符串): 密钥/密码两条路径共用; 数组形态供密钥调用展开
+SSH_POLICY="${SSH_OPTS} -o ConnectTimeout=8"
+SSH_OPTS=(-i "${SSH_KEY}" ${SSH_POLICY})
 
 node_cmd() {   # <ip> <user> <pw> <remote cmd...>
     local ip="$1" u="$2" pw="$3"; shift 3
@@ -71,12 +73,12 @@ node_cmd() {   # <ip> <user> <pw> <remote cmd...>
     if ssh "${SSH_OPTS[@]}" -o BatchMode=yes "${u}@${ip}" "$full" 2>/dev/null; then return 0; fi
     [ -n "${pw}" ] || return 1
     if [ "${u}" = "root" ]; then
-        SSHPASS="${pw}" sshpass -e ssh ${SSH_OPTS} \
-            -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 \
+        SSHPASS="${pw}" sshpass -e ssh ${SSH_POLICY} \
+            -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "${u}@${ip}" "$*"
     else
-        SSHPASS="${pw}" sshpass -e ssh ${SSH_OPTS} \
-            -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 \
+        SSHPASS="${pw}" sshpass -e ssh ${SSH_POLICY} \
+            -o PreferredAuthentications=password -o PubkeyAuthentication=no \
             "${u}@${ip}" "echo '${pw}' | sudo -S -p '' $*"
     fi
 }
@@ -86,8 +88,8 @@ node_scp() {   # <local> <ip> <user> <pw> <remote_path>
     node_cmd "${ip}" "${u}" "${pw}" "rm -f '${r}'" >/dev/null 2>&1 || true
     if scp "${SSH_OPTS[@]}" -o BatchMode=yes -o ConnectTimeout=8 "$l" "${u}@${ip}:${r}" 2>/dev/null; then return 0; fi
     [ -n "${pw}" ] || return 1
-    SSHPASS="${pw}" sshpass -e scp ${SSH_OPTS} \
-        -o PreferredAuthentications=password -o PubkeyAuthentication=no -o ConnectTimeout=8 "$l" "${u}@${ip}:${r}"
+    SSHPASS="${pw}" sshpass -e scp ${SSH_POLICY} \
+        -o PreferredAuthentications=password -o PubkeyAuthentication=no "$l" "${u}@${ip}:${r}"
 }
 
 # ---------------- 离线包目录: 按目标 OS 版本选择 ----------------
