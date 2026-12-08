@@ -17,8 +17,8 @@
 #     缺失时 fail-fast 并提示补离线内核头文件包, 不猜测内核矩阵。
 #   · 节点探测顺序: ppu-smi -L → /dev/alixpu_ctl → PCI vendor 0x1ded; 允许在 KMD 尚未加载时
 #     通过 PCI 发现卡, 以便首次安装 KMD。T_HEAD_PPU_NODES 显式指定时优先用该列表。
-#   · T_HEAD_PPU_PLUGIN_SOURCE=native 时, SAIL SDK 是 device plugin 的硬依赖(需要 ppu-smi);
-#     source=ack 时 SDK 只用于验证/运维, 缺失仅告警(ACK 镜像自带 PPU 用户态库)。
+#   · SAIL SDK 只用于节点侧验证/运维, 缺失仅告警(ACK 镜像自带 PPU 用户态库;
+#     2026-12-08 native 自研插件已移出 installer, 不再有 SDK 硬依赖场景)。
 #   · 不卸载 KMD/SDK; 节点运行时不属于 cluster-teardown 的优雅覆盖范围。
 # 数据源: cluster.conf (T_HEAD_PPU_* / NODES / SSH_KEY_NAME / SSH_USER)
 # 用法:   sudo ./deploy-cluster.sh --enable t_head_ppu
@@ -37,7 +37,6 @@ init_remote_kubectl || exit 1
 OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/t-head-ppu}"
 NODE_LABEL="${T_HEAD_PPU_NODE_LABEL:-ppu.example.com/device}"
 BOARD_TYPE="${T_HEAD_PPU_BOARD_TYPE:-}"
-SOURCE="${T_HEAD_PPU_PLUGIN_SOURCE:-ack}"
 INSTALL_KMD="${T_HEAD_PPU_INSTALL_KMD:-false}"
 INSTALL_SDK="${T_HEAD_PPU_INSTALL_SDK:-false}"
 ALLOW_NO_DEVICE="${T_HEAD_PPU_ALLOW_NO_DEVICE:-false}"
@@ -133,7 +132,7 @@ _install_sdk() {
     ok "  SAIL SDK 安装成功: ${host}"
 }
 
-say "T-Head PPU 节点运行时预检(来源=${SOURCE}; 自动安装 KMD=${INSTALL_KMD}, SDK=${INSTALL_SDK})..."
+say "T-Head PPU 节点运行时预检(ACK 官方插件; 自动安装 KMD=${INSTALL_KMD}, SDK=${INSTALL_SDK})..."
 say "  离线目录: ${OFFLINE_DIR}"
 
 KMD_RUNFILE="$(_find_runfile T_HEAD_PPU_KMD_RUNFILE 'ppu-driver-*.run')"
@@ -187,10 +186,6 @@ for _line in "${NODES[@]:-}"; do
     if ! _has_sdk "${NODE_IP}" "${_user}"; then
         if [ "${INSTALL_SDK}" = "true" ] && [ -n "${SDK_RUNFILE}" ]; then
             _install_sdk "${NODE_IP}" "${_user}" "${NODE_HOSTNAME}" "${SDK_RUNFILE}" || { FAILED=$((FAILED + 1)); continue; }
-        elif [ "${SOURCE}" = "native" ]; then
-            err "  ${NODE_HOSTNAME}: 自研插件需要 SAIL SDK(ppu-smi), 但节点上没有"
-            err "    处理: 把 ppu_*.run 放入 ${OFFLINE_DIR}, 并设置 T_HEAD_PPU_INSTALL_SDK=true, 或改用 T_HEAD_PPU_PLUGIN_SOURCE=ack"
-            FAILED=$((FAILED + 1)); continue
         else
             warn "  ${NODE_HOSTNAME}: 未发现 SAIL SDK(ppu-smi); ACK 镜像自带用户态库, 仅影响节点侧验证/运维"
         fi
@@ -228,5 +223,5 @@ if [ "${FAILED}" -gt 0 ]; then
     exit 1
 fi
 
-ok "T-Head PPU 节点运行时准备完成: ${FOUND} 个节点; 来源=${SOURCE}"
-echo "  下一步: sudo ./deploy-cluster.sh --steps t_head_ppu   # 部署 ACK/native device plugin"
+ok "T-Head PPU 节点运行时准备完成: ${FOUND} 个节点"
+echo "  下一步: sudo ./deploy-cluster.sh --steps t_head_ppu   # 部署 ACK device plugin"

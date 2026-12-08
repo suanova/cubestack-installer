@@ -104,5 +104,5 @@ NVIDIA_GPU_OPERATOR_ENABLED="${NVIDIA_GPU_OPERATOR_ENABLED:-true}"  # NVIDIA GPU
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)
 T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU 设备插件(默认启用, 2026-12-08 用户口径; --enable t_head_ppu; 见 4.8c)
-# 来源切换(默认 ack): 在 cluster.conf 写 T_HEAD_PPU_PLUGIN_SOURCE=native 可切到自研 fallback;
-# 其余 T_HEAD_PPU_* 细节见 cluster.defaults.conf §4.8c 与 docs/t-head-ppu.md。
+# 仅官方 ACK 镜像方案(registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin);
+# 自研 device-plugin 已移出 installer 单独测试。细节见 cluster.defaults.conf §4.8c 与 docs/t-head-ppu.md。

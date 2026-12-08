@@ -1,14 +1,15 @@
 # T-Head 真武 PPU 离线部署
 
-CubeStack 对平头哥真武 PPU 采用 **ACK PoC 优先、native fallback**：
+CubeStack 对平头哥真武 PPU **仅集成官方 ACK 镜像方案**(2026-12-08 口径,
+自研 native 插件移出 installer,由插件仓库独立构建/测试):
 
 ```text
-T_HEAD_PPU_PLUGIN_SOURCE=ack      # 默认：ACK ack-ppu-device-plugin 镜像 PoC
-T_HEAD_PPU_PLUGIN_SOURCE=native   # fallback：自研 t-head-ppu-device-plugin
+官方镜像: registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:v1.4.0-8a13b6d4-topology-aliyun
+独立命名空间: thead-ppu(模块幂等自建)
 ```
 
-两种插件都上报 `alibabacloud.com/ppu`，**同一节点只能装一个**。切换来源时模块用同名
-DaemonSet 覆盖，并在卸载分支清理。
+显式设 `T_HEAD_PPU_PLUGIN_SOURCE=native` 会 fail-fast(防旧配置悄悄失效);
+两种插件都上报 `alibabacloud.com/ppu`,**同一节点只能装一个**,自研插件测试时须先卸载 ACK 版。
 
 ## 前置条件
 
@@ -16,17 +17,12 @@ DaemonSet 覆盖，并在卸载分支清理。
    `/dev/alixpu_ppu<N>` 存在；`ppu-smi -L` 正常。
 2. **KMD 与目标内核匹配**：KMD runfile 必须在目标内核上编译/安装成功。需要
    `linux-headers-$(uname -r)`、`gcc`、`make`、`elfutils-libelf-devel`。
-3. **SAIL SDK**：
-   - `source=native`：必需，插件需要 `ppu-smi`；
-   - `source=ack`：可选，ACK 镜像自带 PPU 用户态库，SDK 仅用于节点验证/运维。
+3. **SAIL SDK**：可选,ACK 镜像自带 PPU 用户态库,SDK 仅用于节点侧验证/运维。
 4. **节点标签**：
    - NFD 自动提供 `feature.node.kubernetes.io/pci-1ded.present=true`；或
    - installer fallback 标签 `ppu.example.com/device=true`。
    DaemonSet 的 `nodeAffinity` 对两者取 OR。
-5. **镜像**：
-   - ACK：`registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:v1.4.0-8a13b6d4-topology-aliyun`；
-   - native：`harbor.isuanova.com/suanova/t-head-ppu-device-plugin:<version>`，需先由插件仓库
-     构建/推送。
+5. **镜像**：官方 ACK 上游(见顶部),由模块推入集群内置 registry。
 
 ## 离线资产
 
@@ -34,7 +30,6 @@ DaemonSet 覆盖，并在卸载分支清理。
 deployments/offline-files/t-head-ppu/
 ├── README.md
 ├── registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_<tag>.tar
-├── <harbor>_suanova_t-head-ppu-device-plugin_<version>.tar
 ├── ppu-driver-<version>-<kernel>.run
 ├── ppu_<hggcrt>_<os>-<version>.run
 └── linux-headers-<kernel>.deb
@@ -53,7 +48,7 @@ KMD/SDK runfile 不是容器镜像，手工放入上述目录。
 ## 使用
 
 ```bash
-# 1. 打开总开关
+# 1. 打开总开关(默认已启用)
 sudo ./deploy-cluster.sh --enable t_head_ppu
 # 或 cluster.conf: T_HEAD_PPU_ENABLED=true
 
@@ -63,17 +58,10 @@ sudo ./deploy-cluster.sh --steps t_head_ppu_runtime
 #   T_HEAD_PPU_INSTALL_KMD=true
 #   T_HEAD_PPU_INSTALL_SDK=true
 
-# 3. 部署插件（默认 ACK PoC）
+# 3. 部署插件
 sudo ./deploy-cluster.sh --steps t_head_ppu
 
 # 4. 验证
-sudo ./deploy-cluster.sh --steps verify_t_head_ppu
-```
-
-切换到 native：
-
-```bash
-T_HEAD_PPU_PLUGIN_SOURCE=native sudo ./deploy-cluster.sh --steps t_head_ppu --fresh
 sudo ./deploy-cluster.sh --steps verify_t_head_ppu
 ```
 
@@ -84,8 +72,8 @@ sudo ./deploy-cluster.sh --steps verify_t_head_ppu
 - 无法枚举/分配整卡；
 - ACK DaemonSet/RBAC 在目标集群无法稳定重建。
 
-失败后切 `T_HEAD_PPU_PLUGIN_SOURCE=native`。native 只做整卡；不要指望 `.sliced`
-或 MIG（M890/M890P 无硬件 MIG）。
+失败时先复核 KMD/ABI;自研 native 插件(只做整卡,M890/M890P 无硬件 MIG,
+不要指望 `.sliced`)已不在本仓,由插件仓库独立验证。
 
 ## 验证边界
 
@@ -108,7 +96,7 @@ HGGC slicing shim、MIG、NFD、Kueue）。CubeStack 当前只吸收其关键点
 - 设备节点 `index` 候选 + `stat` 字符设备 minor 校验；
 - 严重 ECC/XID 健康判定。
 
-不引入 GPUStack Operator/slicing shim，保持 fallback 轻量。
+不引入 GPUStack Operator/slicing shim。
 
 > 四种方案的完整对比、ACK 镜像拆解证据、GPUStack/LJ-RuntimeKit 的详细分析见
 > [`t-head-ppu-solutions.md`](t-head-ppu-solutions.md)。

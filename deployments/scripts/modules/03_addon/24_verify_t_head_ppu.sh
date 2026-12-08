@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # MODULE: verify_t_head_ppu
-# DESC: 端到端验证 T-Head PPU device plugin(ACK PoC 或 native fallback):
+# DESC: 端到端验证 T-Head PPU device plugin(官方 ACK 镜像; 自研 native 插件已移出 installer):
 #       ① DaemonSet pod Running → ② 节点 allocatable 出现 alibabacloud.com/ppu*
 #       → ③ 冒烟 Pod 申请一个 PPU 资源, 断言 /dev/alixpu* 已注入; 若挂载了 SAIL SDK
 #          再执行 ppu-smi -L。测试命名空间由 trap 清理。
