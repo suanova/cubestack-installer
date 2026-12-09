@@ -93,7 +93,7 @@ MetaX GPU operator 镜像使用 `catalog_id: metax/metax-<name>`；mirror 的
 
 T-Head PPU 镜像使用 `catalog_id: thead/<name>`(`images/thead.yaml` 钉 amd64
 digest, metax 同模式)。设备 plugin 为官方 ACK 原版; **exporter 是构建修复版**
-(vendor 镜像漏 libdcgm.so.4 软链无法启动, overlay DCGM 4.8.0 运行时, tag 保留
+(vendor 镜像漏 libdcgm.so.4 软链无法启动: 修复镜像补齐 DCGM 4.8.0 运行时, 运行时再由 DS args 把 libdcgm.so.4 软链到自带 libdcgm.so.3(HGGC 只兼容 3.x), tag 保留
 官方名不变 —— 详见 docs/t-head-ppu.md 附录与 17 模块注释)。`dest` 均为
 `offline-files/t-head-ppu`, `tar` 名 = 源 ref(/,: → _), 供 `find_offline_tar`
 匹配。**非 optional**: `T_HEAD_PPU_ENABLED`/`T_HEAD_PPU_EXPORTER_ENABLED`

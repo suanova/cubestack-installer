@@ -119,6 +119,11 @@ say "[2/4] 应用 exporter DS(${EXPORTER_OFFLINE_DIR%/exporter-daemonset*} 所�
 MANIFEST_DIR="${REPO_ROOT}/deployments/cubestack-addon/t-head-ppu/ack"
 [ -f "${MANIFEST_DIR}/exporter-daemonset.yaml" ] || { err "缺少 ${MANIFEST_DIR}/exporter-daemonset.yaml"; exit 1; }
 
+# 前置自足(CodeRabbit 再审): 单跑 --steps t_head_ppu_exporter 不含 16(其建 ns/SA),
+#   这里幂等补齐 —— SA 与 device plugin 共用(同一节点同插件语义)。
+SSH "${K}" create ns "${NS}" --dry-run=client -o yaml 2>/dev/null | SSH "${K}" apply -f - >/dev/null 2>&1 || true
+SSH "${K}" -n "${NS}" create sa ppu-device-plugin --dry-run=client -o yaml 2>/dev/null | SSH "${K}" apply -f - >/dev/null 2>&1 || true
+
 _render_exp() {
     local tmp
     tmp="$(mktemp)"

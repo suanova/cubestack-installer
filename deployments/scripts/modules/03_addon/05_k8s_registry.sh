@@ -187,7 +187,19 @@ _ensure_registry_pvc() {
         _cur_sc="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
         _want_sc="${REGISTRY_STORAGE_CLASS:-local-path}"
         if [ -n "${_cur_sc}" ] && [ "${_cur_sc}" != "${_want_sc}" ]; then
+            # ⑥ 目标 SC 必须先存在(不存在时删 Bound PVC → 新 PVC 永远 Pending)
+            _sc_exists="$(SSH "${K}" get sc "${_want_sc}" -o name 2>/dev/null || true)"
+            [ -n "${_sc_exists}" ] || { err "目标 SC ${_want_sc} 不存在, 无法迁移 registry-pvc(现挂 ${_cur_sc}); 先布 ceph_csi 或显式 REGISTRY_STORAGE_CLASS"; return 1; }
             warn "  registry-pvc 现挂 ${_cur_sc}, 与当前派生 SC(${_want_sc})不符 → 迁移(删旧重建; registry 镜像数据将重新推送)"
+            # ⑤ 先 scale rs registry=0 并等 Pod 终止 —— PVC 被 Pod 挂着时 pvc-protection
+            #   finalizer 不会移除, delete 会卡 Terminating(旧写法 24×5s 过期后硬 apply
+            #   会在旧 claim 上覆盖 → 迁移失败)。
+            SSH "${K} -n kube-system scale rs registry --replicas=0 >/dev/null 2>&1" || true
+            for _i in $(seq 1 36); do
+                _reg_pod="$(SSH "${K}" -n kube-system get pods -l kubespray-registry=local --no-headers 2>/dev/null | grep -cvE "Completed|Succeeded" || true)"
+                [ "${_reg_pod:-0}" -eq 0 ] && break
+                sleep 5
+            done
             SSH "${K} -n kube-system delete pvc registry-pvc --wait=false >/dev/null 2>&1" || true
             _pvc_uid_left=""
             for _i in $(seq 1 24); do
@@ -195,6 +207,11 @@ _ensure_registry_pvc() {
                 [ -z "${_pvc_uid_left}" ] && break
                 sleep 5
             done
+            if [ -n "${_pvc_uid_left}" ]; then
+                err "  registry-pvc 120s 未消失(pvc-protection/挂载残留) → 中止迁移"
+                err "  处置: 确认 Pod 已停后手动删除 PVC, 再重跑 --steps k8s_registry"
+                return 1
+            fi
             _exists=""
         fi
     fi

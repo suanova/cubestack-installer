@@ -696,12 +696,10 @@ RBD
     # CephFS 未启用时反过来(注解挂回 rbd-ephemeral)。空串展开 = 无该行。
     if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ]; then
         _DEFAULT_SC_ANNOT_EXT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
-        _DEFAULT_SC_ANNOT_INT=""
-        _DEFAULT_SC_ANNOT_RBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_RBD=""
     else
         _DEFAULT_SC_ANNOT_EXT=""
-        _DEFAULT_SC_ANNOT_INT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
-        _DEFAULT_SC_ANNOT_RBD=""
+        _DEFAULT_SC_ANNOT_RBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
     fi
     _EXT_SC_YAML="apiVersion: storage.k8s.io/v1
 kind: StorageClass
@@ -718,7 +716,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-provisioner: ${CEPH_NAMESPACE}.rbd.csi.ceph.com
+${_DEFAULT_SC_ANNOT_RBD}provisioner: ${CEPH_NAMESPACE}.rbd.csi.ceph.com
 parameters:
 $(_ext_official_rbd_params)
 reclaimPolicy: Delete
@@ -1105,7 +1103,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-provisioner: rook-ceph.rbd.csi.ceph.com
+${_DEFAULT_SC_ANNOT_IRBD}provisioner: rook-ceph.rbd.csi.ceph.com
 parameters:
 $(_rbd_params)
 reclaimPolicy: Delete
