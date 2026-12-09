@@ -722,9 +722,14 @@ for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
         _pv_dev="$(lsblk -nrpo NAME "$pv" 2>/dev/null | head -1)"
         _pv_disk="$(lsblk -nrpo PKNAME "$pv" 2>/dev/null | head -1)"
         [ -n "${_pv_disk}" ] || _pv_disk="${_pv_dev}"
+        # ★ 整体盘身份用 basename 精确等值比较(CodeRabbit 复审): 旧前缀模式
+        #   `${dev}[0-9]*` 会把选定 /dev/nvme0n1 误配未选 /dev/nvme0n10, 共享 VG
+        #   因此蒙混过护栏、未选盘的 LV 被连带销毁。分区已由 PKNAME 解析到父盘;
+        #   PKNAME 可能不带 /dev 前缀而 NAME 带路径 —— 取 basename 两者统一。
+        _pv_disk_name="${_pv_disk##*/}"
         _selected=0
         for dev in __DISKS__; do
-            case "${_pv_disk}" in ${dev}|${dev}p[0-9]*|${dev}[0-9]*) _selected=1; break ;; esac
+            [ "${_pv_disk_name}" = "${dev##*/}" ] && { _selected=1; break; }
         done
         if [ "${_selected}" = "0" ]; then
             echo "  ⛔ VG ${vg} 含未选盘 PV ${_pv}(属 ${_pv_disk}), 跳过摘除(需人工确认)" >&2
