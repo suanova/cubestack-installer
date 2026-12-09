@@ -23,6 +23,16 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet
       terminationGracePeriodSeconds: 30
+      # 同 ppu-device-plugin(ack/daemonset.yaml): master 污点保留时(NODE_POOL_
+      # MASTER_SCHEDULABLE=false)PPU master 节点也要能跑 exporter —— 无此容忍
+      # exporter 永不调度到这些节点, 集群会在 [4/4] 校验失败。
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
       # 同 ppu-device-plugin: NFD pci-1ded 或 installer fallback, 二者 OR。
       affinity:
         nodeAffinity:
