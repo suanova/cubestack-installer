@@ -237,14 +237,24 @@ for _line in "${NODES[@]:-}"; do
     fi
 done
 
+# 探测到卡 → 清除历史跳过标记(防上轮无卡写入的 true 残留, 让本轮 16/17 误跳)
+save_state t_head_ppu_no_device ""
+
 if [ "${FOUND}" -eq 0 ]; then
-    if [ "${ALLOW_NO_DEVICE}" = "true" ]; then
-        warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无), T_HEAD_PPU_ALLOW_NO_DEVICE=true → 跳过"
-        exit 0
+    # ★ 无 PPU 硬件的三种处置(CodeRabbit PR#222 复审):
+    #   a) 显式 T_HEAD_PPU_NODES 选了设备节点却探测失败 → **fail-fast**(用户意图明确)
+    #   b) 显式 T_HEAD_PPU_ALLOW_NO_DEVICE=true → 原空跑放行
+    #   c) 自动发现(未选节点)无卡 → 默认链仍调度本模块(T_HEAD_PPU_ENABLED 默认 true),
+    #      **跳过写标记**,16/17 读标记同步跳过 —— 非 PPU 机型(CPU/NVIDIA/沐曦 only)的
+    #      全量部署不因 PPU 探测空跑而中断。
+    if [ -n "${T_HEAD_PPU_NODES:-}" ]; then
+        err "显式 T_HEAD_PPU_NODES 已指定但全部节点未探测到 PPU 卡(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无) → 中止"
+        err "  处置: 核对 ① 节点已插 PPU 卡 ② KMD/驱动已装(ppu-smi 可用) ③ T_HEAD_PPU_NODES 节点名/IP 正确"
+        exit 1
     fi
-    err "未发现任何 PPU 节点。检查 T_HEAD_PPU_NODES 或节点 PCI 1ded/驱动状态。"
-    err "若只是空跑流水线, 可临时设置 T_HEAD_PPU_ALLOW_NO_DEVICE=true。"
-    exit 1
+    warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无) → 跳过 PPU 模块链(16/17 同步跳过; 显式 --enable 部署不受影响)"
+    save_state t_head_ppu_no_device "true"
+    exit 0
 fi
 if [ "${FAILED}" -gt 0 ]; then
     err "${FAILED}/${FOUND} 个 PPU 节点运行时准备失败; 修复后重跑 --steps t_head_ppu_runtime"

@@ -53,6 +53,12 @@ case "$(printf '%s' "${T_HEAD_PPU_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')
     true|1|yes|on) : ;;
     *) say "T_HEAD_PPU_ENABLED=${T_HEAD_PPU_ENABLED:-false}, 跳过 T-Head PPU device plugin"; exit 0 ;;
 esac
+# 15 探测无 PPU 硬件时写标记 → 本模块与 17 同步跳过(不是失败; 显式 --enable
+#   重新部署不受影响: --fresh/重跑 runtime 后标记消失)
+if [ "$(get_state t_head_ppu_no_device)" = "true" ]; then
+    say "15 探测到无 PPU 硬件(t_head_ppu_no_device 标记) → 跳过 T-Head PPU device plugin"
+    exit 0
+fi
 
 init_remote_kubectl || exit 1
 skopeo_require

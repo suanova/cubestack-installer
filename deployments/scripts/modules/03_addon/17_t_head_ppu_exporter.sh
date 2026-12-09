@@ -47,6 +47,10 @@ case "$(printf '%s' "${T_HEAD_PPU_EXPORTER_ENABLED:-false}" | tr '[:upper:]' '[:
     true|1|yes|on) : ;;
     *) say "T_HEAD_PPU_EXPORTER_ENABLED=${T_HEAD_PPU_EXPORTER_ENABLED:-false}, 跳过 T-Head PPU exporter"; exit 0 ;;
 esac
+if [ "$(get_state t_head_ppu_no_device)" = "true" ]; then
+    say "15 探测到无 PPU 硬件(t_head_ppu_no_device 标记) → 跳过 T-Head PPU exporter"
+    exit 0
+fi
 
 init_remote_kubectl || exit 1
 skopeo_require
