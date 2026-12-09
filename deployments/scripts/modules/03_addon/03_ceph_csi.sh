@@ -105,6 +105,14 @@ case "$(printf '%s' "${CEPHFS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
         fi
         ;;
 esac
+# default 注解落点(internal 静态 manifest 占位符 __DEFAULT_SC_ANNOT_RBD__/__CEPHFS__;
+# 2026-12-10 修复: internal 路径的 6 个 SC 经 _ceph_yaml_file 渲染, 之前占位缺失导致
+# default 恒落 ceph-rbd-ephemeral(31f1ce8 只接了 external heredoc)。占位值恒显式
+# true/false —— apply 三方合并会把存量集群的旧注解(true/缺省)一并收敛到本推导)。
+case "${_DEFAULT_SC}" in
+    cephfs-ephemeral) _SC_ANNOT_CEPHFS="true";  _SC_ANNOT_RBD="false" ;;
+    *)                _SC_ANNOT_CEPHFS="false"; _SC_ANNOT_RBD="true" ;;
+esac
 CEPH_RGW_ENABLED="${CEPH_RGW_ENABLED:-false}"
 # 存储节点标签(与 02_ceph 模块同源: CEPH_NODE_LABEL, 默认 ceph-storage=rook-ceph)。
 # 用途: MDS / RGW 的 placement 里要写 nodeAffinity —— 它们是**存储守护进程**, 必须和
@@ -298,6 +306,8 @@ _ceph_yaml_file() {   # <subdir/file.yaml> [<file2.yaml>...] → 各文件变量
             -e "s|__MDS_ACTIVE_COUNT__|${CEPH_EFF_MDS_ACTIVE_COUNT:-2}|g" \
             -e "s|__MDS_ACTIVE_STANDBY__|${CEPH_EFF_MDS_ACTIVE_STANDBY:-true}|g" \
             -e "s|__RGW_INSTANCES__|${CEPH_EFF_RGW_INSTANCES:-2}|g" \
+            -e "s|__DEFAULT_SC_ANNOT_RBD__|${_SC_ANNOT_RBD:-false}|g" \
+            -e "s|__DEFAULT_SC_ANNOT_CEPHFS__|${_SC_ANNOT_CEPHFS:-false}|g" \
             -e "s|__STORAGE_LABEL_KEY__|${_CEPH_SL_KEY}|g" \
             -e "s|__STORAGE_LABEL_VALUE__|${_CEPH_SL_VAL}|g" "${base}/${f}")"$'\n---\n'
     done

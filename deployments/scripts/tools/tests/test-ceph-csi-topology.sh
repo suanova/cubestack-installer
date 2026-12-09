@@ -9,6 +9,7 @@
 #   ④ 多节点: host / true / activeCount=2 / activeStandby=true / instances=2
 #   ⑤ SC 名称与默认标记不变(ceph-rbd-ephemeral 默认)
 #   ⑥ 渲染结果无未替换占位符
+#   ⑬ default SC 注解占位: internal manifest 按 _DEFAULT_SC 渲染(CEPHFS 启用→cephfs-ephemeral)
 #
 # 用法: bash deployments/scripts/tools/tests/test-ceph-csi-topology.sh
 # ============================================================
@@ -273,5 +274,41 @@ out="$(run_align_partial 1 0 0 1 3)"
 chk_contains "size 失败 / min 读到 1 → 回填 3, 保留 min 1" "after 3/1" "${out}"
 out="$(run_align_partial 1 1 0 0 3)"
 chk_contains "两个都失败 → 按 3 OSD 回退 3/2" "after 3/2" "${out}"
+
+echo "== ⑬ default SC 注解占位(internal 静态 manifest 按 _DEFAULT_SC 渲染) =="
+chk_contains "rbd manifest 用占位符" '__DEFAULT_SC_ANNOT_RBD__' \
+    "$(cat "${ROOK_DIR}/rbd/02-storageclass-rbd.yaml")"
+chk_contains "cephfs manifest 用占位符" '__DEFAULT_SC_ANNOT_CEPHFS__' \
+    "$(cat "${ROOK_DIR}/cephfs/02-storageclass-cephfs.yaml")"
+chk_contains "cephfs-durable 无 default 注解" \
+    'name: cephfs-durable
+provisioner' "$(cat "${ROOK_DIR}/cephfs/02-storageclass-cephfs.yaml")"
+chk_contains "_ceph_yaml_file 替换 rbd 注解" '__DEFAULT_SC_ANNOT_RBD__' "$(cat "${CSI_MOD}")"
+chk_contains "_ceph_yaml_file 替换 cephfs 注解" '__DEFAULT_SC_ANNOT_CEPHFS__' "$(cat "${CSI_MOD}")"
+chk_contains "推导出注解落点变量" '_SC_ANNOT_CEPHFS="true"' "$(cat "${CSI_MOD}")"
+# CEPHFS 启用(默认 SC=cephfs-ephemeral): cephfs=true / rbd=false
+sc_cephfs_default="$( _SC_ANNOT_CEPHFS=true _SC_ANNOT_RBD=false \
+    render 3 2 host true 2 true 2 cephfs/02-storageclass-cephfs.yaml )"
+chk_contains "CEPHFS 默认: cephfs-ephemeral=true" 'name: cephfs-ephemeral
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"' "${sc_cephfs_default}"
+chk_not_contains "CEPHFS 默认: cephfs 无 false 残留" 'is-default-class: "false"' "${sc_cephfs_default}"
+sc_rbd_nondflt="$( _SC_ANNOT_CEPHFS=true _SC_ANNOT_RBD=false \
+    render 3 2 host true 2 true 2 rbd/02-storageclass-rbd.yaml )"
+chk_contains "CEPHFS 默认: rbd-ephemeral=false" \
+    'storageclass.kubernetes.io/is-default-class: "false"' "${sc_rbd_nondflt}"
+chk_not_contains "CEPHFS 默认: rbd 无 true 残留" 'is-default-class: "true"' "${sc_rbd_nondflt}"
+# CEPHFS 关闭(默认 SC=ceph-rbd-ephemeral): rbd=true / cephfs=false
+sc_rbd_default="$( _SC_ANNOT_CEPHFS=false _SC_ANNOT_RBD=true \
+    render 3 2 host true 2 true 2 rbd/02-storageclass-rbd.yaml )"
+chk_contains "RBD 默认: rbd-ephemeral=true" \
+    'storageclass.kubernetes.io/is-default-class: "true"' "${sc_rbd_default}"
+chk_not_contains "RBD 默认: rbd 无 false 残留" 'is-default-class: "false"' "${sc_rbd_default}"
+sc_cephfs_nondflt="$( _SC_ANNOT_CEPHFS=false _SC_ANNOT_RBD=true \
+    render 3 2 host true 2 true 2 cephfs/02-storageclass-cephfs.yaml )"
+chk_contains "RBD 默认: cephfs-ephemeral=false" \
+    'storageclass.kubernetes.io/is-default-class: "false"' "${sc_cephfs_nondflt}"
+chk_not_contains "RBD 默认: cephfs 无 true 残留" 'is-default-class: "true"' "${sc_cephfs_nondflt}"
+chk_not_contains "渲染后无 default 注解占位残留" '__DEFAULT_SC_ANNOT' "${sc_cephfs_default}${sc_rbd_nondflt}"
 
 exit "${fail}"
