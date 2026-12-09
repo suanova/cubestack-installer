@@ -704,7 +704,21 @@ done
 #   都落在选定盘集合内才允许摘; 否则跳过该 VG 并显式报告(留人工判断)。
 for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
     _vg_ok=1
-    for pv in $(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v vg="${vg}" '$2==vg {print $1}'); do
+    # ★ PV 枚举失败/异常为空必须拒绝摘除(CodeRabbit 复审): 旧写法把枚举塞在 for 词
+    #   列表里 —— pvs 失败时 awk 无行, 边界校验整段跳过, _vg_ok 仍为 1, 含未选盘 PV
+    #   的 VG 会被 lvremove/vgremove 连带销毁未授权卷。远端脚本的 set -e **不会**拦
+    #   for 列表词内命令替换的失败; 必须显式捕获并(成功时)要求非空。
+    _pv_all=""
+    if ! _pv_all="$(pvs --noheadings -o pv_name,vg_name 2>/dev/null)"; then
+        echo "  ⛔ VG ${vg} 的 PV 枚举失败(pvs 出错), 跳过摘除(无法核对边界)" >&2
+        _vg_ok=0
+    fi
+    _vg_pvs="$(printf '%s\n' "${_pv_all:-}" | awk -v vg="${vg}" '$2==vg {print $1}')"
+    if [ "${_vg_ok}" = "1" ] && [ -z "${_vg_pvs}" ]; then
+        echo "  ⛔ VG ${vg} 的 PV 枚举为空(与发现来源矛盾), 跳过摘除(无法核对边界)" >&2
+        _vg_ok=0
+    fi
+    for pv in ${_vg_pvs:-}; do
         _pv_dev="$(lsblk -nrpo NAME "$pv" 2>/dev/null | head -1)"
         _pv_disk="$(lsblk -nrpo PKNAME "$pv" 2>/dev/null | head -1)"
         [ -n "${_pv_disk}" ] || _pv_disk="${_pv_dev}"
