@@ -153,6 +153,8 @@ SDK_RUNFILE="$(_find_runfile T_HEAD_PPU_SDK_RUNFILE 'ppu_*.run')"
 
 FOUND=0
 FAILED=0
+UNKNOWN=0   # 探测失败(SSH 不通/输出异常)的节点数 —— 与"确认无卡"区分(CodeRabbit 再审)
+UNKNOWN_HOSTS=""
 for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
@@ -173,6 +175,22 @@ for _line in "${NODES[@]:-}"; do
 
     _user="$(ssh_user_for_ip "${NODE_IP}")"
     _state="$(_node_is_ppu "${NODE_IP}" "${_user}")"
+    # ★ 探测失败(unknown)≠ 确认无卡(no)(CodeRabbit 再审): SSH 抖动会把"可能有卡"
+    #   误判成"确认无卡" → 16/17 被跳过。unknown 先重试 2 次, 仍未知则计 UNKNOWN
+    #   (FOUND=0 且 UNKNOWN>0 时 fail 而非记"无卡跳过")。
+    if [ "${_state}" = "unknown" ]; then
+        for _retry in 1 2; do
+            sleep 5
+            _state="$(_node_is_ppu "${NODE_IP}" "${_user}")"
+            [ "${_state}" != "unknown" ] && break
+        done
+        if [ "${_state}" = "unknown" ]; then
+            warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 探测失败(SSH 3 次均 unknown), 不计入"确认无卡""
+            UNKNOWN=$((UNKNOWN + 1))
+            UNKNOWN_HOSTS="${UNKNOWN_HOSTS:+${UNKNOWN_HOSTS},}${NODE_HOSTNAME}"
+            continue
+        fi
+    fi
     if [ "${_state}" != "yes" ]; then
         if [ -n "${T_HEAD_PPU_NODES:-}" ]; then
             warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 未探测到 PPU(${_state}), 但它在 T_HEAD_PPU_NODES 中, 继续尝试"
@@ -252,7 +270,14 @@ if [ "${FOUND}" -eq 0 ]; then
         err "  处置: 核对 ① 节点已插 PPU 卡 ② KMD/驱动已装(ppu-smi 可用) ③ T_HEAD_PPU_NODES 节点名/IP 正确"
         exit 1
     fi
-    warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无) → 跳过 PPU 模块链(16/17 同步跳过; 显式 --enable 部署不受影响)"
+    # ★ 有探测失败(unknown)的候选节点 → 不写"确认无卡"标记(可能漏掉 PPU 节点),
+    #   fail-fast 让用户修网络/SSH 后重跑; 全部候选确认 no 才写跳过标记。
+    if [ "${UNKNOWN}" -gt 0 ]; then
+        err "探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown(${UNKNOWN_HOSTS}), 无法确认是否有 PPU 卡 → 中止(不写无卡标记, 防误跳 16/17)"
+        err "  处置: 修复节点网络/SSH 后重跑 --steps t_head_ppu_runtime; 确认无 PPU 卡可设 T_HEAD_PPU_ALLOW_NO_DEVICE=true 跳过"
+        exit 1
+    fi
+    warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无; 全部候选探测确认 no) → 跳过 PPU 模块链(16/17 同步跳过; 显式 --enable 部署不受影响)"
     save_state t_head_ppu_no_device "true"
     exit 0
 fi
