@@ -109,8 +109,12 @@ esac
 # 2026-12-10 修复: internal 路径的 6 个 SC 经 _ceph_yaml_file 渲染, 之前占位缺失导致
 # default 恒落 ceph-rbd-ephemeral(31f1ce8 只接了 external heredoc)。占位值恒显式
 # true/false —— apply 三方合并会把存量集群的旧注解(true/缺省)一并收敛到本推导)。
+# ★ CodeRabbit(2026-12-10, 顺序安全): RBD 恒先以 true 落地(与 31f1ce8 前行为一致) ——
+#   若先给 RBD 置 false 而 CephFS SC apply 失败(仅 warn 会存 done), 集群将无 default SC。
+#   现在 RBD 保持 default 直到 [3/4] CephFS SC apply 成功, 成功后才降级 RBD(demote 步骤);
+#   CephFS apply 失败则模块硬退出 → 框架不保存 done, 重跑自动重试, RBD default 全程保留。
 case "${_DEFAULT_SC}" in
-    cephfs-ephemeral) _SC_ANNOT_CEPHFS="true";  _SC_ANNOT_RBD="false" ;;
+    cephfs-ephemeral) _SC_ANNOT_CEPHFS="true";  _SC_ANNOT_RBD="true" ;;
     *)                _SC_ANNOT_CEPHFS="false"; _SC_ANNOT_RBD="true" ;;
 esac
 CEPH_RGW_ENABLED="${CEPH_RGW_ENABLED:-false}"
@@ -1326,8 +1330,20 @@ fi
 # 可选项: CephFS(metadata/data 池 + MDS + cephfs-ephemeral/cephfs-durable SC) —— 仅集群内模式(外部 Ceph 由外部集群提供 CephFS)
 if [ "${_CEPH_EXTERNAL}" = "0" ] && [ "${CEPHFS_ENABLED}" = "true" ]; then
     say "[3/4] 创建 CephFilesystem + cephfs StorageClass..."
+    # ★ CodeRabbit(2026-12-10): CephFS SC apply 失败必须硬退出 —— 此时 RBD 仍是 default
+    #   ([2/4] 以 true 落地), 集群不会出现"无 default SC"窗口; warn-继续会让框架存 done,
+    #   后续 PVC(未显式 storageClassName)永久 Pending。
     apply_remote "$(_ceph_yaml_file cephfs/01-cephfilesystem.yaml cephfs/02-storageclass-cephfs.yaml)" "cephfs" \
-        && ok "  CephFilesystem cephfs + StorageClass cephfs-ephemeral/cephfs-durable 已创建(等 MDS Running)" || warn "  CephFS 创建失败"
+        && ok "  CephFilesystem cephfs + StorageClass cephfs-ephemeral/cephfs-durable 已创建(等 MDS Running)" \
+        || { err "  CephFS 创建失败 —— 保留 ceph-rbd-ephemeral 为 default(无 default SC 窗口防护); 修复后重跑本模块"; exit 1; }
+    # ★ RBD default 降级仅在 CephFS SC 落地成功后执行: 重跑场景 [2/4] 已把 RBD 重新置 true,
+    #   此处收敛回 false(瞬态双 default 由本步收敛; 失败则硬退出提示重跑)。
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ] && [ "${_SC_ANNOT_RBD}" = "true" ]; then
+        _SC_ANNOT_RBD="false"
+        apply_remote "$(_ceph_yaml_file rbd/02-storageclass-rbd.yaml)" "ceph-rbd-default-demote" \
+            && ok "  ceph-rbd-ephemeral default 注解已降级(default 移交 cephfs-ephemeral)" \
+            || { err "  RBD default 降级失败(cephfs-ephemeral 与 ceph-rbd-ephemeral 同时带 default 注解); 重跑本模块收敛"; exit 1; }
+    fi
     # ★ CephFilesystemSubVolumeGroup: ephemeral(工作区)/ durable(平台共享)(§9.1)
     apply_remote "$(_ceph_yaml_file cephfs/03-subvolumegroups.yaml)" "cephfs-svgroups" \
         && ok "  CephFS subvolume groups ephemeral/durable 已创建(工作区/平台共享划分)" || warn "  CephFS subvolume groups 创建失败"
