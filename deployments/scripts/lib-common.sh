@@ -1269,6 +1269,21 @@ load_config() {
     esac
     unset _nv_eff
     export NVIDIA_GPU_OPERATOR_ENABLED
+    # NFD / T-Head PPU 开关默认生效化(CodeRabbit PR#222): 声明在 cluster.conf.example,
+    # 但 load_config 不读 example —— 存量 cluster.conf 未写这两个变量时会回退内置语义
+    # (PPU 关/NFD 关), 与文档宣称的默认相反。此处把默认值写进环境(true 归一),
+    # 显式 false/0/no/off 的覆盖仍优先(cluster.conf 已先 source, 在此之前已被赋值)。
+    for _pair in "NFD_ENABLED:true" "T_HEAD_PPU_ENABLED:true"; do
+        _k="${_pair%%:*}"; _d="${_pair##*:}"
+        _v="$(eval "printf '%s' \"\${${_k}:-${_d}}\"")"
+        _v="${_v//[[:space:]]/}"
+        case "${_v,,}" in
+            true|1|yes|on) printf -v "${_k}" '%s' "true" ;;
+            *)             printf -v "${_k}" '%s' "false" ;;
+        esac
+        export "${_k}"
+    done
+    unset _pair _k _d _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);

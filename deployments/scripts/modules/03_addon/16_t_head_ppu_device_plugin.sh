@@ -32,6 +32,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
 NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
+# fallback 标签(与 15 模块一致): DS affinity 的 @@FALLBACK_LABEL@@ 占位由此渲染
+_FALLBACK_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
 
 # ---------------- 卸载分支(必须在 TOGGLE 之前) ----------------
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
@@ -46,7 +48,11 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     exit 0
 fi
 
-[ "${T_HEAD_PPU_ENABLED:-false}" = "true" ] || { say "T_HEAD_PPU_ENABLED=false, 跳过 T-Head PPU device plugin"; exit 0; }
+# TOGGLE 取值口径(true/1/yes/on; 与调度一致, 见 15 模块同款注释)
+case "$(printf '%s' "${T_HEAD_PPU_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) : ;;
+    *) say "T_HEAD_PPU_ENABLED=${T_HEAD_PPU_ENABLED:-false}, 跳过 T-Head PPU device plugin"; exit 0 ;;
+esac
 
 init_remote_kubectl || exit 1
 skopeo_require
@@ -58,7 +64,14 @@ case "${T_HEAD_PPU_PLUGIN_SOURCE:-ack}" in
     *) err "T_HEAD_PPU_PLUGIN_SOURCE 仅支持 ack(当前=${T_HEAD_PPU_PLUGIN_SOURCE})"; exit 1 ;;
 esac
 
-OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/t-head-ppu}"
+# 离线目录(与 15 模块同口径): 显式指定优先; release 模式只用发布树(见 CodeRabbit PR#222)
+if [ -n "${T_HEAD_PPU_OFFLINE_DIR:-}" ]; then
+    OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR}"
+elif [ -n "${CUBESTACK_RELEASE:-}" ] && [ -n "${OFFLINE_FILES_ROOT:-}" ]; then
+    OFFLINE_DIR="${OFFLINE_FILES_ROOT}/t-head-ppu"
+else
+    OFFLINE_DIR="${REPO_ROOT}/deployments/offline-files/t-head-ppu"
+fi
 MANIFEST_DIR="${REPO_ROOT}/deployments/cubestack-addon/t-head-ppu/ack"
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
@@ -119,8 +132,11 @@ _render_apply() {
     local src="$1"
     local tmp
     tmp="$(mktemp)"
+    # @@FALLBACK_LABEL@@ 渲染自 T_HEAD_PPU_NODE_LABEL(CodeRabbit PR#222): fallback
+    # 分支的 key 必须跟 15 模块实际打标的 key 一致, 否则换标后 DS 永不调度。
     sed -e "s#@@IMAGE@@#${IMG_REF}#g" \
         -e "s#namespace: kube-system#namespace: ${NS}#g" \
+        -e "s#@@FALLBACK_LABEL@@#${_FALLBACK_LABEL}#g" \
         "${src}" > "${tmp}"
     SSH "${K}" apply -f - < "${tmp}" || { rm -f "${tmp}"; return 1; }
     rm -f "${tmp}"

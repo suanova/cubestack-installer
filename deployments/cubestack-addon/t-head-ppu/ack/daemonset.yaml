@@ -35,7 +35,7 @@ spec:
                     operator: In
                     values: ["true"]
               - matchExpressions:
-                  - key: thead.com/ppu.present
+                  - key: "@@FALLBACK_LABEL@@"
                     operator: In
                     values: ["true"]
       tolerations:

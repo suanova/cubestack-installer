@@ -698,11 +698,31 @@ for dev in __DISKS__; do
         [ -n "${_vg}" ] && _TARGET_VGS="${_TARGET_VGS} ${_vg}"
     done
 done
+# ★ VG 边界护栏(CodeRabbit PR#222): 摘 VG 会连带删掉该 VG 里**所有** LV ——
+#   若目标 VG 含有**未选盘**上的 PV(如 sdb/sdc 共用一个非 Ceph VG), lvremove/vgremove
+#   会销毁未选盘上不在本次授权范围内的卷。强制模式也必须先核边界: VG 的全部 PV
+#   都落在选定盘集合内才允许摘; 否则跳过该 VG 并显式报告(留人工判断)。
 for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
-    for lv in $(lvs --noheadings -o lv_path "$vg" 2>/dev/null | tr -d ' '); do
-        lvremove -f "$lv" 2>/dev/null || true
+    _vg_ok=1
+    for pv in $(pvs --noheadings -o pv_name,vg_name 2>/dev/null | awk -v vg="${vg}" '$2==vg {print $1}'); do
+        _pv_dev="$(lsblk -nrpo NAME "$pv" 2>/dev/null | head -1)"
+        _pv_disk="$(lsblk -nrpo PKNAME "$pv" 2>/dev/null | head -1)"
+        [ -n "${_pv_disk}" ] || _pv_disk="${_pv_dev}"
+        _selected=0
+        for dev in __DISKS__; do
+            case "${_pv_disk}" in ${dev}|${dev}p[0-9]*|${dev}[0-9]*) _selected=1; break ;; esac
+        done
+        if [ "${_selected}" = "0" ]; then
+            echo "  ⛔ VG ${vg} 含未选盘 PV ${_pv}(属 ${_pv_disk}), 跳过摘除(需人工确认)" >&2
+            _vg_ok=0
+        fi
     done
-    vgremove -f "$vg" 2>/dev/null || true
+    if [ "${_vg_ok}" = "1" ]; then
+        for lv in $(lvs --noheadings -o lv_path "$vg" 2>/dev/null | tr -d ' '); do
+            lvremove -f "$lv" 2>/dev/null || true
+        done
+        vgremove -f "$vg" 2>/dev/null || true
+    fi
 done
 # 3) 解除 device-mapper 映射: 只拆**目标盘之上**的 dm/crypt 层(这些盘已被判定为 Ceph 占用,
 #    其上的 dm 随盘一起清掉)。**不用 `dmsetup remove_all`** —— 那会拆掉本节点**所有** dm 映射

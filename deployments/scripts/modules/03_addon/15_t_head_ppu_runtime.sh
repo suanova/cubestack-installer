@@ -30,11 +30,24 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-[ "${T_HEAD_PPU_ENABLED:-false}" = "true" ] || { say "T_HEAD_PPU_ENABLED=false, 跳过 T-Head PPU 节点运行时准备"; exit 0; }
+# TOGGLE 取值口径(true/1/yes/on 启用, 其余关闭; 与 module_default_on 调度一致,
+# 防"调度按 1 启用、模块自检按 =true 跳过"的分叉 —— CodeRabbit PR#222):
+case "$(printf '%s' "${T_HEAD_PPU_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) : ;;
+    *) say "T_HEAD_PPU_ENABLED=${T_HEAD_PPU_ENABLED:-false}, 跳过 T-Head PPU 节点运行时准备"; exit 0 ;;
+esac
 
 init_remote_kubectl || exit 1
 
-OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/t-head-ppu}"
+# 离线目录(CodeRabbit PR#222): 显式 T_HEAD_PPU_OFFLINE_DIR 优先; 否则 release 模式
+# **只用发布树**(与 nginx 等同口径, 绝不回落 dev 树), 非 release 用仓库目录。
+if [ -n "${T_HEAD_PPU_OFFLINE_DIR:-}" ]; then
+    OFFLINE_DIR="${T_HEAD_PPU_OFFLINE_DIR}"
+elif [ -n "${CUBESTACK_RELEASE:-}" ] && [ -n "${OFFLINE_FILES_ROOT:-}" ]; then
+    OFFLINE_DIR="${OFFLINE_FILES_ROOT}/t-head-ppu"
+else
+    OFFLINE_DIR="${REPO_ROOT}/deployments/offline-files/t-head-ppu"
+fi
 NODE_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
 BOARD_TYPE="${T_HEAD_PPU_BOARD_TYPE:-}"
 INSTALL_KMD="${T_HEAD_PPU_INSTALL_KMD:-false}"
@@ -146,6 +159,9 @@ for _line in "${NODES[@]:-}"; do
     [ -n "${NODE_IP}" ] || continue
 
     _selected=1
+    # --only 过滤(CodeRabbit PR#222): CLI 导出 ONLY_HOSTS 但不过滤 NODES,
+    # 不加过滤会在受限目标外探测/装 KMD。node_matches 对空 ONLY_HOSTS 恒真。
+    node_matches "${NODE_HOSTNAME}" || { vlog "  跳过 ${NODE_HOSTNAME}(--only 不含)"; continue; }
     if [ -n "${T_HEAD_PPU_NODES:-}" ]; then
         _selected=0
         _want=" $(printf '%s' "${T_HEAD_PPU_NODES}" | tr ',' ' ') "
@@ -198,10 +214,20 @@ for _line in "${NODES[@]:-}"; do
     [ "${_proc}" = "yes" ] || warn "  ${NODE_HOSTNAME}: 无 /proc/driver/alixpu/ppus; 插件将退回 index/minor 设备节点候选"
 
     # 标签: fallback 选择标签 + 官方 board-type(供 ppu-scheduler-action 计算每卡配比)
-    if SSH "${K} label node ${NODE_HOSTNAME} ${NODE_LABEL}=true --overwrite" >/dev/null 2>&1; then
+    # 打标失败计入 FAILED(CodeRabbit PR#222): fallback 标签是 DS 调度的必要条件之一,
+    # 静默 warn 会让 16 模块"部分节点成功"地部署, 失败节点永远收不到插件 Pod。
+    _label_rc=0
+    if ! SSH "${K} label node ${NODE_HOSTNAME} ${NODE_LABEL}=true --overwrite" >/dev/null 2>&1; then
+        # 重试一次(kubelet 注册竞态: 节点可能刚加入)
+        sleep 3
+        SSH "${K} label node ${NODE_HOSTNAME} ${NODE_LABEL}=true --overwrite" >/dev/null 2>&1 || _label_rc=1
+    fi
+    if [ "${_label_rc}" = "0" ]; then
         vlog "  已打标签 ${NODE_HOSTNAME}: ${NODE_LABEL}=true"
     else
-        warn "  打标签失败: ${NODE_HOSTNAME} ${NODE_LABEL}=true(节点可能尚未加入集群)"
+        err "  打标签失败: ${NODE_HOSTNAME} ${NODE_LABEL}=true(两次尝试均失败; DS 调度将不含该节点)"
+        FAILED=$((FAILED + 1))
+        continue
     fi
     # 2026-12-08 标签改名迁移: 清理旧占位标签(ppu.example.com/device), 只保留新名
     SSH "${K} label node ${NODE_HOSTNAME} ppu.example.com/device- >/dev/null 2>&1" || true
