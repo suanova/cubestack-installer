@@ -85,6 +85,13 @@ CEPH_NAMESPACE="${CEPH_NAMESPACE:-rook-ceph}"
 CEPH_POOL_REPLICAS="${CEPH_POOL_REPLICAS:-3}"
 CEPH_POOL_MIN_SIZE="${CEPH_POOL_MIN_SIZE:-2}"
 CEPHFS_ENABLED="${CEPHFS_ENABLED:-false}"
+# 默认 StorageClass(2026-12-09 用户口径): CephFS 启用 → cephfs-ephemeral;
+#   未启用(只有 RBD)→ 回落 ceph-rbd-ephemeral。default 注解在下方 SC 生成时
+#   按 ${_DEFAULT_SC} 展开, 不再静态挂在 rbd-ephemeral 上。
+_DEFAULT_SC="ceph-rbd-ephemeral"
+case "$(printf '%s' "${CEPHFS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on) _DEFAULT_SC="cephfs-ephemeral" ;;
+esac
 CEPH_RGW_ENABLED="${CEPH_RGW_ENABLED:-false}"
 # 存储节点标签(与 02_ceph 模块同源: CEPH_NODE_LABEL, 默认 ceph-storage=rook-ceph)。
 # 用途: MDS / RGW 的 placement 里要写 nodeAffinity —— 它们是**存储守护进程**, 必须和
@@ -685,6 +692,17 @@ spec:
 RBD
     }
     say "  官方路径 StorageClass(与提供方一致, 6 个): ceph-block / ceph-rbd-ephemeral(默认) / -immediate / -durable ..."
+    # default 注解(按 _DEFAULT_SC 落点): cephfs-ephemeral 启用时有注解, rbd 无;
+    # CephFS 未启用时反过来(注解挂回 rbd-ephemeral)。空串展开 = 无该行。
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ]; then
+        _DEFAULT_SC_ANNOT_EXT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_INT=""
+        _DEFAULT_SC_ANNOT_RBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+    else
+        _DEFAULT_SC_ANNOT_EXT=""
+        _DEFAULT_SC_ANNOT_INT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_RBD=""
+    fi
     _EXT_SC_YAML="apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -700,8 +718,6 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-  annotations:
-    storageclass.kubernetes.io/is-default-class: \"true\"
 provisioner: ${CEPH_NAMESPACE}.rbd.csi.ceph.com
 parameters:
 $(_ext_official_rbd_params)
@@ -737,7 +753,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: cephfs-ephemeral
-provisioner: ${CEPH_NAMESPACE}.cephfs.csi.ceph.com
+${_DEFAULT_SC_ANNOT_EXT}provisioner: ${CEPH_NAMESPACE}.cephfs.csi.ceph.com
 parameters:
   clusterID: ${CEPH_NAMESPACE}
   fsName: ${CEPHFS_FS_NAME}
@@ -1022,6 +1038,13 @@ if [ "${_CEPH_EXTERNAL}" = "1" ]; then
 RBD
     }
     # 构造完整 YAML(CephConnection + RBD/CephFS secret + 6 个 SC)
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ]; then
+        _DEFAULT_SC_ANNOT_INT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_IRBD=""
+    else
+        _DEFAULT_SC_ANNOT_INT=""
+        _DEFAULT_SC_ANNOT_IRBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+    fi
     _EXT_YAML="apiVersion: csi.ceph.io/v1
 kind: CephConnection
 metadata:
@@ -1082,8 +1105,6 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-  annotations:
-    storageclass.kubernetes.io/is-default-class: \"true\"
 provisioner: rook-ceph.rbd.csi.ceph.com
 parameters:
 $(_rbd_params)
@@ -1155,7 +1176,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: cephfs-ephemeral
-provisioner: rook-ceph.cephfs.csi.ceph.com
+${_DEFAULT_SC_ANNOT_INT}provisioner: rook-ceph.cephfs.csi.ceph.com
 parameters:
   fsName: ${_CEPHFS_FS}
   pool: ${_CEPHFS_DATA_POOL}

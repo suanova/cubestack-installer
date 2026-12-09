@@ -179,6 +179,25 @@ init_remote_kubectl || exit 1
 _ensure_registry_pvc() {
     local _exists
     _exists="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
+    # ★ SC 迁移(2026-12-09 用户口径: 默认 ceph-rbd-durable): 存量 PVC 挂旧 SC
+    #   (ceph-block 等)时 storageClassName 不可变 → 删 PVC(+PV)按当前派生 SC 重建。
+    #   registry 数据本可重灌(push 重建), 且 Bound 旧卷随 PV Retain/Delete 策略处理。
+    #   显式保留旧数据: 手动备份后临时恢复旧 REGISTRY_STORAGE_CLASS。
+    if [ -n "${_exists}" ]; then
+        _cur_sc="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
+        _want_sc="${REGISTRY_STORAGE_CLASS:-local-path}"
+        if [ -n "${_cur_sc}" ] && [ "${_cur_sc}" != "${_want_sc}" ]; then
+            warn "  registry-pvc 现挂 ${_cur_sc}, 与当前派生 SC(${_want_sc})不符 → 迁移(删旧重建; registry 镜像数据将重新推送)"
+            SSH "${K} -n kube-system delete pvc registry-pvc --wait=false >/dev/null 2>&1" || true
+            _pvc_uid_left=""
+            for _i in $(seq 1 24); do
+                _pvc_uid_left="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
+                [ -z "${_pvc_uid_left}" ] && break
+                sleep 5
+            done
+            _exists=""
+        fi
+    fi
     [ -n "${_exists}" ] && return 0
     local _disk="${REGISTRY_DISK_SIZE:-30Gi}"
     say "  registry-pvc 不存在(SC=${REGISTRY_STORAGE_CLASS:-local-path})→ 按当前后端重建(kubespray 模板同字段)..."
