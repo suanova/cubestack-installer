@@ -1,0 +1,100 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ppu-exporter
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: ppu-exporter
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ppu-exporter
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ppu-exporter
+    spec:
+      priorityClassName: system-node-critical
+      serviceAccountName: ppu-device-plugin
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 30
+      # 同 ppu-device-plugin: NFD pci-1ded 或 installer fallback, 二者 OR。
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: feature.node.kubernetes.io/pci-1ded.present
+                    operator: In
+                    values: ["true"]
+              - matchExpressions:
+                  - key: "@@FALLBACK_LABEL@@"
+                    operator: In
+                    values: ["true"]
+      containers:
+        - name: ppu-exporter
+          image: "@@IMAGE@@"
+          imagePullPolicy: IfNotPresent
+          # ★ libdcgm.so.4 symlink: 镜像自带 DCGM 3.0.41 全栈(libdcgm.so.3 +
+          #   nv-hostengine + modules), vendor 只漏了 .4 软链; dcgm-exporter 4.5.3
+          #   dlopen libdcgm.so.4 → 3.0.41 库(HGGC 适配层只兼容 3.x; 4.8.0 库会
+          #   触发 nvmlSystemEventSetCreate unsupported, 2026-12-09 实测)。
+          command: [sh, -c]
+          args:
+            - |
+              export PPU_SDK=/opt/PPU_SDK
+              ln -sf /usr/lib/x86_64-linux-gnu/libdcgm.so.3 /usr/lib/x86_64-linux-gnu/libdcgm.so.4
+              exec /usr/local/dcgm/ppu-amperf-exporter-entrypoint.sh -f /etc/dcgm-exporter/ack-used-dcp-metrics.csv
+          securityContext:
+            privileged: true
+          ports:
+            - containerPort: 9400
+              name: metrics
+          volumeMounts:
+            - name: sdk
+              mountPath: /opt/PPU_SDK
+              readOnly: true
+            - name: dev
+              mountPath: /dev
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+      volumes:
+        # 宿主 SAIL SDK: exporter 经 envsetup + libhgml 读真武卡(节点预装, 与
+        # ppu-device-plugin 前置条件一致)。
+        - name: sdk
+          hostPath:
+            path: /opt/PPU_SDK
+            type: Directory
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: sys
+          hostPath:
+            path: /sys
+            type: Directory
+---
+# Prometheus 抓取 Service(headless, 逐 Pod 抓取); ServiceMonitor 由
+# cubestack-operator 侧负责创建(不在此清单内)。
+apiVersion: v1
+kind: Service
+metadata:
+  name: ppu-exporter
+  namespace: kube-system
+  labels:
+    app.kubernetes.io/name: ppu-exporter
+spec:
+  clusterIP: None            # headless: DS 每节点一个实例, 逐 Pod 抓取
+  selector:
+    app.kubernetes.io/name: ppu-exporter
+  ports:
+    - name: metrics
+      port: 9400
+      targetPort: metrics
+

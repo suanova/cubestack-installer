@@ -1273,7 +1273,7 @@ load_config() {
     # 但 load_config 不读 example —— 存量 cluster.conf 未写这两个变量时会回退内置语义
     # (PPU 关/NFD 关), 与文档宣称的默认相反。此处把默认值写进环境(true 归一),
     # 显式 false/0/no/off 的覆盖仍优先(cluster.conf 已先 source, 在此之前已被赋值)。
-    for _pair in "NFD_ENABLED:true" "T_HEAD_PPU_ENABLED:true"; do
+    for _pair in "NFD_ENABLED:true" "T_HEAD_PPU_ENABLED:true" "T_HEAD_PPU_EXPORTER_ENABLED:true"; do
         _k="${_pair%%:*}"; _d="${_pair##*:}"
         _v="$(eval "printf '%s' \"\${${_k}:-${_d}}\"")"
         _v="${_v//[[:space:]]/}"
