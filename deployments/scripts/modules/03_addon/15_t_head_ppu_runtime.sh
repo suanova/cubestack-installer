@@ -257,6 +257,15 @@ done
 
 # 探测到卡 → 清除历史跳过标记(防上轮无卡写入的 true 残留, 让本轮 16/17 误跳)
 save_state t_head_ppu_no_device ""
+# ★ 同步失效 16/17 的 done 记录(CodeRabbit 再审): 16/17 是 REPEAT:0 —— 上轮
+#   "无卡跳过"也被 run_module 存成 done; 本轮探测到卡时若不清除, 调度器在脚本
+#   启动前就把它们跳过(670-672), PPU 硬件后装/插卡场景永远装不上。清除后本轮
+#   16/17 会真正执行(全量部署正常路径); 已装好的集群重跑也无害(apply 幂等)。
+if [ "$(module_get_state t_head_ppu)" = "done" ] || [ "$(module_get_state t_head_ppu_exporter)" = "done" ]; then
+    clear_state t_head_ppu
+    clear_state t_head_ppu_exporter
+    ok "探测到 PPU 硬件 → 已失效 t_head_ppu/t_head_ppu_exporter 的完成记录(本轮重新部署)"
+fi
 
 if [ "${FOUND}" -eq 0 ]; then
     # ★ 无 PPU 硬件的三种处置(CodeRabbit PR#222 复审):
