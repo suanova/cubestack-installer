@@ -85,12 +85,25 @@ CEPH_NAMESPACE="${CEPH_NAMESPACE:-rook-ceph}"
 CEPH_POOL_REPLICAS="${CEPH_POOL_REPLICAS:-3}"
 CEPH_POOL_MIN_SIZE="${CEPH_POOL_MIN_SIZE:-2}"
 CEPHFS_ENABLED="${CEPHFS_ENABLED:-false}"
-# 默认 StorageClass(2026-12-09 用户口径): CephFS 启用 → cephfs-ephemeral;
-#   未启用(只有 RBD)→ 回落 ceph-rbd-ephemeral。default 注解在下方 SC 生成时
-#   按 ${_DEFAULT_SC} 展开, 不再静态挂在 rbd-ephemeral 上。
+# 默认 StorageClass(2026-12-09 用户口径): 按各路径**实际创建 cephfs SC 的条件**判定
+#   (CodeRabbit 再审: 只看 CEPHFS_ENABLED 会让 external RBD-only 把注解指向不存在的
+#   cephfs-ephemeral —— 该类在 CEPHFS_FS/官方字段为空时被跳过):
+#   · internal: CEPHFS_ENABLED=true(内部路径由本开关创建 fs+cephfs SC);
+#   · external 官方导入: CEPHFS_FS_NAME + CEPHFS_POOL_NAME 都非空(line 747 条件);
+#   · external 手动: CEPHFS_FS + CEPHFS_DATA_POOL 都非空(line 1016 条件)。
+#   其余 → 回落 ceph-rbd-ephemeral。default 注解在下方 SC 生成时按 ${_DEFAULT_SC} 展开。
 _DEFAULT_SC="ceph-rbd-ephemeral"
 case "$(printf '%s' "${CEPHFS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
-    true|1|yes|on) _DEFAULT_SC="cephfs-ephemeral" ;;
+    true|1|yes|on)
+        if [ "${CEPH_MODE:-internal}" = "external" ]; then
+            if { [ -n "${CEPHFS_FS_NAME:-}" ] && [ -n "${CEPHFS_POOL_NAME:-}" ]; } \
+               || { [ -n "${CEPHFS_FS:-}" ] && [ -n "${CEPHFS_DATA_POOL:-}" ]; }; then
+                _DEFAULT_SC="cephfs-ephemeral"
+            fi
+        else
+            _DEFAULT_SC="cephfs-ephemeral"
+        fi
+        ;;
 esac
 CEPH_RGW_ENABLED="${CEPH_RGW_ENABLED:-false}"
 # 存储节点标签(与 02_ceph 模块同源: CEPH_NODE_LABEL, 默认 ceph-storage=rook-ceph)。
