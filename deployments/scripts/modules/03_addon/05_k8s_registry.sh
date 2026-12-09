@@ -198,6 +198,10 @@ _ensure_registry_pvc() {
             #   下方就绪等待永远等不到 registry pod(kubespray Reconcile 不在本次 run)。
             _reg_prev_replicas="$(SSH "${K}" -n kube-system get rs registry -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
             case "${_reg_prev_replicas}" in ''|*[!0-9]*) _reg_prev_replicas=1 ;; esac
+            # ★ 持久化到 STATE_FILE(CodeRabbit 再审): 迁移失败中止/重试路径(PVC 已删,
+            #   迁移块被绕过)也要能恢复副本数 —— 只存当前 shell 会在 return 1 后丢失,
+            #   rs 永远停在 0 → 就绪等待永等。重建成功后由下方尾部读取并清除。
+            save_state registry_prev_replicas "${_reg_prev_replicas}"
             SSH "${K} -n kube-system scale rs registry --replicas=0 >/dev/null 2>&1" || true
             for _i in $(seq 1 36); do
                 _reg_pod="$(SSH "${K}" -n kube-system get pods -l kubespray-registry=local --no-headers 2>/dev/null | grep -cvE "Completed|Succeeded" || true)"
@@ -212,6 +216,12 @@ _ensure_registry_pvc() {
                 sleep 5
             done
             if [ -n "${_pvc_uid_left}" ]; then
+                # ★ 失败回滚: 旧 PVC 仍在( Terminating/残留), rs 恢复原副本数让 registry
+                #   回到迁移前状态 —— 留在 0 会让 registry 永久离线(STATE_FILE 标记保留,
+                #   重跑本模块时重建分支会再读它恢复)。
+                SSH "${K} -n kube-system scale rs registry --replicas=${_reg_prev_replicas} >/dev/null 2>&1" \
+                    && warn "  已回滚: registry rs 副本恢复(${_reg_prev_replicas}; 旧 PVC 挂原 SC)" \
+                    || warn "  registry rs 副本恢复失败(手动: kubectl -n kube-system scale rs registry --replicas=${_reg_prev_replicas})"
                 err "  registry-pvc 120s 未消失(pvc-protection/挂载残留) → 中止迁移"
                 err "  处置: 确认 Pod 已停后手动删除 PVC, 再重跑 --steps k8s_registry"
                 return 1
@@ -246,6 +256,17 @@ spec:
 EOF
     then
         ok "  registry-pvc 已重建(${REGISTRY_STORAGE_CLASS:-local-path}, ${_disk})"
+        # ★ 副本恢复(CodeRabbit 再审): 迁移失败中止/重试路径里 PVC 已被删, 再次进入
+        #   时迁移块被绕过(_exists 空) → 恢复逻辑丢失。这里从 STATE_FILE 读上轮登记的
+        #   副本数并 scale 回(默认 1), 恢复后清除标记。
+        _prev="$(get_state registry_prev_replicas || true)"
+        case "${_prev}" in ''|*[!0-9]*) _prev="" ;; esac
+        if [ -n "${_prev}" ]; then
+            SSH "${K} -n kube-system scale rs registry --replicas=${_prev} >/dev/null 2>&1" \
+                && ok "  registry rs 副本已恢复(${_prev}; 自 STATE_FILE)" \
+                || warn "  registry rs 副本恢复失败(手动: kubectl -n kube-system scale rs registry --replicas=${_prev})"
+            save_state registry_prev_replicas ""
+        fi
     else
         warn "  registry-pvc 重建失败(registry pod 将 Pending; 手动: kubectl -n kube-system apply 上方 PVC)"
     fi
