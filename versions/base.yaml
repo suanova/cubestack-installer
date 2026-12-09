@@ -358,11 +358,6 @@ images:
   version: v0.12.1
   dest: offline-files/nvidia-gpu-operator
   tar: nvcr.io_nvidia_cloud-native_k8s-driver-manager_v0.12.1.tar
-- key: nvidia-gpu-operator:nvcr.io/nvidia/k8s/cuda-sample
-  catalog_id: gpu/cuda-sample
-  version: vectoradd-cuda12.5.0-ubuntu22.04
-  dest: offline-files/nvidia-gpu-operator
-  tar: nvcr.io_nvidia_k8s_cuda-sample_vectoradd-cuda12.5.0-ubuntu22.04.tar
 - key: nvidia-gpu-operator:nvcr.io/nvidia/driver
   catalog_id: gpu/nvidia-driver
   version: ${NVIDIA_GPU_DRIVER_BRANCH}-${NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL}-ubuntu22.04
