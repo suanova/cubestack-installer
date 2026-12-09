@@ -14,6 +14,7 @@
 #     `ceph-bluestore-tool zap-device`(读 label 自带 locations, 版本无关) + 候选偏移 dd 兜底
 #     + 逐处校验, 实现见 lib-common.sh 的 bluestore_wipe_remote_lib(模块 02_ceph.sh 复用同一份)。
 #     停止进程 → lvremove/vgremove → dmsetup remove → 这套编排仍在 wipe_node 里保留。
+# ★ VG 边界护栏: 目标 VG 含未选盘 PV(或边界无法核对)时**整批中止**(exit 2, 不擦任何盘)。
 # ★ 选盘只依据 tools/k8s/ceph-disk-classify.py 的分类(强证据), 挂载中/非 ceph 文件系统/
 #   非 ceph 的 LVM/系统盘一律不碰; 混合盘(同盘既有 Ceph 物证又有别的数据)只报告不自动清。
 #   旧版 --all 只挑"空闲裸盘", 结果上次 Ceph 占用的分区/LVM 盘一块都不清(清理空转, 重装时
@@ -702,6 +703,9 @@ done
 #   若目标 VG 含有**未选盘**上的 PV(如 sdb/sdc 共用一个非 Ceph VG), lvremove/vgremove
 #   会销毁未选盘上不在本次授权范围内的卷。强制模式也必须先核边界: VG 的全部 PV
 #   都落在选定盘集合内才允许摘; 否则跳过该 VG 并显式报告(留人工判断)。
+# _BATCH_REFUSED=1: 任一 VG 无法核对边界(枚举失败/空/含未选盘 PV) → 整批中止,
+#   连"擦选定盘"也不做(见循环后的 exit 2)。
+_BATCH_REFUSED=0
 for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
     _vg_ok=1
     # ★ PV 枚举失败/异常为空必须拒绝摘除(CodeRabbit 复审): 旧写法把枚举塞在 for 词
@@ -712,11 +716,13 @@ for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
     if ! _pv_all="$(pvs --noheadings -o pv_name,vg_name 2>/dev/null)"; then
         echo "  ⛔ VG ${vg} 的 PV 枚举失败(pvs 出错), 跳过摘除(无法核对边界)" >&2
         _vg_ok=0
+        _BATCH_REFUSED=1
     fi
     _vg_pvs="$(printf '%s\n' "${_pv_all:-}" | awk -v vg="${vg}" '$2==vg {print $1}')"
     if [ "${_vg_ok}" = "1" ] && [ -z "${_vg_pvs}" ]; then
         echo "  ⛔ VG ${vg} 的 PV 枚举为空(与发现来源矛盾), 跳过摘除(无法核对边界)" >&2
         _vg_ok=0
+        _BATCH_REFUSED=1
     fi
     for pv in ${_vg_pvs:-}; do
         _pv_dev="$(lsblk -nrpo NAME "$pv" 2>/dev/null | head -1)"
@@ -734,6 +740,7 @@ for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
         if [ "${_selected}" = "0" ]; then
             echo "  ⛔ VG ${vg} 含未选盘 PV ${_pv}(属 ${_pv_disk}), 跳过摘除(需人工确认)" >&2
             _vg_ok=0
+            _BATCH_REFUSED=1
         fi
     done
     if [ "${_vg_ok}" = "1" ]; then
@@ -743,6 +750,14 @@ for vg in $(printf '%s\n' ${_TARGET_VGS} | sort -u); do
         vgremove -f "$vg" 2>/dev/null || true
     fi
 done
+# ★ 边界护栏拒绝 → **在任何擦盘动作前整批中止**(CodeRabbit 再审): 只跳过该 VG 摘除
+#   而继续擦选定盘, 会摧毁横跨选定/未选盘的残留 LV(残留 LV 指向已擦盘即损坏)。
+#   exit 2 由 wipe_node 透传, 部署模块(02_ceph.sh 7a)据此抑制兜底擦除。
+#   全选 VG(上面已正常摘除)与无 VG 的裸盘不受影响(_BATCH_REFUSED 保持 0)。
+if [ "${_BATCH_REFUSED}" = "1" ]; then
+    echo "!! VG 边界护栏拒绝: 存在无法核边界/跨未选盘的 VG(见上 ⛔ 明细), 整批中止(未擦任何盘)" >&2
+    exit 2
+fi
 # 3) 解除 device-mapper 映射: 只拆**目标盘之上**的 dm/crypt 层(这些盘已被判定为 Ceph 占用,
 #    其上的 dm 随盘一起清掉)。**不用 `dmsetup remove_all`** —— 那会拆掉本节点**所有** dm 映射
 #    (未打开的业务 LV、多路径、dm-crypt 都会被映断; 数据虽不毁, 但超出"只清这些盘"的范围)。
@@ -860,7 +875,14 @@ WIPESCRIPT
     #   (另一处: 模块 03_addon/02_ceph.sh 的 7a-② 逐盘兜底)。
     { bluestore_wipe_remote_lib; printf '\n%s\n' "${script}"; } | node_cmd "${ip}" "${user}" "sudo bash -s" \
         && ok "  ${ip} 磁盘已恢复原始状态" \
-        || { warn "  ${ip} 磁盘清理失败(见上方输出; 常见: 盘被占用 lsof /dev/sdX 找进程 kill 后重试)"; return 1; }
+        || { _rc=$?
+             # ★ 远端 2 = VG 边界护栏拒绝(未擦任何盘) —— 透传 2, 让部署模块抑制兜底擦除
+             #   (02_ceph.sh 7a 只对 2 跳过 7a-②; 旧实现一律转 1 会触发兜底绕过护栏)。
+             if [ "${_rc}" -eq 2 ]; then
+                 warn "  ${ip} 磁盘清理被 VG 边界护栏拒绝(未擦任何盘; 明细见上方 ⛔ 行)"
+                 return 2
+             fi
+             warn "  ${ip} 磁盘清理失败(见上方输出; 常见: 盘被占用 lsof /dev/sdX 找进程 kill 后重试)"; return 1; }
 }
 
 # ---------------- 磁盘分类(选盘唯一依据) ----------------
@@ -1066,7 +1088,7 @@ usage() {
 说明: 判定"哪些盘是 Ceph 盘"由 ceph-disk-classify.py 统一给出(强证据: bluestore 签名 /
       ceph 分区 GUID 或分区名 / ceph-* LVM 卷); 挂载中、非 ceph 文件系统、非 ceph LVM、
       系统盘一律不碰。混合盘(同盘既有 Ceph 又有别的数据)只报告, 需人工处理。
-退出码(--wipe-node): 0=成功; 1=擦除执行失败; 2=分类/存活集群护栏拒绝或无法确认(未擦任何盘)
+退出码(--wipe-node): 0=成功; 1=擦除执行失败; 2=分类/存活集群/VG 边界护栏拒绝或无法确认(未擦任何盘)
 环境变量:
   CEPH_CLEANUP_FORCE_RECHECK_SECONDS=30   # 强制删除后的复查窗口(秒); 仍残留则拒绝继续
   CEPH_CLEANUP_CLUSTER_FORCE_GONE_SECONDS=60  # 强制删 CephCluster 后的复查窗口(秒); 仍存在则失败
