@@ -50,6 +50,7 @@ files         # k8s 二进制等文件
 | `netshoot` | netshoot-rdma | image |
 | `nvidia-gpu-operator` | NVIDIA GPU Operator | image |
 | `metax-gpu-operator` | MetaX GPU Operator 镜像 | image |
+| `t-head-ppu` | T-Head PPU device-plugin/exporter 镜像 | image |
 | `k8s` | kubespray 树/k8s 二进制 | file |
 | `metax` | MetaX 厂商物料 | material |
 
@@ -90,6 +91,14 @@ MetaX GPU operator 镜像使用 `catalog_id: metax/metax-<name>`；mirror 的
 解析。升级 `METAX_VERSION` 时同步更新 mirror 的 manifest/index；pin 由
 `mirror-updated` 推进。
 
+T-Head PPU 镜像使用 `catalog_id: thead/<name>`(`images/thead.yaml` 钉 amd64
+digest, metax 同模式)。设备 plugin 为官方 ACK 原版; **exporter 是构建修复版**
+(vendor 镜像漏 libdcgm.so.4 软链无法启动, overlay DCGM 4.8.0 运行时, tag 保留
+官方名不变 —— 详见 docs/t-head-ppu.md 附录与 17 模块注释)。`dest` 均为
+`offline-files/t-head-ppu`, `tar` 名 = 源 ref(/,: → _), 供 `find_offline_tar`
+匹配。**非 optional**: `T_HEAD_PPU_ENABLED`/`T_HEAD_PPU_EXPORTER_ENABLED`
+默认 true, 物化随 base 走(与 nvidia 同口径, 无需 --include-group)。
+
 ## 升级版本
 
 1. 改 `env` 里的版本变量；
@@ -117,6 +126,8 @@ pin PR 还没合并，先等它合并再提交只改 `env` 的 PR，避免 pinne
 MetaX 的核心组件镜像(以及可选 driver-image / mx-exporter)属于 `metax-gpu-operator` 组：
 `install-online.sh --with-metax` 会通过 `--include-group metax-gpu-operator` 物化它们；
 `--include-optional` 包含所有 optional 镜像。MACA 镜像不再列入该组(平台默认不安装 maca)。
+对照: `t-head-ppu` 组非 optional —— 开关默认开, 基础物化即包含; 商业 release
+不需要 --include-group。
 
 ## materials 与 os
 
