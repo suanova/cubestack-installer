@@ -191,9 +191,13 @@ _ensure_registry_pvc() {
             _sc_exists="$(SSH "${K}" get sc "${_want_sc}" -o name 2>/dev/null || true)"
             [ -n "${_sc_exists}" ] || { err "目标 SC ${_want_sc} 不存在, 无法迁移 registry-pvc(现挂 ${_cur_sc}); 先布 ceph_csi 或显式 REGISTRY_STORAGE_CLASS"; return 1; }
             warn "  registry-pvc 现挂 ${_cur_sc}, 与当前派生 SC(${_want_sc})不符 → 迁移(删旧重建; registry 镜像数据将重新推送)"
-            # ⑤ 先 scale rs registry=0 并等 Pod 终止 —— PVC 被 Pod 挂着时 pvc-protection
-            #   finalizer 不会移除, delete 会卡 Terminating(旧写法 24×5s 过期后硬 apply
-            #   会在旧 claim 上覆盖 → 迁移失败)。
+            # ⑤ 先登记原副本数并 scale rs registry=0, 等 Pod 终止 —— PVC 被 Pod 挂着时
+            #   pvc-protection finalizer 不会移除, delete 会卡 Terminating(旧写法 24×5s
+            #   过期后硬 apply 会在旧 claim 上覆盖 → 迁移失败)。
+            #   ★ 原副本数要登记: 迁移后必须恢复(CodeRabbit 再审) —— 否则 rs 停在 0,
+            #   下方就绪等待永远等不到 registry pod(kubespray Reconcile 不在本次 run)。
+            _reg_prev_replicas="$(SSH "${K}" -n kube-system get rs registry -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
+            case "${_reg_prev_replicas}" in ''|*[!0-9]*) _reg_prev_replicas=1 ;; esac
             SSH "${K} -n kube-system scale rs registry --replicas=0 >/dev/null 2>&1" || true
             for _i in $(seq 1 36); do
                 _reg_pod="$(SSH "${K}" -n kube-system get pods -l kubespray-registry=local --no-headers 2>/dev/null | grep -cvE "Completed|Succeeded" || true)"
@@ -213,6 +217,11 @@ _ensure_registry_pvc() {
                 return 1
             fi
             _exists=""
+            # ★ 迁移成功后立即恢复原副本数(rs 已 scale 0; kubespray Reconcile 不在
+            #   --steps k8s_registry 的 run 内, 不恢复则就绪等待永等)。
+            SSH "${K} -n kube-system scale rs registry --replicas=${_reg_prev_replicas} >/dev/null 2>&1" \
+                && ok "  registry rs 副本已恢复(${_reg_prev_replicas}; 迁移后)" \
+                || warn "  registry rs 副本恢复失败(手动: kubectl -n kube-system scale rs registry --replicas=${_reg_prev_replicas})"
         fi
     fi
     [ -n "${_exists}" ] && return 0
