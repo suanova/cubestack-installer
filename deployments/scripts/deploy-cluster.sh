@@ -872,6 +872,23 @@ if base_redeploy_needs_fresh; then
     err "继续会清理节点上的旧集群(kubeadm reset)，现有工作负载与数据会丢失。"
     err "  · 确认要重装基座: 加 --fresh 重跑(清除断点状态并授权 reset)"
     err "  · 只想安装/修复组件: 用 --steps <组件>(计划里不含 k8s_deploy)"
+    # 目标版本树可用时做一次只读版本检查: 检测到同 line 新版本 → 提示 --upgrade-operator。
+    if _upg_dir="$(platform_release_modules_dir 2>/dev/null || true)"; then
+        _upg_rc=0
+        (
+            cd "${_upg_dir}" || exit 1
+            export CUBESTACK_PLATFORM_MODULES_DIR="${_upg_dir}"
+            export CLUSTER_CONF CLUSTER_DEFAULTS_CONF
+            export CUBESTACK_OFFLINE_ROOT="${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
+            export OFFLINE_FILES_ROOT
+            bash "${_upg_dir}/deploy.sh" --check-upgrade >/dev/null 2>&1
+        ) || _upg_rc=$?
+        if [ "${_upg_rc}" = "10" ]; then
+            err "  · 检测到可升级的新版本: 平台组件升级请用 --upgrade-operator(不动 K8s 基座)"
+            err "        sudo ./deploy-cluster.sh --upgrade-operator [--release <目标版本>] --yes"
+        fi
+        unset _upg_rc _upg_dir
+    fi
     exit 1
 fi
 notify_base_redeploy
