@@ -234,9 +234,30 @@ if [ -n "${_MIRROR}" ]; then
     done
 fi
 _SET_DRIVER=( --set "driver.usePrecompiled=true" --set "driver.version=${DRIVER_BRANCH}" )
-if [ "${NFD_ENABLED:-false}" = "true" ]; then
-    _SET_NFD=( --set "nfd.enabled=false" )
-    say "  检测到集群级 NFD(NFD_ENABLED=true): operator 内嵌 NFD 关闭(nfd.enabled=false)"
+# NFD 去重决策(CodeRabbit PR#222 修复): NFD_ENABLED=true 只代表**期望**, 关内嵌
+# NFD 前必须确认独立 NFD 实际在集群里且 Ready —— 存量集群 --steps nvidia_gpu
+# 单跑时 k8s_deploy 不重跑(load_config 新默认让 unset 变 true), 若独立 NFD 还
+# 没装, 双关 = 集群两种 NFD 都没有, 新节点缺 feature.node.kubernetes.io 标签
+# (driver DS 依赖)。探测失败/不存在 → 保持内嵌(fresh 全量部署时 k8s_deploy
+# 会先布独立 NFD, 正常路径不受影响)。
+_nfd_standalone_ready=0
+if [ "$(printf '%s' "${NFD_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+    for _ns_try in "${NFD_NAMESPACE:-nfd-operator}" "node-feature-discovery"; do
+        _nfd_ds="$( (SSH "${K}" -n "${_ns_try}" get ds --no-headers 2>/dev/null || true) \
+            | awk '/node-feature-discovery/ && $2>0 && $2==$4 {n++} END{print n+0}' )"
+        if [ "${_nfd_ds:-0}" -ge 1 ]; then
+            _nfd_standalone_ready=1
+            _NFD_STANDALONE_NS="${_ns_try}"
+            break
+        fi
+    done
+    if [ "${_nfd_standalone_ready}" = "1" ]; then
+        _SET_NFD=( --set "nfd.enabled=false" )
+        say "  集群级 NFD 已就绪(ns=${_NFD_STANDALONE_NS}): operator 内嵌 NFD 关闭(nfd.enabled=false)"
+    else
+        _SET_NFD=( --set "nfd.enabled=true" )
+        warn "  NFD_ENABLED=true 但独立 NFD 未就绪/不存在(--steps 单跑?) → 保持 operator 内嵌 NFD(避免双关后集群无 NFD)"
+    fi
 else
     _SET_NFD=( --set "nfd.enabled=true" )
 fi

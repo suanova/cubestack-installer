@@ -28,12 +28,14 @@
 #     ceph 分区 GUID 或分区名 / ceph-* LVM 卷)生成 CephCluster CR 的 per-node devices ——
 #     精确盘名而非正则, 避免误选; inuse(挂载/非 ceph 文件系统/非 ceph LVM/系统盘)与
 #     mixed(同盘既有 ceph 又有别的数据)一律不进 CR、不清理。
-#     显式 CEPH_DATA_DISKS 指定 + CEPH_WIPE_FORCE=true 时, 7a 标准清理才允许越过 inuse/mixed
+#     显式 CEPH_DATA_DISKS 指定(explicit)默认 --force 越过 inuse/mixed 护栏(CEPH_WIPE_FORCE=false 可关; auto 保持护栏)
 #     护栏(操作者确认盘上数据可销毁); 盘名支持裸名或 /dev/<name>, 尾部斜杠会自动规范化。
 #     VM 集群请确保 VM 附加数据盘(默认 3×200GB, VM_DATA_DISKS)。
 #   · 安全确认(需求 2): 应用 CR 前红底醒目列出"将使用的节点 + 各节点磁盘按类分组
-#     (空闲 / 上次 Ceph 占用 / 在用 / 混合)+ 判定证据", 并询问 **[Y/n](CEPH_CONFIRM_SLEEP 变量
-#     保留兼容: 默认 60→询问, 设 0 跳过)** 供人工 double-check; 直接回车/Y 才继续。
+#     (空闲 / 上次 Ceph 占用 / 在用 / 混合)+ 判定证据"。**交互终端必询问 [Y/n]**
+#     (2026-12-08 用户实测: 不被 --yes/ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
+#     擦盘高危闸门); 非交互环境按 CEPH_CONFIRM_SLEEP(默认 60→confirm_yes_no 自动继续,
+#     0→跳过)自动通过。
 #   · 节点准备: 每台存储节点加载并持久化 rbd 内核模块; 检查 lvm2 是否存在
 #     (由 OS 镜像/运维预装; installer 不安装 OS 包, 缺失直接失败)。
 #   · 离线镜像(需求 5): 版本树的 offline-files/kubespray/<版本>/images/,
@@ -652,17 +654,31 @@ done
 echo -e "\033[43m\033[30m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
 echo -e "\033[43m\033[30m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
 echo -e "\033[43m\033[30m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
-echo -e "\033[43m\033[30m   ③ 「在用盘/混合盘」默认不动(显式盘 + CEPH_WIPE_FORCE=true 才越过护栏) \033[0m"
+echo -e "\033[43m\033[30m   ③ 显式盘(explicit)默认 --force 越过护栏(CEPH_WIPE_FORCE=false 关); auto 保持护栏 \033[0m"
 echo -e "\033[43m\033[30m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
 echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
 echo -e "\033[43m\033[30m================================================================================\033[0m"
 echo ""
-if [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
-    say "请核对上方 Ceph 存储节点/裸盘(有误输入 n 中止; CEPH_CONFIRM_SLEEP=0 可跳过)..."
+if [ -t 0 ]; then
+    # ★ 交互终端: 擦盘高危确认不被 --yes/CUBESTACK_ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
+    #   横幅承诺了「直接回车/Y 继续 / 输入 n 中止」的人工闸门(2026-12-08 用户实测反馈:
+    #   CONFIRM_SLEEP=0 时横幅后无任何输入机会直接继续)。非交互环境才允许自动通过。
+    printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n] \033[0m'
+    if ! read -r _CONFIRM_ANS; then
+        err "未读取到确认输入(交互终端) → 中止"
+        exit 1
+    fi
+    case "$(printf '%s' "${_CONFIRM_ANS:-Y}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+        ""|y|yes|是) ok "    已确认, 继续部署" ;;
+        *) err "已取消部署(Ceph 存储节点/裸盘确认输入 n)"; err "  修正 cluster.conf 后重跑"; exit 1 ;;
+    esac
+    unset _CONFIRM_ANS
+elif [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
+    say "请核对上方 Ceph 存储节点/裸盘(有误中止; 非交互环境自动继续)..."
     confirm_yes_no "已核对上方 Ceph 存储节点/裸盘, 继续部署?" 1 \
         || { err "已取消部署(Ceph 存储节点/裸盘未确认)"; exit 1; }
 else
-    say "CEPH_CONFIRM_SLEEP=0, 跳过确认(请务必已人工核对上方节点/裸盘)"
+    say "CEPH_CONFIRM_SLEEP=0, 跳过确认(非交互环境; 请确保配置已人工核对)"
 fi
 
 # ---------------- 3.5) 让 master 节点可调度(默认) ----------------
@@ -1154,9 +1170,21 @@ else
             say "  7a) 标准清除上次 Ceph 占用的磁盘(停进程/解 LVM/dm/签名/分区表; tools/k8s/ceph-cleanup.sh)..."
             # --force 只允许作用于**显式指定**的盘(CEPH_DATA_DISKS 非空): 自动选盘在部署中途
             # 仍可能被 cleanup 重新分类为 inuse/mixed, 不应被该开关越过。
+            # ★ 默认力度(2026-12-08 用户口径): CEPH_DATA_DISK_POLICY=explicit 时**默认 --force** ——
+            #   操作者在 cluster.conf 逐盘列出 = 已确认数据可销毁, 不应再被分类护栏(GPFS 残留
+            #   分区等)整节点卡死(实测 master02/03 六盘全 explicit 却 0 擦除); 显式
+            #   CEPH_WIPE_FORCE=false 可关。auto 策略保持护栏(默认 false)。
             _CEPH_WIPE_FORCE_ON=0
-            case "$(printf '%s' "${CEPH_WIPE_FORCE:-false}" | tr '[:upper:]' '[:lower:]')" in
+            case "$(printf '%s' "${CEPH_WIPE_FORCE:-}" | tr '[:upper:]' '[:lower:]')" in
                 1|true|yes|on) _CEPH_WIPE_FORCE_ON=1 ;;
+                0|false|no|off) _CEPH_WIPE_FORCE_ON=0 ;;
+                "")
+                    if [ "$(printf '%s' "${CEPH_DATA_DISK_POLICY:-auto}" | tr '[:upper:]' '[:lower:]')" = "explicit" ]; then
+                        _CEPH_WIPE_FORCE_ON=1
+                        say "  显式盘策略(CEPH_DATA_DISK_POLICY=explicit)→ 默认 --force 越过分类护栏(CEPH_WIPE_FORCE=false 可关)"
+                    fi
+                    CEPH_WIPE_FORCE=$([ "${_CEPH_WIPE_FORCE_ON}" = "1" ] && echo true || echo false); export CEPH_WIPE_FORCE ;;
+                *) _CEPH_WIPE_FORCE_ON=0 ;;
             esac
             if [ "${_CEPH_WIPE_FORCE_ON}" = "1" ] && [ -z "${CEPH_DATA_DISKS:-}" ]; then
                 warn "  CEPH_WIPE_FORCE 已开启但 CEPH_DATA_DISKS 未显式配置 → 自动选盘不加 --force(仅显式盘允许越过护栏)"

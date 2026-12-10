@@ -11,6 +11,8 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: cephfs-ephemeral
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "__DEFAULT_SC_ANNOT_CEPHFS__"   # 占位: CEPHFS 启用(internal)时为 true(集群默认 SC), 否则 false; 03_ceph_csi.sh sed 替换
 provisioner: rook-ceph.cephfs.csi.ceph.com
 parameters:
   fsName: cephfs

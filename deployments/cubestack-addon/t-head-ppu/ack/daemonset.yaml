@@ -1,0 +1,109 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: ppu-device-plugin
+  namespace: thead-ppu
+  labels:
+    app.kubernetes.io/name: ppu-device-plugin
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: ppu-device-plugin
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: ppu-device-plugin
+    spec:
+      priorityClassName: system-node-critical
+      serviceAccountName: ppu-device-plugin
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+      terminationGracePeriodSeconds: 30
+      # Either the NFD-produced label (via NodeFeatureRule thead-ppu-presence,
+      # PCI vendor 1ded → thead.com/ppu.present) or the installer-managed
+      # fallback label. nodeSelectorTerms are ORed.
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: feature.node.kubernetes.io/pci-1ded.present
+                    operator: In
+                    values: ["true"]
+              - matchExpressions:
+                  - key: "@@FALLBACK_LABEL@@"
+                    operator: In
+                    values: ["true"]
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: ppu-device-plugin
+          image: "@@IMAGE@@"
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/bin/ppu-device-plugin
+          # Start with whole-card allocation. Add these only after the PoC
+          # passes and the node/KMD ABI is known to support them:
+          #   - --enable-cdi
+          #   - --enable-topology
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          securityContext:
+            privileged: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: dev
+              mountPath: /dev
+            # 2026-12-08 容器 c 实机(runc proc-safety): runc 禁止把 hostPath 挂进容器内
+            # /proc 子路径("cannot be mounted because it is inside /proc"), ACK 上游原样
+            # mountPath /proc/driver/alixpu 无法启动 → 挪到 /host/proc-driver-alixpu。
+            # 插件若只做拓扑/健康检查用该路径则不受影响; 写死路径报错时再引入 env/参数。
+            - name: proc-driver-alixpu
+              mountPath: /host/proc-driver-alixpu
+              readOnly: true
+            - name: sys
+              mountPath: /sys
+              readOnly: true
+            - name: device-plugins
+              mountPath: /var/lib/kubelet/device-plugins
+            - name: cdi
+              mountPath: /var/run/cdi
+      volumes:
+        - name: dev
+          hostPath:
+            path: /dev
+            type: Directory
+        - name: proc-driver-alixpu
+          hostPath:
+            path: /proc/driver/alixpu
+            type: Directory
+        - name: sys
+          hostPath:
+            path: /sys
+            type: Directory
+        - name: device-plugins
+          hostPath:
+            path: /var/lib/kubelet/device-plugins
+            type: Directory
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate

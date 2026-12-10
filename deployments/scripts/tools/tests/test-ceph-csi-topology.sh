@@ -9,6 +9,8 @@
 #   ④ 多节点: host / true / activeCount=2 / activeStandby=true / instances=2
 #   ⑤ SC 名称与默认标记不变(ceph-rbd-ephemeral 默认)
 #   ⑥ 渲染结果无未替换占位符
+#   ⑮ default SC 注解占位: internal manifest 按 _DEFAULT_SC 渲染(CEPHFS 启用→cephfs-ephemeral)
+#   ⑯ default 切换顺序安全: RBD 保持到 CephFS SC apply 成功才降级, 失败硬退出保 RBD default
 #
 # 用法: bash deployments/scripts/tools/tests/test-ceph-csi-topology.sh
 # ============================================================
@@ -273,5 +275,57 @@ out="$(run_align_partial 1 0 0 1 3)"
 chk_contains "size 失败 / min 读到 1 → 回填 3, 保留 min 1" "after 3/1" "${out}"
 out="$(run_align_partial 1 1 0 0 3)"
 chk_contains "两个都失败 → 按 3 OSD 回退 3/2" "after 3/2" "${out}"
+
+echo "== ⑮ default SC 注解占位(internal 静态 manifest 按 _DEFAULT_SC 渲染) =="
+chk_contains "rbd manifest 用占位符" '__DEFAULT_SC_ANNOT_RBD__' \
+    "$(cat "${ROOK_DIR}/rbd/02-storageclass-rbd.yaml")"
+chk_contains "cephfs manifest 用占位符" '__DEFAULT_SC_ANNOT_CEPHFS__' \
+    "$(cat "${ROOK_DIR}/cephfs/02-storageclass-cephfs.yaml")"
+chk_contains "cephfs-durable 无 default 注解" \
+    'name: cephfs-durable
+provisioner' "$(cat "${ROOK_DIR}/cephfs/02-storageclass-cephfs.yaml")"
+chk_contains "_ceph_yaml_file 替换 rbd 注解" '__DEFAULT_SC_ANNOT_RBD__' "$(cat "${CSI_MOD}")"
+chk_contains "_ceph_yaml_file 替换 cephfs 注解" '__DEFAULT_SC_ANNOT_CEPHFS__' "$(cat "${CSI_MOD}")"
+chk_contains "推导出注解落点变量" '_SC_ANNOT_CEPHFS="true"' "$(cat "${CSI_MOD}")"
+# CEPHFS 启用(默认 SC=cephfs-ephemeral): cephfs=true / rbd=false
+sc_cephfs_default="$( _SC_ANNOT_CEPHFS=true _SC_ANNOT_RBD=false \
+    render 3 2 host true 2 true 2 cephfs/02-storageclass-cephfs.yaml )"
+chk_contains "CEPHFS 默认: cephfs-ephemeral=true" 'name: cephfs-ephemeral
+  annotations:
+    storageclass.kubernetes.io/is-default-class: "true"' "${sc_cephfs_default}"
+chk_not_contains "CEPHFS 默认: cephfs 无 false 残留" 'is-default-class: "false"' "${sc_cephfs_default}"
+sc_rbd_nondflt="$( _SC_ANNOT_CEPHFS=true _SC_ANNOT_RBD=false \
+    render 3 2 host true 2 true 2 rbd/02-storageclass-rbd.yaml )"
+chk_contains "CEPHFS 默认: rbd-ephemeral=false" \
+    'storageclass.kubernetes.io/is-default-class: "false"' "${sc_rbd_nondflt}"
+chk_not_contains "CEPHFS 默认: rbd 无 true 残留" 'is-default-class: "true"' "${sc_rbd_nondflt}"
+# CEPHFS 关闭(默认 SC=ceph-rbd-ephemeral): rbd=true / cephfs=false
+sc_rbd_default="$( _SC_ANNOT_CEPHFS=false _SC_ANNOT_RBD=true \
+    render 3 2 host true 2 true 2 rbd/02-storageclass-rbd.yaml )"
+chk_contains "RBD 默认: rbd-ephemeral=true" \
+    'storageclass.kubernetes.io/is-default-class: "true"' "${sc_rbd_default}"
+chk_not_contains "RBD 默认: rbd 无 false 残留" 'is-default-class: "false"' "${sc_rbd_default}"
+sc_cephfs_nondflt="$( _SC_ANNOT_CEPHFS=false _SC_ANNOT_RBD=true \
+    render 3 2 host true 2 true 2 cephfs/02-storageclass-cephfs.yaml )"
+chk_contains "RBD 默认: cephfs-ephemeral=false" \
+    'storageclass.kubernetes.io/is-default-class: "false"' "${sc_cephfs_nondflt}"
+chk_not_contains "RBD 默认: cephfs 无 true 残留" 'is-default-class: "true"' "${sc_cephfs_nondflt}"
+chk_not_contains "渲染后无 default 注解占位残留" '__DEFAULT_SC_ANNOT' "${sc_cephfs_default}${sc_rbd_nondflt}"
+
+echo "== ⑯ default 切换顺序安全(CodeRabbit: RBD 保持到 CephFS SC apply 成功) =="
+chk_contains "推导: CEPHFS 目标时 RBD 仍先以 true 落地" \
+    'cephfs-ephemeral) _SC_ANNOT_CEPHFS="true";  _SC_ANNOT_RBD="true" ;;' "$(cat "${CSI_MOD}")"
+chk_contains "CephFS SC apply 失败 → 硬退出(保留 RBD default, 不存 done)" \
+    '|| { err "  CephFS 创建失败 —— 保留 ceph-rbd-ephemeral 为 default' "$(cat "${CSI_MOD}")"
+chk_contains "CephFS 失败退出码非 0(框架重试)" \
+    '修复后重跑本模块"; exit 1; }' "$(cat "${CSI_MOD}")"
+chk_contains "降级步骤: 仅在目标 default=cephfs-ephemeral 时执行" \
+    'if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ] && [ "${_SC_ANNOT_RBD}" = "true" ]; then' "$(cat "${CSI_MOD}")"
+chk_contains "降级动作: RBD 注解置 false 后重 apply rbd SC" \
+    '_SC_ANNOT_RBD="false"
+        apply_remote "$(_ceph_yaml_file rbd/02-storageclass-rbd.yaml)" "ceph-rbd-default-demote"' "$(cat "${CSI_MOD}")"
+chk_contains "降级失败 → 硬退出(双 default 收敛提示)" \
+    'RBD default 降级失败' "$(cat "${CSI_MOD}")"
+chk_not_contains "旧 warn 容忍路径已移除" '|| warn "  CephFS 创建失败"' "$(cat "${CSI_MOD}")"
 
 exit "${fail}"

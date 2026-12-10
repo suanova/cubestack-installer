@@ -179,10 +179,78 @@ init_remote_kubectl || exit 1
 _ensure_registry_pvc() {
     local _exists
     _exists="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
-    [ -n "${_exists}" ] && return 0
-    local _disk="${REGISTRY_DISK_SIZE:-30Gi}"
-    say "  registry-pvc 不存在(SC=${REGISTRY_STORAGE_CLASS:-local-path})→ 按当前后端重建(kubespray 模板同字段)..."
-    if SSH "${K} -n kube-system apply -f -" <<EOF
+    # ★ SC 迁移(2026-12-09 用户口径: 默认 ceph-rbd-durable): 存量 PVC 挂旧 SC
+    #   (ceph-block 等)时 storageClassName 不可变 → 删 PVC(+PV)按当前派生 SC 重建。
+    #   registry 数据本可重灌(push 重建), 且 Bound 旧卷随 PV Retain/Delete 策略处理。
+    #   显式保留旧数据: 手动备份后临时恢复旧 REGISTRY_STORAGE_CLASS。
+    if [ -n "${_exists}" ]; then
+        _cur_sc="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
+        _want_sc="${REGISTRY_STORAGE_CLASS:-local-path}"
+        if [ -n "${_cur_sc}" ] && [ "${_cur_sc}" != "${_want_sc}" ]; then
+            # ⑥ 目标 SC 必须先存在(不存在时删 Bound PVC → 新 PVC 永远 Pending)
+            _sc_exists="$(SSH "${K}" get sc "${_want_sc}" -o name 2>/dev/null || true)"
+            [ -n "${_sc_exists}" ] || { err "目标 SC ${_want_sc} 不存在, 无法迁移 registry-pvc(现挂 ${_cur_sc}); 先布 ceph_csi 或显式 REGISTRY_STORAGE_CLASS"; return 1; }
+            warn "  registry-pvc 现挂 ${_cur_sc}, 与当前派生 SC(${_want_sc})不符 → 迁移(删旧重建; registry 镜像数据将重新推送)"
+            # ⑤ 先登记原副本数并 scale rs registry=0, 等 Pod 终止 —— PVC 被 Pod 挂着时
+            #   pvc-protection finalizer 不会移除, delete 会卡 Terminating(旧写法 24×5s
+            #   过期后硬 apply 会在旧 claim 上覆盖 → 迁移失败)。
+            #   ★ 原副本数要登记: 迁移后必须恢复(CodeRabbit 再审) —— 否则 rs 停在 0,
+            #   下方就绪等待永远等不到 registry pod(kubespray Reconcile 不在本次 run)。
+            #   ★ 重试复用待恢复记录(CodeRabbit Major 2026-12-09): 上轮迁移失败且回滚
+            #   scale 也失败时, live rs 已停在 0 而 STATE_FILE 仍记着迁移前副本数 ——
+            #   重试再读 live 只会读到 0 并覆盖正确记录, 两条恢复路径(迁移成功尾部/
+            #   重建分支)都会恢复到 0 → registry 永不上线。故有待恢复记录(含 0 —— 零
+            #   可以是刻意的原状态)时直接复用; 仅无记录才读 live 并登记。
+            _reg_prev_replicas="$(get_state registry_prev_replicas || true)"
+            case "${_reg_prev_replicas}" in ''|*[!0-9]*) _reg_prev_replicas="" ;; esac
+            if [ -n "${_reg_prev_replicas}" ]; then
+                warn "  复用未完成的迁移恢复记录(registry_prev_replicas=${_reg_prev_replicas}; 不读 live, 防 scale 0 污染)"
+            else
+                _reg_prev_replicas="$(SSH "${K}" -n kube-system get rs registry -o jsonpath='{.spec.replicas}' 2>/dev/null || true)"
+                case "${_reg_prev_replicas}" in ''|*[!0-9]*) _reg_prev_replicas=1 ;; esac
+            fi
+            # ★ 持久化到 STATE_FILE(CodeRabbit 再审): 迁移失败中止/重试路径(PVC 已删,
+            #   迁移块被绕过)也要能恢复副本数 —— 只存当前 shell 会在 return 1 后丢失,
+            #   rs 永远停在 0 → 就绪等待永等。由 PVC 就位后的共享恢复路径读取并清除
+            #   (scale 成功才清除)。
+            save_state registry_prev_replicas "${_reg_prev_replicas}"
+            SSH "${K} -n kube-system scale rs registry --replicas=0 >/dev/null 2>&1" || true
+            for _i in $(seq 1 36); do
+                _reg_pod="$(SSH "${K}" -n kube-system get pods -l kubespray-registry=local --no-headers 2>/dev/null | grep -cvE "Completed|Succeeded" || true)"
+                [ "${_reg_pod:-0}" -eq 0 ] && break
+                sleep 5
+            done
+            SSH "${K} -n kube-system delete pvc registry-pvc --wait=false >/dev/null 2>&1" || true
+            _pvc_uid_left=""
+            for _i in $(seq 1 24); do
+                _pvc_uid_left="$(SSH "${K}" -n kube-system get pvc registry-pvc --no-headers 2>/dev/null || true)"
+                [ -z "${_pvc_uid_left}" ] && break
+                sleep 5
+            done
+            if [ -n "${_pvc_uid_left}" ]; then
+                # ★ 失败回滚: 旧 PVC 仍在( Terminating/残留), rs 恢复原副本数让 registry
+                #   回到迁移前状态 —— 留在 0 会让 registry 永久离线(STATE_FILE 标记保留,
+                #   重跑本模块时由迁移块复用或共享恢复路径恢复)。
+                SSH "${K} -n kube-system scale rs registry --replicas=${_reg_prev_replicas} >/dev/null 2>&1" \
+                    && warn "  已回滚: registry rs 副本恢复(${_reg_prev_replicas}; 旧 PVC 挂原 SC)" \
+                    || warn "  registry rs 副本恢复失败(手动: kubectl -n kube-system scale rs registry --replicas=${_reg_prev_replicas})"
+                err "  registry-pvc 120s 未消失(pvc-protection/挂载残留) → 中止迁移"
+                err "  处置: 确认 Pod 已停后手动删除 PVC, 再重跑 --steps k8s_registry"
+                return 1
+            fi
+            _exists=""
+            # ★ 迁移成功后的副本恢复统一交给下方共享恢复路径(PVC 重建就位后 scale 回
+            #   并清记录; apply 失败时记录保留, 重跑续恢复)。
+        fi
+    fi
+    # ★ 存量 PVC(SC 匹配)不再提前 return 0 绕过恢复(CodeRabbit Major 2026-12-09):
+    #   上轮"重建 PVC 成功后中断 / 恢复 scale 失败"会留下待恢复记录与 rs=0 —— 下次
+    #   运行 PVC 已存在且 SC 匹配, 旧早退把恢复整个绕过 → registry 永不上线。
+    #   存量匹配与新建两条路径统一落到下方共享恢复点。
+    if [ -z "${_exists}" ]; then
+        local _disk="${REGISTRY_DISK_SIZE:-30Gi}"
+        say "  registry-pvc 不存在(SC=${REGISTRY_STORAGE_CLASS:-local-path})→ 按当前后端重建(kubespray 模板同字段)..."
+        if SSH "${K} -n kube-system apply -f -" <<EOF
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -199,10 +267,27 @@ spec:
     requests:
       storage: ${_disk}
 EOF
-    then
-        ok "  registry-pvc 已重建(${REGISTRY_STORAGE_CLASS:-local-path}, ${_disk})"
-    else
-        warn "  registry-pvc 重建失败(registry pod 将 Pending; 手动: kubectl -n kube-system apply 上方 PVC)"
+        then
+            ok "  registry-pvc 已重建(${REGISTRY_STORAGE_CLASS:-local-path}, ${_disk})"
+        else
+            warn "  registry-pvc 重建失败(registry pod 将 Pending; 手动: kubectl -n kube-system apply 上方 PVC)"
+            # PVC 未建成不恢复副本(起了 pod 也无卷可挂); 待恢复记录保留, 重跑本模块续做
+            return 0
+        fi
+    fi
+    # ★ 共享恢复路径(PVC 已就位: 新建成功或存量 SC 匹配; CodeRabbit Major 2026-12-09):
+    #   从 STATE_FILE 读上轮登记的副本数并 scale 回(含 0 —— 零可以是刻意的原状态)。
+    #   **scale 成功才清除标记**: 失败保留, 下轮重跑续恢复 —— 否则瞬时 scale 失败会
+    #   把记录清掉、rs 永久停在 0(与迁移块的重试复用互补, 构成完整的恢复闭环)。
+    _prev="$(get_state registry_prev_replicas || true)"
+    case "${_prev}" in ''|*[!0-9]*) _prev="" ;; esac
+    if [ -n "${_prev}" ]; then
+        if SSH "${K} -n kube-system scale rs registry --replicas=${_prev} >/dev/null 2>&1"; then
+            ok "  registry rs 副本已恢复(${_prev}; 自 STATE_FILE)"
+            save_state registry_prev_replicas ""
+        else
+            warn "  registry rs 副本恢复失败(手动: kubectl -n kube-system scale rs registry --replicas=${_prev}); 保留待恢复记录, 重跑本模块续恢复"
+        fi
     fi
 }
 # 调用点在下方 SC 预检之后(顺序见函数注释: SC 缺失时先失败, 不创建指向缺失 SC 的 PVC)。

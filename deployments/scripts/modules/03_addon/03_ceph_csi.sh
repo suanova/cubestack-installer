@@ -85,6 +85,38 @@ CEPH_NAMESPACE="${CEPH_NAMESPACE:-rook-ceph}"
 CEPH_POOL_REPLICAS="${CEPH_POOL_REPLICAS:-3}"
 CEPH_POOL_MIN_SIZE="${CEPH_POOL_MIN_SIZE:-2}"
 CEPHFS_ENABLED="${CEPHFS_ENABLED:-false}"
+# 默认 StorageClass(2026-12-09 用户口径): 按各路径**实际创建 cephfs SC 的条件**判定
+#   (CodeRabbit 再审: 只看 CEPHFS_ENABLED 会让 external RBD-only 把注解指向不存在的
+#   cephfs-ephemeral —— 该类在 CEPHFS_FS/官方字段为空时被跳过):
+#   · internal: CEPHFS_ENABLED=true(内部路径由本开关创建 fs+cephfs SC);
+#   · external 官方导入: CEPHFS_FS_NAME + CEPHFS_POOL_NAME 都非空(line 747 条件);
+#   · external 手动: CEPHFS_FS + CEPHFS_DATA_POOL 都非空(line 1016 条件)。
+#   其余 → 回落 ceph-rbd-ephemeral。default 注解在下方 SC 生成时按 ${_DEFAULT_SC} 展开。
+_DEFAULT_SC="ceph-rbd-ephemeral"
+case "$(printf '%s' "${CEPHFS_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+    true|1|yes|on)
+        if [ "${CEPH_MODE:-internal}" = "external" ]; then
+            if { [ -n "${CEPHFS_FS_NAME:-}" ] && [ -n "${CEPHFS_POOL_NAME:-}" ]; } \
+               || { [ -n "${CEPHFS_FS:-}" ] && [ -n "${CEPHFS_DATA_POOL:-}" ]; }; then
+                _DEFAULT_SC="cephfs-ephemeral"
+            fi
+        else
+            _DEFAULT_SC="cephfs-ephemeral"
+        fi
+        ;;
+esac
+# default 注解落点(internal 静态 manifest 占位符 __DEFAULT_SC_ANNOT_RBD__/__CEPHFS__;
+# 2026-12-10 修复: internal 路径的 6 个 SC 经 _ceph_yaml_file 渲染, 之前占位缺失导致
+# default 恒落 ceph-rbd-ephemeral(31f1ce8 只接了 external heredoc)。占位值恒显式
+# true/false —— apply 三方合并会把存量集群的旧注解(true/缺省)一并收敛到本推导)。
+# ★ CodeRabbit(2026-12-10, 顺序安全): RBD 恒先以 true 落地(与 31f1ce8 前行为一致) ——
+#   若先给 RBD 置 false 而 CephFS SC apply 失败(仅 warn 会存 done), 集群将无 default SC。
+#   现在 RBD 保持 default 直到 [3/4] CephFS SC apply 成功, 成功后才降级 RBD(demote 步骤);
+#   CephFS apply 失败则模块硬退出 → 框架不保存 done, 重跑自动重试, RBD default 全程保留。
+case "${_DEFAULT_SC}" in
+    cephfs-ephemeral) _SC_ANNOT_CEPHFS="true";  _SC_ANNOT_RBD="true" ;;
+    *)                _SC_ANNOT_CEPHFS="false"; _SC_ANNOT_RBD="true" ;;
+esac
 CEPH_RGW_ENABLED="${CEPH_RGW_ENABLED:-false}"
 # 存储节点标签(与 02_ceph 模块同源: CEPH_NODE_LABEL, 默认 ceph-storage=rook-ceph)。
 # 用途: MDS / RGW 的 placement 里要写 nodeAffinity —— 它们是**存储守护进程**, 必须和
@@ -278,6 +310,8 @@ _ceph_yaml_file() {   # <subdir/file.yaml> [<file2.yaml>...] → 各文件变量
             -e "s|__MDS_ACTIVE_COUNT__|${CEPH_EFF_MDS_ACTIVE_COUNT:-2}|g" \
             -e "s|__MDS_ACTIVE_STANDBY__|${CEPH_EFF_MDS_ACTIVE_STANDBY:-true}|g" \
             -e "s|__RGW_INSTANCES__|${CEPH_EFF_RGW_INSTANCES:-2}|g" \
+            -e "s|__DEFAULT_SC_ANNOT_RBD__|${_SC_ANNOT_RBD:-false}|g" \
+            -e "s|__DEFAULT_SC_ANNOT_CEPHFS__|${_SC_ANNOT_CEPHFS:-false}|g" \
             -e "s|__STORAGE_LABEL_KEY__|${_CEPH_SL_KEY}|g" \
             -e "s|__STORAGE_LABEL_VALUE__|${_CEPH_SL_VAL}|g" "${base}/${f}")"$'\n---\n'
     done
@@ -685,6 +719,15 @@ spec:
 RBD
     }
     say "  官方路径 StorageClass(与提供方一致, 6 个): ceph-block / ceph-rbd-ephemeral(默认) / -immediate / -durable ..."
+    # default 注解(按 _DEFAULT_SC 落点): cephfs-ephemeral 启用时有注解, rbd 无;
+    # CephFS 未启用时反过来(注解挂回 rbd-ephemeral)。空串展开 = 无该行。
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ]; then
+        _DEFAULT_SC_ANNOT_EXT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_RBD=""
+    else
+        _DEFAULT_SC_ANNOT_EXT=""
+        _DEFAULT_SC_ANNOT_RBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+    fi
     _EXT_SC_YAML="apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
@@ -700,9 +743,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-  annotations:
-    storageclass.kubernetes.io/is-default-class: \"true\"
-provisioner: ${CEPH_NAMESPACE}.rbd.csi.ceph.com
+${_DEFAULT_SC_ANNOT_RBD}provisioner: ${CEPH_NAMESPACE}.rbd.csi.ceph.com
 parameters:
 $(_ext_official_rbd_params)
 reclaimPolicy: Delete
@@ -737,7 +778,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: cephfs-ephemeral
-provisioner: ${CEPH_NAMESPACE}.cephfs.csi.ceph.com
+${_DEFAULT_SC_ANNOT_EXT}provisioner: ${CEPH_NAMESPACE}.cephfs.csi.ceph.com
 parameters:
   clusterID: ${CEPH_NAMESPACE}
   fsName: ${CEPHFS_FS_NAME}
@@ -1022,6 +1063,13 @@ if [ "${_CEPH_EXTERNAL}" = "1" ]; then
 RBD
     }
     # 构造完整 YAML(CephConnection + RBD/CephFS secret + 6 个 SC)
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ]; then
+        _DEFAULT_SC_ANNOT_INT=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+        _DEFAULT_SC_ANNOT_IRBD=""
+    else
+        _DEFAULT_SC_ANNOT_INT=""
+        _DEFAULT_SC_ANNOT_IRBD=$'  annotations:\n    storageclass.kubernetes.io/is-default-class: "true"\n'
+    fi
     _EXT_YAML="apiVersion: csi.ceph.io/v1
 kind: CephConnection
 metadata:
@@ -1082,9 +1130,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
-  annotations:
-    storageclass.kubernetes.io/is-default-class: \"true\"
-provisioner: rook-ceph.rbd.csi.ceph.com
+${_DEFAULT_SC_ANNOT_IRBD}provisioner: rook-ceph.rbd.csi.ceph.com
 parameters:
 $(_rbd_params)
 reclaimPolicy: Delete
@@ -1155,7 +1201,7 @@ apiVersion: storage.k8s.io/v1
 kind: StorageClass
 metadata:
   name: cephfs-ephemeral
-provisioner: rook-ceph.cephfs.csi.ceph.com
+${_DEFAULT_SC_ANNOT_INT}provisioner: rook-ceph.cephfs.csi.ceph.com
 parameters:
   fsName: ${_CEPHFS_FS}
   pool: ${_CEPHFS_DATA_POOL}
@@ -1284,8 +1330,20 @@ fi
 # 可选项: CephFS(metadata/data 池 + MDS + cephfs-ephemeral/cephfs-durable SC) —— 仅集群内模式(外部 Ceph 由外部集群提供 CephFS)
 if [ "${_CEPH_EXTERNAL}" = "0" ] && [ "${CEPHFS_ENABLED}" = "true" ]; then
     say "[3/4] 创建 CephFilesystem + cephfs StorageClass..."
+    # ★ CodeRabbit(2026-12-10): CephFS SC apply 失败必须硬退出 —— 此时 RBD 仍是 default
+    #   ([2/4] 以 true 落地), 集群不会出现"无 default SC"窗口; warn-继续会让框架存 done,
+    #   后续 PVC(未显式 storageClassName)永久 Pending。
     apply_remote "$(_ceph_yaml_file cephfs/01-cephfilesystem.yaml cephfs/02-storageclass-cephfs.yaml)" "cephfs" \
-        && ok "  CephFilesystem cephfs + StorageClass cephfs-ephemeral/cephfs-durable 已创建(等 MDS Running)" || warn "  CephFS 创建失败"
+        && ok "  CephFilesystem cephfs + StorageClass cephfs-ephemeral/cephfs-durable 已创建(等 MDS Running)" \
+        || { err "  CephFS 创建失败 —— 保留 ceph-rbd-ephemeral 为 default(无 default SC 窗口防护); 修复后重跑本模块"; exit 1; }
+    # ★ RBD default 降级仅在 CephFS SC 落地成功后执行: 重跑场景 [2/4] 已把 RBD 重新置 true,
+    #   此处收敛回 false(瞬态双 default 由本步收敛; 失败则硬退出提示重跑)。
+    if [ "${_DEFAULT_SC}" = "cephfs-ephemeral" ] && [ "${_SC_ANNOT_RBD}" = "true" ]; then
+        _SC_ANNOT_RBD="false"
+        apply_remote "$(_ceph_yaml_file rbd/02-storageclass-rbd.yaml)" "ceph-rbd-default-demote" \
+            && ok "  ceph-rbd-ephemeral default 注解已降级(default 移交 cephfs-ephemeral)" \
+            || { err "  RBD default 降级失败(cephfs-ephemeral 与 ceph-rbd-ephemeral 同时带 default 注解); 重跑本模块收敛"; exit 1; }
+    fi
     # ★ CephFilesystemSubVolumeGroup: ephemeral(工作区)/ durable(平台共享)(§9.1)
     apply_remote "$(_ceph_yaml_file cephfs/03-subvolumegroups.yaml)" "cephfs-svgroups" \
         && ok "  CephFS subvolume groups ephemeral/durable 已创建(工作区/平台共享划分)" || warn "  CephFS subvolume groups 创建失败"

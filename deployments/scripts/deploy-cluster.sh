@@ -989,12 +989,26 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
             fi
         fi
 
-        if [ "${_ceph_cs}" -gt 0 ] 2>/dev/null; then
-            say "Ceph 已启用: 请核对上方节点/裸盘(有误输入 n 中止; CEPH_CONFIRM_SLEEP=0 可跳过)..."
+        if [ -t 0 ]; then
+            # ★ 交互终端: 擦盘高危确认不被 CEPH_CONFIRM_SLEEP=0 豁免(2026-12-08 用户口径) ——
+            #   横幅承诺「有误请输入 n 中止」的人工闸门必须兑现; --yes/ASSUME_YES 下游
+            #   confirm_yes_no 已有非交互短路, 此处只管「交互但 CONFIRM_SLEEP=0」的场景。
+            printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n] \033[0m'
+            if ! read -r _ceph_ans; then
+                err "未读取到确认输入(交互终端) → 中止"
+                exit 1
+            fi
+            case "$(printf '%s' "${_ceph_ans:-Y}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
+                ""|y|yes|是) ok "    已确认, 继续部署" ;;
+                *) err "已取消部署(Ceph 存储节点/裸盘确认输入 n)"; err "  修正 deployments/config/cluster.conf 后重跑"; exit 1 ;;
+            esac
+            unset _ceph_ans
+        elif [ "${_ceph_cs}" -gt 0 ] 2>/dev/null; then
+            say "Ceph 已启用: 请核对上方节点/裸盘(非交互环境自动继续)..."
             confirm_yes_no "已核对上方 Ceph 存储节点/裸盘, 继续部署?" 1 \
                 || { err "已取消部署(Ceph 存储节点/裸盘未确认)"; exit 1; }
         else
-            say "CEPH_CONFIRM_SLEEP=0, 跳过确认(请务必已人工核对上方节点/裸盘)"
+            say "CEPH_CONFIRM_SLEEP=0, 跳过确认(非交互环境; 请确保配置已人工核对)"
         fi
 
         # 已有 CephCluster 且显式允许销毁 → 覆盖 k8s 前卸载旧 Ceph(OSD 数据销毁)

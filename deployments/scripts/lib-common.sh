@@ -1269,6 +1269,21 @@ load_config() {
     esac
     unset _nv_eff
     export NVIDIA_GPU_OPERATOR_ENABLED
+    # NFD / T-Head PPU 开关默认生效化(CodeRabbit PR#222): 声明在 cluster.conf.example,
+    # 但 load_config 不读 example —— 存量 cluster.conf 未写这两个变量时会回退内置语义
+    # (PPU 关/NFD 关), 与文档宣称的默认相反。此处把默认值写进环境(true 归一),
+    # 显式 false/0/no/off 的覆盖仍优先(cluster.conf 已先 source, 在此之前已被赋值)。
+    for _pair in "NFD_ENABLED:true" "T_HEAD_PPU_ENABLED:true" "T_HEAD_PPU_EXPORTER_ENABLED:true"; do
+        _k="${_pair%%:*}"; _d="${_pair##*:}"
+        _v="$(eval "printf '%s' \"\${${_k}:-${_d}}\"")"
+        _v="${_v//[[:space:]]/}"
+        case "${_v,,}" in
+            true|1|yes|on) printf -v "${_k}" '%s' "true" ;;
+            *)             printf -v "${_k}" '%s' "false" ;;
+        esac
+        export "${_k}"
+    done
+    unset _pair _k _d _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -1610,14 +1625,21 @@ load_config() {
     # ★ CEPH_FALLBACK_TO_LOCALPATH 条件不足回退时, deploy-cluster.sh 预检把本次运行 CEPH_MODE 置 none
     #   → 此处自然走 local-path 分支, 无需额外逻辑。检测函数见 ceph_installable_check(下方)。
     if [ "${CEPH_MODE}" != "none" ]; then
-        # 仅当 cluster.conf 显式写了冲突值时提醒(默认值 local-path/true 不算冲突, 避免每次 run 刷屏)
-        if grep -qE '^[[:space:]]*REGISTRY_STORAGE_CLASS=.*(local-path)' "${CLUSTER_CONF}" 2>/dev/null; then
-            warn "CEPH_MODE=${CEPH_MODE} → REGISTRY_STORAGE_CLASS 强制 ceph-block(local-path 被替代)"
+        # registry 后端默认(2026-12-09 用户口径): CEPH 场景默认 **ceph-rbd-durable**
+        # (Retain; 原 ceph-block 为 Delete)。cluster.conf 显式写了 REGISTRY_STORAGE_CLASS
+        # → 尊重用户值; 显式写了 local-path → 保留旧强制覆盖(local-path 与 ceph 不并存,
+        # PVC 会 Pending)。
+        if grep -qE '^[[:space:]]*REGISTRY_STORAGE_CLASS=.*local-path' "${CLUSTER_CONF}" 2>/dev/null; then
+            warn "CEPH_MODE=${CEPH_MODE} → REGISTRY_STORAGE_CLASS 强制 ceph-rbd-durable(local-path 被替代)"
+            REGISTRY_STORAGE_CLASS="ceph-rbd-durable"
+        elif ! grep -qE '^[[:space:]]*REGISTRY_STORAGE_CLASS=' "${CLUSTER_CONF}" 2>/dev/null; then
+            # ⚠ 走 stderr: say 是 stdout, 会污染下游 stdout 消费者(teardown --list --raw 实测)
+            echo "registry 后端未显式指定 → 默认 ceph-rbd-durable(Retain)" >&2
+            REGISTRY_STORAGE_CLASS="ceph-rbd-durable"
         fi
         if grep -qE '^[[:space:]]*LOCAL_PATH_ENABLED=(true|1|yes|on)' "${CLUSTER_CONF}" 2>/dev/null; then
             warn "CEPH_MODE=${CEPH_MODE} → LOCAL_PATH_ENABLED 强制 false(local-path 与 ceph 二选一, 不再安装 local-path)"
         fi
-        REGISTRY_STORAGE_CLASS="ceph-block"
         LOCAL_PATH_ENABLED="false"
     else
         LOCAL_PATH_ENABLED="${LOCAL_PATH_ENABLED:-true}"

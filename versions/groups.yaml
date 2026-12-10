@@ -35,6 +35,10 @@ groups:
     description: MetaX GPU Operator images
     consumer: metax_gpu
     kind: image
+  t-head-ppu:
+    description: T-Head PPU device-plugin images (official ACK)
+    consumer: t_head_ppu
+    kind: image
   k8s:
     description: kubespray tree and k8s binaries
     consumer: k8s

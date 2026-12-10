@@ -71,7 +71,7 @@ out="$( ( set +u
     source "${REPO_ROOT}/deployments/scripts/lib-common.sh" >/dev/null 2>&1
     load_config >/dev/null 2>&1
     printf '%s|%s|%s\n' "${CEPH_MODE}" "${REGISTRY_STORAGE_CLASS}" "${LOCAL_PATH_ENABLED}" ) )"
-chk "external → ceph-block + local-path off" "${out}" "external|ceph-block|false"
+chk "external → ceph-rbd-durable + local-path off" "${out}" "external|ceph-rbd-durable|false"
 
 echo "== ⑧ 默认 CEPH_MODE=internal(未写任何 Ceph 开关) =="
 printf 'NODES=()\n' > "${tmp}/default.conf"
@@ -81,7 +81,7 @@ out="$( ( set +u
     source "${REPO_ROOT}/deployments/scripts/lib-common.sh" >/dev/null 2>&1
     load_config >/dev/null 2>&1
     printf '%s|%s|%s\n' "${CEPH_MODE}" "${REGISTRY_STORAGE_CLASS}" "${LOCAL_PATH_ENABLED}" ) )"
-chk "默认 internal → ceph-block + local-path off" "${out}" "internal|ceph-block|false"
+chk "默认 internal → ceph-rbd-durable + local-path off" "${out}" "internal|ceph-rbd-durable|false"
 
 echo "== ⑨ legacy false/false + 无 CEPH_MODE → none + local-path(registry 默认在模式解析后派生) =="
 printf 'NODES=()\nCEPH_ENABLED=false\nCEPH_CSI_ENABLED=false\n' > "${tmp}/legacy-off.conf"

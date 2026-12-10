@@ -11,7 +11,7 @@ kind: StorageClass
 metadata:
   name: ceph-rbd-ephemeral
   annotations:
-    storageclass.kubernetes.io/is-default-class: "true"   # 默认 SC: 未显式指定 SC 的 PVC 走本 SC
+    storageclass.kubernetes.io/is-default-class: "__DEFAULT_SC_ANNOT_RBD__"   # 占位: _DEFAULT_SC=cephfs-ephemeral(CEPHFS 启用)时为 false, 否则 true; 03_ceph_csi.sh sed 替换
 provisioner: rook-ceph.rbd.csi.ceph.com
 parameters:
   pool: rbd-pool
