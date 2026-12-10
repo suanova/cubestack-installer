@@ -150,7 +150,8 @@ echo "== ⑩ --steps 精确隔离: 只跑指定组件, 不连带默认启用的 
 # 回归(2026-12-10 实机): platform_modules 是 DEFAULT:1 且无 TOGGLE 的 addon 模块,
 #   精确模式曾把它当作"默认启用模块"保留, 导致 --steps t_head_ppu 同时调用私有平台
 #   安装器(push dev-lab/llm-image)。--steps 的语义是"指定组件 + 非基座依赖"。
-for _comp in t_head_ppu t_head_ppu_exporter; do
+# 2026-12-10: exporter 已并入 t_head_ppu(device plugin)模块, 不再有独立步骤。
+for _comp in t_head_ppu; do
     out="$(run_deploy --steps "${_comp}" --list)"
     chk_plan_module "--steps ${_comp} 计划含自身" "${out}" "${_comp}"
     for _unexpected in platform_modules k8s_deploy k8s_registry metallb local_path; do
@@ -159,6 +160,9 @@ for _comp in t_head_ppu t_head_ppu_exporter; do
 done
 out="$(run_deploy --steps t_head_ppu --list)"
 chk_plan_module "--steps t_head_ppu 含运行时依赖 t_head_ppu_runtime" "${out}" "t_head_ppu_runtime"
+out="$(run_deploy --steps t_head_ppu_exporter --list)"
+chk_plan_module "旧 t_head_ppu_exporter 作为别名映射到合并后的 t_head_ppu" "${out}" "t_head_ppu"
+chk_plan_module "旧 t_head_ppu_exporter 别名不连带 platform_modules" "${out}" "platform_modules" 0
 out="$(run_deploy --steps platform_modules --list)"
 chk_plan_module "--steps platform_modules 显式指定仍可单独调度" "${out}" "platform_modules"
 

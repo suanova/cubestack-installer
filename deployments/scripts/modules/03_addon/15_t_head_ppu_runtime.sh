@@ -190,7 +190,7 @@ for _line in "${NODES[@]:-}"; do
     _user="$(ssh_user_for_ip "${NODE_IP}")"
     _state="$(_node_is_ppu "${NODE_IP}" "${_user}")"
     # ★ 探测失败(unknown)≠ 确认无卡(no)(CodeRabbit 再审): SSH 抖动会把"可能有卡"
-    #   误判成"确认无卡" → 16/17 被跳过。unknown 先重试 2 次, 仍未知则计 UNKNOWN
+    #   误判成"确认无卡" → 16 被跳过。unknown 先重试 2 次, 仍未知则计 UNKNOWN
     #   (FOUND=0 且 UNKNOWN>0 时 fail 而非记"无卡跳过")。
     if [ "${_state}" = "unknown" ]; then
         for _retry in 1 2; do
@@ -289,22 +289,21 @@ for _line in "${NODES[@]:-}"; do
     fi
 done
 
-# 探测到卡 → 清除历史跳过标记(防上轮无卡写入的 true 残留, 让本轮 16/17 误跳)
+# 探测到卡 → 清除历史跳过标记(防上轮无卡写入的 true 残留, 让本轮 16 误跳)
 save_state t_head_ppu_no_device ""
-# ★ 同步失效 16/17 的 done 记录(CodeRabbit 再审): 16/17 是 REPEAT:0 —— 上轮
+# ★ 同步失效 16 的 done 记录(CodeRabbit 再审): 16 是 REPEAT:0 —— 上轮
 #   "无卡跳过"也被 run_module 存成 done; 本轮探测到卡时若不清除, 调度器在脚本
 #   启动前就把它们跳过(670-672), PPU 硬件后装/插卡场景永远装不上。失效后本轮
-#   16/17 会真正执行(全量部署正常路径); 已装好的集群重跑也无害(apply 幂等)。
+#   16 会真正执行(全量部署正常路径); 已装好的集群重跑也无害(apply 幂等)。
 #   ★ API 口径(CodeRabbit Major 2026-12-09): 模块进程只 source lib-common.sh,
 #   没有 lib-module 侧的 module_get_state —— 旧写法两处调用都 command-not-found,
 #   条件恒 false, 失效从未生效过; 改用语义相同的 get_state。失效用**按键覆盖写**
 #   (save_state <key> "" → get_state 变空, 调度器 670 的 =done 判定不再命中),
 #   不能用整文件清除 —— clear_state 无视参数 rm 掉整个 STATE_FILE, 会把其他
 #   模块的断点记录全部抹掉。
-if [ "$(get_state t_head_ppu)" = "done" ] || [ "$(get_state t_head_ppu_exporter)" = "done" ]; then
+if [ "$(get_state t_head_ppu)" = "done" ]; then
     save_state t_head_ppu ""
-    save_state t_head_ppu_exporter ""
-    ok "PPU 模块链存在完成记录 → 已失效 t_head_ppu/t_head_ppu_exporter 的完成记录(本轮按探测结果重新部署)"
+    ok "PPU 模块链存在完成记录 → 已失效 t_head_ppu 的完成记录(本轮按探测结果重新部署)"
 fi
 
 if [ "${FOUND}" -eq 0 ]; then
@@ -312,7 +311,7 @@ if [ "${FOUND}" -eq 0 ]; then
     #   a) 显式 T_HEAD_PPU_NODES 选了设备节点却探测失败 → **fail-fast**(用户意图明确)
     #   b) 显式 T_HEAD_PPU_ALLOW_NO_DEVICE=true → 原空跑放行
     #   c) 自动发现(未选节点)无卡 → 默认链仍调度本模块(T_HEAD_PPU_ENABLED 默认 true),
-    #      **跳过写标记**,16/17 读标记同步跳过 —— 非 PPU 机型(CPU/NVIDIA/沐曦 only)的
+    #      **跳过写标记**,16 读标记同步跳过 —— 非 PPU 机型(CPU/NVIDIA/沐曦 only)的
     #      全量部署不因 PPU 探测空跑而中断。
     if [ -n "${T_HEAD_PPU_NODES:-}" ]; then
         err "显式 T_HEAD_PPU_NODES 已指定但全部节点未探测到 PPU 卡(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无) → 中止"
@@ -324,19 +323,19 @@ if [ "${FOUND}" -eq 0 ]; then
     #   ★ 逃生口先于失败(CodeRabbit Major 2026-12-09): T_HEAD_PPU_ALLOW_NO_DEVICE=true
     #   是明示的"允许无卡空跑"开关(此前只在文案里宣传、代码从未消费) —— 用户确认
     #   无卡/接受空跑时不因 SSH 抖动卡死部署: 按"确认无卡"同款收尾(写无卡标记,
-    #   16/17 读标记同步跳过; 后续插卡重跑本模块即恢复探测并失效 16/17 的 done)。
+    #   16 读标记同步跳过; 后续插卡重跑本模块即恢复探测并失效 16 的 done)。
     #   flag=false 维持 fail-fast 不变。
     if [ "${UNKNOWN}" -gt 0 ]; then
         if [ "${ALLOW_NO_DEVICE}" = "true" ]; then
-            warn "探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown(${UNKNOWN_HOSTS}), 但 T_HEAD_PPU_ALLOW_NO_DEVICE=true → 放行(写无卡标记, 16/17 同步跳过; 修复 SSH 后重跑本模块可恢复探测)"
+            warn "探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown(${UNKNOWN_HOSTS}), 但 T_HEAD_PPU_ALLOW_NO_DEVICE=true → 放行(写无卡标记, 16 同步跳过; 修复 SSH 后重跑本模块可恢复探测)"
             save_state t_head_ppu_no_device "true"
             exit 0
         fi
-        err "探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown(${UNKNOWN_HOSTS}), 无法确认是否有 PPU 卡 → 中止(不写无卡标记, 防误跳 16/17)"
+        err "探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown(${UNKNOWN_HOSTS}), 无法确认是否有 PPU 卡 → 中止(不写无卡标记, 防误跳 16)"
         err "  处置: 修复节点网络/SSH 后重跑 --steps t_head_ppu_runtime; 确认无 PPU 卡可设 T_HEAD_PPU_ALLOW_NO_DEVICE=true 跳过"
         exit 1
     fi
-    warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无; 全部候选探测确认 no) → 跳过 PPU 模块链(16/17 同步跳过; 显式 --enable 部署不受影响)"
+    warn "未发现 PPU 节点(PCI 1ded/ppu-smi//dev/alixpu_ctl 均无; 全部候选探测确认 no) → 跳过 PPU 模块链(16 同步跳过; 显式 --enable 部署不受影响)"
     save_state t_head_ppu_no_device "true"
     exit 0
 fi

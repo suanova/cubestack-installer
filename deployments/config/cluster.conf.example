@@ -112,4 +112,5 @@ T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU �
 # 仅官方 ACK 镜像方案(registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin);
 # 自研 device-plugin 已移出 installer 单独测试。细节见 cluster.defaults.conf §4.8c 与 docs/t-head-ppu.md。
 # PPU Prometheus exporter(官方 ACK gpu-prometheus-exporter-ppu; DS 端口 9400, 指标含 8 卡
-#   ZW-M890P 的 DCGM_FI_* 系列; 需节点宿主预装 /opt/PPU_SDK)默认随 PPU 一起部署(关闭见 §4.8c)。
+#   ZW-M890P 的 DCGM_FI_* 系列; 需节点宿主预装 /opt/PPU_SDK)默认随 t_head_ppu
+#   (device plugin)模块一起部署(关闭见 §4.8c)。
