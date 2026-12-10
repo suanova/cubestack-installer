@@ -304,7 +304,7 @@ save_state t_head_ppu_no_device ""
 if [ "$(get_state t_head_ppu)" = "done" ] || [ "$(get_state t_head_ppu_exporter)" = "done" ]; then
     save_state t_head_ppu ""
     save_state t_head_ppu_exporter ""
-    ok "探测到 PPU 硬件 → 已失效 t_head_ppu/t_head_ppu_exporter 的完成记录(本轮重新部署)"
+    ok "PPU 模块链存在完成记录 → 已失效 t_head_ppu/t_head_ppu_exporter 的完成记录(本轮按探测结果重新部署)"
 fi
 
 if [ "${FOUND}" -eq 0 ]; then
