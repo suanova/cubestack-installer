@@ -986,46 +986,6 @@ if [ "${_early_pre_check}" = "1" ]; then
 fi
 unset _early_pre_check _k
 
-# ★ 优雅覆盖(2026-10-11 用户口径, 设计 docs/graceful-overwrite/): K8s 覆盖**实际将发生**时
-#   (RUN_STEPS 含 k8s_deploy 且实际状态非 done —— --fresh 清状态后天然成立), 且集群可达时:
-#   先读安装登记 → 按首装序反序优雅卸载已装组件(卸载段在各自模块内), 之后 ceph 预检块
-#   自然看到"无 CephCluster"(其删除分支空转)。SSH 免密已由上方 ensure_node_ssh_access 提前就绪,
-#   NTP 也已在优雅卸载前完成 → 这里的 cluster_exists/卸载不再缺前置。
-if [ "$(get_state k8s_deploy)" != "done" ]; then
-    _OVERWRITE_PENDING=0
-    for _ok_k in "${RUN_STEPS[@]:-}"; do
-        [ "${_ok_k}" = "k8s_deploy" ] && _OVERWRITE_PENDING=1
-    done
-    unset _ok_k
-    if [ "${_OVERWRITE_PENDING}" = "1" ] && cluster_exists; then
-        if [ "${FRESH}" != "1" ]; then
-            err "检测到已有集群，但本次运行没有 --fresh 授权; 拒绝覆盖卸载"
-            err "  · 确认重装基座: 加 --fresh 重跑"
-            exit 1
-        fi
-        _te_args=()
-        [ "${ASSUME_YES}" = "1" ] && _te_args=(--yes)
-        say "检测到集群已存在且本次将覆盖重装 → 先执行「优雅覆盖」: 按安装登记反序卸载已装组件"
-        say "  (设计顺序: 优雅卸载先于下方 Ceph 确认执行)"
-        # 计划感知(I1): 引擎据此跳过"非本次计划"的拆除(尤其不含 ceph 时保留 Ceph 集群/OSD 数据)
-        export CUBESTACK_TEARDOWN_PLAN_STEPS="${RUN_STEPS[*]:-}"
-        _te_rc=0
-        bash "${SCRIPT_DIR}/tools/k8s/cluster-teardown.sh" --uninstall "${_te_args[@]}" || _te_rc=$?
-        if [ "${_te_rc}" -eq 3 ]; then
-            # rc 3 有两种来源: 用户在优雅卸载确认处回答 n; 或组件卸载被平台数据保护拒绝
-            # (ceph-cleanup 检测到平台数据 PVC)。两者都必须整体中止, 不再进入 Ceph 确认/部署,
-            # 更不能继续 k8s reset / 7a 擦盘 —— 保持 guard 契约退出码 3。
-            err "优雅卸载中止(用户取消或组件平台数据保护拒绝; rc=3) → 终止本次覆盖安装(不做任何后续销毁)"
-            exit 3
-        elif [ "${_te_rc}" -ne 0 ]; then
-            warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
-        fi
-        unset _te_rc
-        export CUBESTACK_TEARDOWN_DONE=1
-    fi
-    unset _OVERWRITE_PENDING
-fi
-
 # ⚠ Ceph 部署前强制确认([Y/n], 防覆盖磁盘 double-check 的兜底):
 #   print_plan 的红底提醒无确认(纯提示); 02_ceph 模块内部的确认在 k8s 部署之后,
 #   k8s_deploy 已被断点标记 done 跳过时会丢失 —— 这里在**真正开始部署前**再确认一次:
@@ -1317,6 +1277,47 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
     fi   # else(external 模式跳过确认)
     unset _ceph_confirm_in _ck _ceph_plan_relevant
 fi
+# ★ 优雅覆盖(2026-10-11 用户口径, 设计 docs/graceful-overwrite/): K8s 覆盖**实际将发生**时
+#   (RUN_STEPS 含 k8s_deploy 且实际状态非 done —— --fresh 清状态后天然成立), 且集群可达时:
+#   先读安装登记 → 按首装序反序优雅卸载已装组件(卸载段在各自模块内)。上方的 Ceph 确认块
+#   (含旧 CephCluster 清理)已先执行 → 优雅卸载时 ceph 预检自然看到"无 CephCluster"(其删除
+#   分支空转)。SSH 免密已由上方 ensure_node_ssh_access 提前就绪,
+#   NTP 也已在优雅卸载前完成 → 这里的 cluster_exists/卸载不再缺前置。
+if [ "$(get_state k8s_deploy)" != "done" ]; then
+    _OVERWRITE_PENDING=0
+    for _ok_k in "${RUN_STEPS[@]:-}"; do
+        [ "${_ok_k}" = "k8s_deploy" ] && _OVERWRITE_PENDING=1
+    done
+    unset _ok_k
+    if [ "${_OVERWRITE_PENDING}" = "1" ] && cluster_exists; then
+        if [ "${FRESH}" != "1" ]; then
+            err "检测到已有集群，但本次运行没有 --fresh 授权; 拒绝覆盖卸载"
+            err "  · 确认重装基座: 加 --fresh 重跑"
+            exit 1
+        fi
+        _te_args=()
+        [ "${ASSUME_YES}" = "1" ] && _te_args=(--yes)
+        say "检测到集群已存在且本次将覆盖重装 → 先执行「优雅覆盖」: 按安装登记反序卸载已装组件"
+        say "  (设计顺序: Ceph 确认先于优雅卸载执行)"
+        # 计划感知(I1): 引擎据此跳过"非本次计划"的拆除(尤其不含 ceph 时保留 Ceph 集群/OSD 数据)
+        export CUBESTACK_TEARDOWN_PLAN_STEPS="${RUN_STEPS[*]:-}"
+        _te_rc=0
+        bash "${SCRIPT_DIR}/tools/k8s/cluster-teardown.sh" --uninstall "${_te_args[@]}" || _te_rc=$?
+        if [ "${_te_rc}" -eq 3 ]; then
+            # rc 3 有两种来源: 用户在优雅卸载确认处回答 n; 或组件卸载被平台数据保护拒绝
+            # (ceph-cleanup 检测到平台数据 PVC)。两者都必须整体中止, 不再进入 Ceph 确认/部署,
+            # 更不能继续 k8s reset / 7a 擦盘 —— 保持 guard 契约退出码 3。
+            err "优雅卸载中止(用户取消或组件平台数据保护拒绝; rc=3) → 终止本次覆盖安装(不做任何后续销毁)"
+            exit 3
+        elif [ "${_te_rc}" -ne 0 ]; then
+            warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
+        fi
+        unset _te_rc
+        export CUBESTACK_TEARDOWN_DONE=1
+    fi
+    unset _OVERWRITE_PENDING
+fi
+
 
 # ---------------- 调度: 按模块文件顺序执行选中的模块 ----------------
 say "==== 开始一键部署(共 ${#RUN_STEPS[@]} 个模块) ===="
