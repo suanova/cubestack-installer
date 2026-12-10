@@ -19,7 +19,7 @@
 #     需要时由插件仓库独立构建/部署测试, 显式设 T_HEAD_PPU_PLUGIN_SOURCE=native 会 fail-fast。
 #   · **exporter 随 device plugin 一起部署**(2026-12-10 用户口径): 同一 `--steps t_head_ppu`
 #     先装 device plugin, 再装 exporter; `T_HEAD_PPU_EXPORTER_ENABLED=false` 可显式关闭
-#     exporter(仅部署 device plugin, 例如节点无 /opt/PPU_SDK 时)。
+#     exporter(仅部署 device plugin 并清理已有 exporter DS/Service, 例如节点无 /opt/PPU_SDK 时)。
 #   · 镜像先推入集群内置 registry(节点只从内置 registry 拉); 离线 tar 由联网机
 #     skopeo copy 导出到 T_HEAD_PPU_OFFLINE_DIR(T_HEAD_PPU_EXPORTER_OFFLINE_DIR 可单独覆盖)。
 #   · 节点选择: 两个 DaemonSet 均用 NFD PCI 标签(feature.node.kubernetes.io/pci-1ded.present=true)
@@ -263,6 +263,12 @@ if [ "${_EXPORTER_MODE}" = "true" ]; then
         fi
     fi
 
+    # ★ 有意不在此过滤 DCGM_FI_PROF_*：PROF 订阅会长期占用 PPU performance counter,
+    #   与 Asight Compute(acu)互斥。2026-12-10 定案采用"按需暂停 GPM"运维方案:
+    #   exporter 默认保留 PROF(含 HBM 带宽 DRAM_ACTIVE); 跑 acu 前由运维对目标卡
+    #   `ppu-smi gpm -s DISABLED -i <id>`、完成后 `-s ENABLED`。
+    #   T_HEAD_PPU_EXPORTER_PROF_METRICS 默认关 PROF 的开关已随 de9f0de 回退,
+    #   本版本不再提供; 完整操作见 docs/t-head-ppu-asight-runbook.md。
     [ -f "${MANIFEST_DIR}/exporter-daemonset.yaml" ] || { err "缺少 ${MANIFEST_DIR}/exporter-daemonset.yaml"; exit 1; }
     _render_apply "${MANIFEST_DIR}/exporter-daemonset.yaml" "${EXP_DEPLOY_IMAGE}" \
         || { err "exporter DaemonSet/Service apply 失败"; exit 1; }
@@ -301,7 +307,10 @@ if [ "${_EXPORTER_MODE}" = "true" ]; then
     fi
     ok "  exporter 指标端点正常: ${_METRIC_COUNT} 条 DCGM 指标(节点 ${_EXP_NODE})"
 else
-    say "T_HEAD_PPU_EXPORTER_ENABLED=${T_HEAD_PPU_EXPORTER_ENABLED:-true}, 跳过 exporter(仅部署 device plugin)"
+    # 子开关关闭: 声明式收敛 —— 清理可能残留的 exporter 资源(避免"开关关了但 exporter 还在")
+    SSH "${K}" -n "${NS}" delete ds ppu-exporter --ignore-not-found >/dev/null 2>&1 || true
+    SSH "${K}" -n "${NS}" delete svc ppu-exporter --ignore-not-found >/dev/null 2>&1 || true
+    say "T_HEAD_PPU_EXPORTER_ENABLED=${T_HEAD_PPU_EXPORTER_ENABLED:-true}, 跳过 exporter(已清理现有 DS/Service, 仅保留 device plugin)"
 fi
 
 record_installed_component "t_head_ppu"

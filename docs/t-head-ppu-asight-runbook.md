@@ -48,8 +48,9 @@ curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_PROF'
 ```
 
 - 基线 = **每卡 8 条 × 卡数**(8 卡环境为 64 条)。
-- 若结果为 0：确认部署版本是否默认关闭了 PROF 指标。本手册要求 PROF 已开启；
-  若部署默认关闭，请先按该版本的部署说明开启 PROF，再执行本流程。
+- 若结果为 0：exporter 未输出 PROF 指标(检查 Pod 日志/启动参数/CSV)。本手册要求
+  PROF 已开启；本版本不提供默认关闭 PROF 的开关，PROF 与 Asight 的冲突用本手册的
+  按需暂停方式解决。
 
 ### 2.3 查看 GPM 当前状态
 
@@ -64,8 +65,10 @@ ppu-smi gpm --get-sample-state  # 查看是否被占用
 - exporter 容器内(已挂载 `/opt/PPU_SDK` 与 `/dev`)：
 
 ```bash
+# 多节点集群必须按目标节点选择 Pod，不能直接取 items[0]
+NODE=<PPU节点名>
 POD=$(kubectl -n thead-ppu get pods -l app.kubernetes.io/name=ppu-exporter \
-  -o jsonpath='{.items[0].metadata.name}')
+  --field-selector spec.nodeName="${NODE}" -o jsonpath='{.items[0].metadata.name}')
 kubectl -n thead-ppu exec "${POD}" -c ppu-exporter -- \
   bash -c '. /opt/PPU_SDK/envsetup.sh >/dev/null; ppu-smi gpm -g'
 ```
@@ -97,9 +100,9 @@ ppu-smi gpm -g
 确认指标变化(基线记为 `BASE`，每暂停一卡减少 8 条)：
 
 ```bash
-BASE=64                        # 按现场卡数调整：8 × 卡数
-curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_PROF'
-# 暂停 1 卡：56(=64-8)；整机暂停：0
+BASE=$(curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_PROF' || true)
+echo "BASE=${BASE}"             # 8 卡环境通常为 64；第 5 节恢复检查沿用此值
+# 暂停 1 卡：BASE-8(如 56)；整机暂停：0(需先确认端点可访问)
 
 curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_DEV'
 # 期望：DEV 指标保持正常(8 卡环境基线约 241 条)
@@ -132,10 +135,10 @@ ppu-smi gpm -g
 # 期望：全部 Enabled
 ```
 
-等待 exporter PROF 指标回归(实测单卡约 105 秒、整机约 45 秒，可能随环境变化)：
+等待 exporter PROF 指标回归(实测单卡约 105 秒、整机约 45 秒，可能随环境变化；
+沿用第 3 节记录的 `BASE`，不要重新写死 64；若换了 shell，先重新采集 `BASE`)：
 
 ```bash
-BASE=64
 for i in $(seq 1 30); do
   n=$(curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_PROF')
   echo "$(date +%T) PROF=${n}/${BASE}"
@@ -173,7 +176,7 @@ done
 | 恢复后 PROF 指标持续缺失 | ① 确认 `gpm -g` 已 Enabled；② 查 exporter Pod 是否存活/是否在暂停期间重启；③ 按第 5 节兜底滚动重启(未验证项，先测试) |
 | KMD < 1.4.0，`gpm -s` 不支持 | 无法使用本手册；需要升级 KMD，或接受 exporter 不输出 PROF 指标 |
 | exporter Pod 在暂停期间重启 | 暂停是驱动级状态，不会随 Pod 重启自动恢复；跑完 Asight 后仍须手动 `-s ENABLED` 并验证 |
-| `grep -c` 结果为 0，但只暂停了一张卡 | 0 只对应整机暂停；单卡暂停是 `BASE - 8`(如 56/64) |
+| `grep -c` 结果为 0，但只暂停了一张卡 | 0 不能单独证明整机暂停：也可能是 exporter 不可达或 PROF 未输出。先确认端点可访问且 `ppu-smi gpm -g` 状态；单卡暂停是 `BASE - 8`(如 56/64) |
 
 ## 8. 边界与风险
 

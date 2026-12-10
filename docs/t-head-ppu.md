@@ -27,7 +27,8 @@ CubeStack 使用**官方 ACK 镜像**集成真武 PPU：
    `make`、`elfutils-libelf-devel`。
 3. **SAIL SDK**(可选)：device plugin 运行不依赖；但 exporter 的 DaemonSet 会挂载节点
    `/opt/PPU_SDK`，该目录缺失时 exporter Pod 无法启动。不安装 SDK 时请关闭 exporter
-   (`T_HEAD_PPU_EXPORTER_ENABLED=false`)，或先准备 SDK。
+   (`T_HEAD_PPU_EXPORTER_ENABLED=false`)，或先准备 SDK。验证冒烟 Pod 使用的 SDK
+   路径是 `/usr/local/PPU_SDK`(与 exporter 的 `/opt/PPU_SDK` 不同)。
 4. **节点标签**：NFD 的 PCI 标签，或安装器探测后打上的 `thead.com/ppu.present=true`。
 5. **镜像**：device plugin 与 exporter 的离线 tar 已放入离线目录(见第 3 节)，
    或允许节点直拉 ACK registry。
@@ -74,7 +75,7 @@ exporter 镜像同理，把路径中的 `ppu-device-plugin` 换成 `gpu-promethe
 | `T_HEAD_PPU_SDK_RUNFILE` | 空 | 指定 SDK runfile；空=自动匹配 `ppu_*.run` |
 | `T_HEAD_PPU_OFFLINE_DIR` | 空 | 离线目录；空=按版本树/仓库默认路径解析 |
 | `T_HEAD_PPU_ACK_IMAGE` | 官方 ACK 镜像 | device plugin 镜像 ref |
-| `T_HEAD_PPU_EXPORTER_ENABLED` | `true` | exporter 子开关；随 device plugin 一起部署，`false` 时仅部署 device plugin |
+| `T_HEAD_PPU_EXPORTER_ENABLED` | `true` | exporter 子开关；随 device plugin 一起部署，`false` 时仅部署 device plugin 并清理已有 exporter 资源 |
 | `T_HEAD_PPU_EXPORTER_IMAGE` | 官方 ACK 镜像 | exporter 镜像 ref |
 | `T_HEAD_PPU_EXPORTER_SOURCE` | `offline` | `offline`=用离线 tar 推内置 registry；`upstream`=节点直拉 ACK registry |
 
@@ -113,8 +114,8 @@ sudo ./deploy-cluster.sh --steps t_head_ppu
   `http://<PPU节点IP>:9400/metrics` 可输出 DCGM 指标。
 
 exporter 默认随 device plugin 一起部署；节点缺少 `/opt/PPU_SDK` 等特殊情况可设
-`T_HEAD_PPU_EXPORTER_ENABLED=false`，只部署 device plugin。旧的
-`--steps t_head_ppu_exporter` 保留为别名，等价于 `--steps t_head_ppu`。
+`T_HEAD_PPU_EXPORTER_ENABLED=false`，只部署 device plugin(并清理已存在的 exporter
+DS/Service)。旧的 `--steps t_head_ppu_exporter` 保留为别名，等价于 `--steps t_head_ppu`。
 
 ### 5.3 启用并部署
 
@@ -127,15 +128,24 @@ exporter 默认随 device plugin 部署)。
 
 ### 5.4 卸载
 
+只移除 PPU 组件时，手工删除以下资源(不影响集群其他组件)：
+
 ```bash
-# 查看登记与反序卸载计划(与 deploy-cluster.sh 同目录执行)
-sudo ./tools/k8s/cluster-teardown.sh --list
-# 执行反序优雅卸载
-sudo ./tools/k8s/cluster-teardown.sh --uninstall --yes
+kubectl -n thead-ppu delete ds ppu-device-plugin ppu-exporter --ignore-not-found
+kubectl -n thead-ppu delete svc ppu-exporter --ignore-not-found
+kubectl -n thead-ppu delete sa ppu-device-plugin --ignore-not-found
+kubectl delete clusterrole ppu-device-plugin --ignore-not-found
+kubectl delete clusterrolebinding ppu-device-plugin --ignore-not-found
+kubectl -n thead-ppu delete cm t-head-ppu-config --ignore-not-found
+# 可选：确认命名空间无其他资源后再删除
+# kubectl delete ns thead-ppu
 ```
 
-卸载会删除 device plugin/exporter 的 DaemonSet、Service、RBAC 与 ConfigMap；
 KMD、SAIL SDK 和节点标签保留。
+
+> ⚠ `cluster-teardown.sh --uninstall --yes` 是**全集群组件**反序卸载，不是 PPU 专用。
+> 它会按安装登记卸载其他组件；内部 Ceph 场景可能删除 CephCluster 及其 Bound PVC 数据。
+> 仅在计划整体销毁集群时使用，执行前务必先 `--list` 核对完整计划。
 
 ## 6. 验证
 
@@ -145,10 +155,12 @@ sudo ./deploy-cluster.sh --steps verify_t_head_ppu
 
 检查项：
 
-1. device plugin DaemonSet Pod 全部 Running；
+1. device plugin DaemonSet 至少有一个 Pod `1/1 Running`(验证脚本只要求至少一个，
+   不逐一检查多节点上的全部 Pod)；
 2. 节点 allocatable 出现 `alibabacloud.com/ppu*`；
 3. 冒烟 Pod 申请一个 PPU 资源，`/dev/alixpu*` 已注入；
-4. 节点挂载 SAIL SDK 时，额外执行 `ppu-smi -L`。
+4. 节点存在 `/usr/local/PPU_SDK` 时，冒烟 Pod 额外执行 `ppu-smi -L`；若 SDK 仅在
+   `/opt/PPU_SDK`，该子检查跳过(不影响 `/dev/alixpu*` 注入断言)。
 
 验证边界：不验证训练/推理吞吐、ICN 拓扑或切片隔离；这些需要业务镜像单独验收。
 
@@ -177,6 +189,9 @@ GPM(`ppu-smi gpm -s DISABLED -i <id>`)，采集完立即恢复(`-s ENABLED`)。
 
 注意事项：
 
+- 本版本**不提供“默认关闭 PROF、保留 DEV”的部署开关**：PROF 默认开启以保留 HBM 带宽
+  指标，与 Asight 的冲突用“按需暂停 GPM”解决；如不需要 exporter，可设
+  `T_HEAD_PPU_EXPORTER_ENABLED=false` 关闭整个 exporter；
 - `ppu-smi gpm` 要求 KMD ≥ 1.4.0；
 - 暂停是驱动级状态，不会随 exporter Pod 重启自动恢复，必须人工恢复并验收；
 - 暂停期间缺失的 HBM 带宽指标无法用 `FB_USED`/`MEM_COPY_UTIL` 推算；

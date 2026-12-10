@@ -561,7 +561,7 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
 
 ## T-Head PPU × Asight Compute / exporter PROF 速查(2026-12-10 新增)
 
-> 运维手册 [`docs/t-head-ppu-asight-runbook.md`](docs/t-head-ppu-asight-runbook.md);
+> 运维手册 [`docs/t-head-ppu-asight-runbook.md`](../../../docs/t-head-ppu-asight-runbook.md);
 > 部署/原理见 `docs/t-head-ppu.md` §7。troubleshooting 索引: 三.16。
 
 - **症状**: 部署 `ppu-exporter`(ACK dcgm-exporter)后, Asight Compute(`acu`)报
@@ -573,10 +573,12 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   `ppu-smi gpm -s DISABLED -i <index|pci|uuid>`(整机省略 `-i`), 采集完 `-s ENABLED`;
   `gpm -g` 查状态, `gpm --get-sample-state` 查占用。暂停期间该卡 PROF 缺失(含 HBM 带宽
   `DRAM_ACTIVE`), DEV 241 条正常; 恢复需 45~105s。
-- **指标计数语义**: 基线 = 8 条/卡 × 卡数(8 卡=64); 暂停 1 卡=56; **0 只对应整机暂停**。
+- **指标计数语义**: 基线 = 8 条/卡 × 卡数(8 卡=64); 暂停 1 卡=56; 0 不能单独证明整机暂停
+  (也可能是 exporter 不可达/PROF 未输出), 需先确认端点可访问且 `ppu-smi gpm -g` 状态。
 - **部署形态**: exporter 已并入 `t_head_ppu`(device plugin)模块, 同一 `--steps t_head_ppu`
   部署 device plugin + exporter 两个 DaemonSet; 无独立 `t_head_ppu_exporter` 模块,
-  旧步骤名作为别名映射到 `t_head_ppu`。`T_HEAD_PPU_EXPORTER_ENABLED=false` 时仅部署 device plugin。
+  旧步骤名作为别名映射到 `t_head_ppu`。`T_HEAD_PPU_EXPORTER_ENABLED=false` 时仅部署 device plugin,
+  并清理已有 exporter DS/Service。
 - **前提/坑**: KMD ≥ 1.4.0(否则 `gpm -s` 不支持); 暂停是驱动级状态, exporter Pod 重启不自动恢复;
   无自动化钩子, 必须人工恢复并验收; `dcgmi profile --pause` 不可用(exporter 内嵌 DCGM, 管理端口未监听)。
 
