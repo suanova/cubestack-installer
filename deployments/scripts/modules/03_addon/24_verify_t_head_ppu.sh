@@ -28,7 +28,8 @@ load_config
 
 init_remote_kubectl || exit 1
 
-NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
+# 命名空间 hardcode(2026-12-10 用户口径): 与 16/17 模块及 vendored 清单一致。
+NS="thead-ppu"
 TEST_NS="verify-t-head-ppu-$$"
 TEST_POD="ppu-smoke"
 IMAGE=""

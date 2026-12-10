@@ -2,7 +2,8 @@
 # ============================================================
 # MODULE: t_head_ppu_runtime
 # DESC: 平头哥真武 PPU 节点运行时准备: 预检 KMD/SAIL SDK/设备节点, 可选从离线目录安装,
-#       并给 PPU 节点打标签(thead.com/ppu.present: SSH 探测 fallback + NFD NodeFeatureRule 双源)与 board-type。
+#       并给 PPU 节点打标签(thead.com/ppu.present: SSH 探测 fallback + NFD NodeFeatureRule 双源)
+#       与 board-type(自动: ppu-smi -L 提取板卡型号如 ZW-M890P, 2026-12-10 用户口径; 不再配置)。
 #       不创建任何 Kubernetes 工作负载; device plugin 由 16_t_head_ppu_device_plugin.sh 负责。
 # PHASE: addon
 # DEFAULT: 0
@@ -49,7 +50,6 @@ else
     OFFLINE_DIR="${REPO_ROOT}/deployments/offline-files/t-head-ppu"
 fi
 NODE_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
-BOARD_TYPE="${T_HEAD_PPU_BOARD_TYPE:-}"
 INSTALL_KMD="${T_HEAD_PPU_INSTALL_KMD:-false}"
 INSTALL_SDK="${T_HEAD_PPU_INSTALL_SDK:-false}"
 ALLOW_NO_DEVICE="${T_HEAD_PPU_ALLOW_NO_DEVICE:-false}"
@@ -91,6 +91,20 @@ _has_device() {
 _has_sdk() {
     local ip="$1" user="$2"
     [ "$(_ssh_node "${ip}" "${user}" 'if command -v ppu-smi >/dev/null 2>&1 || [ -x /usr/local/PPU_SDK/bin/ppu-smi ]; then echo yes; else echo no; fi' 2>/dev/null || echo no)" = "yes" ]
+}
+
+# board-type 自动检测(2026-12-10 用户口径, 不再走 cluster.conf 配置): ppu-smi -L 输出
+#   形如 "PPU 0: ZW-M890P (UUID: ...)", 提取首行板卡型号打 board-type 标签
+#   (官方 Action 口径; 供 ppu-scheduler-action 计算每卡配比)。
+#   取 ppu-smi 的路径顺序与探测/SDK 一致(PATH 内 → /usr/local/PPU_SDK/bin);
+#   无 ppu-smi(PCI 探到卡但 SDK 未装)或 -L 失败时返回空, 调用方跳过打标(不失败)。
+_ppu_board_type() {
+    local ip="$1" user="$2" out
+    out="$(_ssh_node "${ip}" "${user}" '
+        _smi="$(command -v ppu-smi 2>/dev/null || printf "%s" /usr/local/PPU_SDK/bin/ppu-smi)"
+        [ -x "${_smi}" ] || exit 0
+        "${_smi}" -L 2>/dev/null | head -n1 | sed -n "s/^PPU[[:space:]]*[0-9]\+:[[:space:]]*\([^[:space:]]\+\).*/\1/p"' 2>/dev/null || true)"
+    printf '%s\n' "${out:-}"
 }
 
 _find_runfile() {
@@ -260,9 +274,18 @@ for _line in "${NODES[@]:-}"; do
     fi
     # 2026-12-08 标签改名迁移: 清理旧占位标签(ppu.example.com/device), 只保留新名
     SSH "${K} label node ${NODE_HOSTNAME} ppu.example.com/device- >/dev/null 2>&1" || true
-    if [ -n "${BOARD_TYPE}" ]; then
-        SSH "${K} label node ${NODE_HOSTNAME} board-type=${BOARD_TYPE} --overwrite" >/dev/null 2>&1 \
-            || warn "  打 board-type 标签失败: ${NODE_HOSTNAME}"
+    # board-type 标签(自动检测): 从 ppu-smi -L 提取板卡型号(如 ZW-M890P)。
+    # 检测不到(ppu-smi 缺失/输出意外)只 vlog 不失败 —— fallback 选择标签才是 DS
+    # 调度的必要条件; board-type 仅供 ppu-scheduler-action 计算每卡配比。
+    _board_type="$(_ppu_board_type "${NODE_IP}" "${_user}")"
+    if [ -n "${_board_type}" ]; then
+        if SSH "${K} label node ${NODE_HOSTNAME} board-type=${_board_type} --overwrite" >/dev/null 2>&1; then
+            vlog "  已打标签 ${NODE_HOSTNAME}: board-type=${_board_type}(ppu-smi 自动检测)"
+        else
+            warn "  打 board-type 标签失败: ${NODE_HOSTNAME}(board-type=${_board_type})"
+        fi
+    else
+        vlog "  ${NODE_HOSTNAME}: 未能从 ppu-smi 提取板卡型号, 跳过 board-type 标签"
     fi
 done
 

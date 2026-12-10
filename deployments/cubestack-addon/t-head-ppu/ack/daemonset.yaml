@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: ppu-device-plugin
-  namespace: kube-system
+  namespace: thead-ppu
   labels:
     app.kubernetes.io/name: ppu-device-plugin
 spec:

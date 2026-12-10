@@ -30,7 +30,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
+# 命名空间 hardcode(2026-12-10 用户口径): 与 vendored 清单一致, 不再经 cluster.conf 配置。
+NS="thead-ppu"
 _FALLBACK_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
 
 # ---------------- 卸载分支 ----------------
@@ -43,9 +44,11 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     exit 0
 fi
 
-case "$(printf '%s' "${T_HEAD_PPU_EXPORTER_ENABLED:-false}" | tr '[:upper:]' '[:lower:]')" in
+# 开关不再暴露(2026-12-10 用户口径): exporter 默认随 PPU 一起部署; 显式环境变量
+#   T_HEAD_PPU_EXPORTER_ENABLED=false 仍可关闭(高级逃生口, 不占 cluster.conf 变量名)。
+case "$(printf '%s' "${T_HEAD_PPU_EXPORTER_ENABLED:-true}" | tr '[:upper:]' '[:lower:]')" in
     true|1|yes|on) : ;;
-    *) say "T_HEAD_PPU_EXPORTER_ENABLED=${T_HEAD_PPU_EXPORTER_ENABLED:-false}, 跳过 T-Head PPU exporter"; exit 0 ;;
+    *) say "T_HEAD_PPU_EXPORTER_ENABLED=${T_HEAD_PPU_EXPORTER_ENABLED:-true}, 跳过 T-Head PPU exporter"; exit 0 ;;
 esac
 if [ "$(get_state t_head_ppu_no_device)" = "true" ]; then
     say "15 探测到无 PPU 硬件(t_head_ppu_no_device 标记) → 跳过 T-Head PPU exporter"
@@ -127,8 +130,8 @@ SSH "${K}" -n "${NS}" create sa ppu-device-plugin --dry-run=client -o yaml 2>/de
 _render_exp() {
     local tmp
     tmp="$(mktemp)"
+    # namespace 不再 sed 替换(2026-12-10): vendored 清单已直接写 thead-ppu。
     sed -e "s#@@IMAGE@@#${DEPLOY_IMAGE}#g" \
-        -e "s#namespace: kube-system#namespace: ${NS}#g" \
         -e "s#@@FALLBACK_LABEL@@#${_FALLBACK_LABEL}#g" \
         "${MANIFEST_DIR}/exporter-daemonset.yaml" > "${tmp}"
     SSH "${K}" apply -f - < "${tmp}" || { rm -f "${tmp}"; return 1; }

@@ -2,7 +2,7 @@ apiVersion: apps/v1
 kind: DaemonSet
 metadata:
   name: ppu-exporter
-  namespace: kube-system
+  namespace: thead-ppu
   labels:
     app.kubernetes.io/name: ppu-exporter
 spec:
@@ -96,7 +96,7 @@ apiVersion: v1
 kind: Service
 metadata:
   name: ppu-exporter
-  namespace: kube-system
+  namespace: thead-ppu
   labels:
     app.kubernetes.io/name: ppu-exporter
 spec:

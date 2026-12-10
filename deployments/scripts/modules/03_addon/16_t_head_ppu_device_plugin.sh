@@ -31,7 +31,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-NS="${T_HEAD_PPU_NAMESPACE:-thead-ppu}"
+# 命名空间 hardcode(2026-12-10 用户口径): 与 vendored 清单一致, 不再经 cluster.conf 配置。
+NS="thead-ppu"
 # fallback 标签(与 15 模块一致): DS affinity 的 @@FALLBACK_LABEL@@ 占位由此渲染
 _FALLBACK_LABEL="${T_HEAD_PPU_NODE_LABEL:-thead.com/ppu.present}"
 
@@ -140,8 +141,8 @@ _render_apply() {
     tmp="$(mktemp)"
     # @@FALLBACK_LABEL@@ 渲染自 T_HEAD_PPU_NODE_LABEL(CodeRabbit PR#222): fallback
     # 分支的 key 必须跟 15 模块实际打标的 key 一致, 否则换标后 DS 永不调度。
+    # namespace 不再 sed 替换(2026-12-10): vendored 清单已直接写 thead-ppu。
     sed -e "s#@@IMAGE@@#${IMG_REF}#g" \
-        -e "s#namespace: kube-system#namespace: ${NS}#g" \
         -e "s#@@FALLBACK_LABEL@@#${_FALLBACK_LABEL}#g" \
         "${src}" > "${tmp}"
     SSH "${K}" apply -f - < "${tmp}" || { rm -f "${tmp}"; return 1; }

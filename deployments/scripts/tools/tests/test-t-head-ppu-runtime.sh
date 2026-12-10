@@ -95,4 +95,17 @@ chk_contains "放行分支写无卡标记并成功退出" 'T_HEAD_PPU_ALLOW_NO_D
 chk_contains "flag=false 的 fail-fast 文案保留" '不写无卡标记, 防误跳 16/17' "${MODULE}"
 chk_contains "显式 T_HEAD_PPU_NODES fail-fast 仍在逃生口之前" '显式 T_HEAD_PPU_NODES 已指定但全部节点未探测到 PPU 卡' "${MODULE}"
 
+echo "== ⑦ board-type 标签自动检测(2026-12-10 用户口径) =="
+# T_HEAD_PPU_BOARD_TYPE 参数移除: 模块从 ppu-smi -L 提取板卡型号(如 ZW-M890P)自动打标;
+# 检测不到(ppu-smi 缺失/-L 失败)只 vlog 不失败 —— fallback 选择标签才是 DS 调度必要条件。
+chk_contains "_ppu_board_type 检测函数存在" '_ppu_board_type() {' "${MODULE}"
+chk "旧 BOARD_TYPE 读取已移除" "0" "$(printf '%s\n' "${txt}" | grep -cF 'BOARD_TYPE="${T_HEAD_PPU_BOARD_TYPE' || true)"
+chk_contains "board-type 打标走自动检测值" 'board-type=${_board_type}' "${MODULE}"
+_board_line="$(printf '%s\n' "${txt}" | grep -nF '_board_type="$(_ppu_board_type' | head -1 | cut -d: -f1)"
+_fallback_line="$(printf '%s\n' "${txt}" | grep -nF '${NODE_LABEL}=true' | grep -v '^\s*#' | head -1 | cut -d: -f1)"
+chk "检测在 fallback 标签打标之后(同循环尾部)" "1" \
+    "$([ -n "${_board_line}" ] && [ -n "${_fallback_line}" ] && [ "${_board_line}" -gt "${_fallback_line}" ] && echo 1 || echo 0)"
+chk_contains "检测失败不失败(仅 vlog 跳过)" '跳过 board-type 标签' "${MODULE}"
+chk_contains "远端 ppu-smi 不可达容错(|| true)" 'exit 0' "${MODULE}"
+
 [ "${fail}" = "0" ] && echo "✅ test-t-head-ppu-runtime: 全部通过" || { echo "❌ 有失败项"; exit 1; }
