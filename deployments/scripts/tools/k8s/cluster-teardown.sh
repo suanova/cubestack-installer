@@ -235,7 +235,7 @@ unmount_node_ceph_mounts() {
     [ "${_scan_unknown}" -eq 0 ] && [ "${_leftover}" -eq 0 ]
 }
 
-run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时
+run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时; 3=平台数据保护拒绝(致命)
     local key="$1" rel="$2"
     # ⚠ 不能与上一行合并成一条 local: bash 在**同一 local 语句**里按旧作用域求值 RHS,
     #   set -u 下 ${rel} 会报 "unbound variable"(2026-10-19 实机: 优雅卸载在第一个组件
@@ -243,12 +243,21 @@ run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时
     local mod="${MODULES_DIR}/${rel}"
     [ -f "${mod}" ] || { warn "  模块脚本缺失: ${mod}(跳过 ${key})"; return 1; }
     say "  ▶ 卸载 ${key}(${rel})"
-    local _to="${COMPONENT_TIMEOUT}"
+    local _to="${COMPONENT_TIMEOUT}" _rc=0
     [ "${key}" = "ceph" ] && _to="${CEPH_TEARDOWN_TIMEOUT}"
     if CUBESTACK_MODULE_ACTION=uninstall timeout -k 15 "${_to}" bash "${mod}"; then
         ok "  ✔ ${key} 已卸载"
         mark_uninstalled "${key}"
         return 0
+    else
+        _rc=$?
+    fi
+    # 平台数据保护: 组件卸载因数据 PVC 拒绝(rc 3)时不得 warn-and-continue ——
+    # 覆盖流程会继续 k8s reset / 7a 擦盘, 数据将不可恢复。
+    if [ "${_rc}" -eq 3 ]; then
+        err "  ✖ ${key} 卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC) —— 中止覆盖, 未继续卸载"
+        err "    升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
+        return 3
     fi
     warn "  ✖ ${key} 卸载失败/超时(${_to}s) —— 继续(后续 ceph 安全序与 k8s 覆盖兜底)"
     return 1
@@ -364,8 +373,19 @@ PY
             # ⚠ 必须 </dev/null: run_component 内部的 ssh/helm 会读 stdin, 否则吞掉
             #   这里的 here-string, 循环只执行第一个组件(2026-10-19 实机: 只卸了
             #   第一个组件, cephfs_mount 等全部被静默跳过)。
-            if run_component "${_key}" "${_rel}" </dev/null; then _n_ok=$((_n_ok + 1)); else _n_fail=$((_n_fail + 1)); fi
+            _comp_rc=0
+            run_component "${_key}" "${_rel}" </dev/null || _comp_rc=$?
+            if [ "${_comp_rc}" -eq 0 ]; then
+                _n_ok=$((_n_ok + 1))
+            elif [ "${_comp_rc}" -eq 3 ]; then
+                # 平台数据保护: 立即中止整个优雅卸载(调用方据此终止覆盖安装)。
+                err "优雅卸载被平台数据保护中止(组件 ${_key}); 未继续卸载后续组件"
+                exit 3
+            else
+                _n_fail=$((_n_fail + 1))
+            fi
         done <<< "${_order}"
+        unset _comp_rc
         echo ""
         say "优雅卸载完成: 成功 ${_n_ok} 个, 失败/跳过 ${_n_fail} 个"
         if [ "${_n_fail}" -gt 0 ]; then
