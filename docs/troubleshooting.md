@@ -1466,6 +1466,39 @@ kubectl -n rook-ceph get pods -l app=rook-ceph-mon -o wide
 
 ---
 
+### 16. 【2026-12-10 实机】T-Head PPU: exporter 的 PROF 指标占用硬件性能计数器 → Asight Compute 报 "Device is not ready for profiling"
+
+**症状:** 节点部署 `ppu-exporter` 后, Asight Compute(`acu`)采集报:
+
+```text
+[Asight]: Abort current profiling: Device is not ready for profiling.
+```
+
+此时 `curl <PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_PROF'` 为 64(8 卡 × 8 指标)。
+
+**根因:** DCGM Exporter 订阅 `DCGM_FI_PROF_*`(profiling/DCP, Field ID > 1000)会长期占用
+PPU 硬件 performance counter;该计数器是独占资源, 与 Asight 采集互斥。8×ZW-M890P 环境实测:
+开 PROF 时 `acu` 失败;关 PROF(DEV 241 条保留)后 `acu` 成功;开 PROF + 对目标卡
+`ppu-smi gpm -s DISABLED -i 0` 也成功(该卡 PROF 指标消失, DEV 指标不受影响)。
+
+**解法(运维, 不修改代码):** 采用按需暂停 GPM——保持 exporter PROF 开启;跑 Asight 前对
+目标卡 `ppu-smi gpm -s DISABLED -i <index|pci|uuid>`(整机省略 `-i`), 采集完
+`ppu-smi gpm -s ENABLED -i ...` 恢复。完整步骤、验收清单、故障处理与边界见
+[`docs/t-head-ppu-asight-runbook.md`](t-head-ppu-asight-runbook.md)。
+
+**验证:** 暂停后 `ppu-smi gpm -g` 目标卡 Disabled;exporter PROF 条数 = 基线 − 8×暂停卡数
+(8 卡基线 64, 暂停 1 卡 56, 整机 0);`DCGM_FI_DEV_*` 保持 241 条;`acu` 输出
+`Profiling "<kernel>" ... pass N` 且报告 ≥ 900KB。恢复后 `gpm -g` 全部 Enabled, PROF 条数
+回到基线(实测单卡约 105s、整机约 45s)。
+
+**相关命令:** `ppu-smi gpm -g` / `-s DISABLED|ENABLED [-i ...]` / `--get-sample-state`;
+`curl localhost:9400/metrics | grep -c '^DCGM_FI_PROF'`;exporter 容器内执行方式见 runbook。
+
+**边界:** 仅在 8×ZW-M890P 实测;KMD < 1.4.0 不支持 `ppu-smi gpm` 开关;暂停是驱动级状态,
+不会随 exporter Pod 重启自动恢复, 必须人工恢复并验收。
+
+---
+
 ## 四、离线部署
 
 ### 1. 【单机/重装】`Drain node` → `Remove-node | List nodes` 报 `error: stat /etc/kubernetes/admin.conf: no such file or directory`

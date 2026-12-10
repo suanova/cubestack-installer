@@ -63,13 +63,13 @@ echo "== ④ 自动发现语义保持 =="
 # 自动发现(T_HEAD_PPU_NODES 空)的 unknown 候选仍只计 UNKNOWN —— FOUND==0 时统一
 # fail-fast 且不写无卡标记; FOUND>0 时不因候选节点 SSH 抖动而中断。
 chk_contains "FOUND==0 的 unknown fail-fast 保留" '探测失败: ${UNKNOWN} 个候选节点 SSH 3 次均 unknown' "${MODULE}"
-chk_contains "unknown fail-fast 不写无卡标记的说明保留" '不写无卡标记, 防误跳 16/17' "${MODULE}"
+chk_contains "unknown fail-fast 不写无卡标记的说明保留" '不写无卡标记, 防误跳 16' "${MODULE}"
 # 显式指定的"确认 no"节点仍走设备检查计入 FAILED(原有语义不回退)
 chk_contains "显式选中但确认无卡 → 继续尝试(设备检查兜底)" '但它在 T_HEAD_PPU_NODES 中, 继续尝试' "${MODULE}"
 
 echo "== ⑤ done 记录失效: 模块进程可用的 state API(CodeRabbit 2026-12-09 Major) =="
 # 模块进程只 source lib-common.sh —— module_get_state 是 lib-module 的调度器侧 API,
-# 模块里调用 = command-not-found → 失效条件恒 false(硬件后装场景 16/17 永远被跳过)。
+# 模块里调用 = command-not-found → 失效条件恒 false(硬件后装场景 16 永远被跳过)。
 # clear_state 无视参数 rm 掉整个 STATE_FILE —— 失效必须用按键覆盖写(save_state <key> "")。
 chk "模块内不调用调度器侧 module_get_state(仅注释提及不算)" "0" \
     "$(printf '%s\n' "${txt}" | grep -cE '^[[:space:]]*module_get_state' || true)"
@@ -77,22 +77,21 @@ chk "模块内不调用 clear_state(会 rm 整个状态文件)" "0" \
     "$(printf '%s\n' "${txt}" | grep -cE '^[[:space:]]*clear_state' || true)"
 _inv_line="$(printf '%s\n' "${txt}" | grep -nF 'get_state t_head_ppu' | head -1 | cut -d: -f1)"
 _inv_w1="$(printf '%s\n' "${txt}" | grep -nF 'save_state t_head_ppu ""' | head -1 | cut -d: -f1)"
-_inv_w2="$(printf '%s\n' "${txt}" | grep -nF 'save_state t_head_ppu_exporter ""' | head -1 | cut -d: -f1)"
-chk "两个键都用 get_state 检查" "1" \
-    "$([ -n "${_inv_line}" ] && [ -n "${_inv_w2}" ] && printf '%s\n' "${txt}" | grep -cF 'get_state t_head_ppu_exporter' | grep -qE '^[1-9]' && echo 1 || echo 0)"
+chk "t_head_ppu 键用 get_state 检查" "1" \
+    "$([ -n "${_inv_line}" ] && echo 1 || echo 0)"
 chk "失效为按键覆盖写(save_state <key> \"\")且在检查之后" "1" \
-    "$([ -n "${_inv_w1}" ] && [ -n "${_inv_w2}" ] && [ "${_inv_w1}" -gt "${_inv_line}" ] && echo 1 || echo 0)"
-chk_contains "失效有显式 ok 说明" '已失效 t_head_ppu/t_head_ppu_exporter 的完成记录' "${MODULE}"
+    "$([ -n "${_inv_w1}" ] && [ "${_inv_w1}" -gt "${_inv_line}" ] && echo 1 || echo 0)"
+chk_contains "失效有显式 ok 说明" '已失效 t_head_ppu 的完成记录' "${MODULE}"
 
 echo "== ⑥ ALLOW_NO_DEVICE 逃生口: unknown 放行(CodeRabbit 2026-12-09 Major) =="
 # 自动发现 + 候选探测失败 + T_HEAD_PPU_ALLOW_NO_DEVICE=true: 旧行为无条件 exit 1
 # (开关只出现在文案里, 代码从未消费) → 部署被卡死, 与报错文案自相矛盾。
-# 修复: 放行分支先于失败判定 —— flag=true 按"确认无卡"同款收尾(写无卡标记, 16/17 跳过);
+# 修复: 放行分支先于失败判定 —— flag=true 按"确认无卡"同款收尾(写无卡标记, 16 跳过);
 # flag=false 维持 fail-fast; 显式 T_HEAD_PPU_NODES 的 fail-fast 不受逃生口影响。
 chk "放行分支存在于 unknown 检查之内且先于失败退出" "1" \
     "$([ -n "${_allow_line}" ] && [ -n "${_unkchk_line}" ] && [ "${_allow_line}" -gt "${_unkchk_line}" ] && [ "${_allow_line}" -lt "${_unknownexit_line}" ] && echo 1 || echo 0)"
 chk_contains "放行分支写无卡标记并成功退出" 'T_HEAD_PPU_ALLOW_NO_DEVICE=true → 放行' "${MODULE}"
-chk_contains "flag=false 的 fail-fast 文案保留" '不写无卡标记, 防误跳 16/17' "${MODULE}"
+chk_contains "flag=false 的 fail-fast 文案保留" '不写无卡标记, 防误跳 16' "${MODULE}"
 chk_contains "显式 T_HEAD_PPU_NODES fail-fast 仍在逃生口之前" '显式 T_HEAD_PPU_NODES 已指定但全部节点未探测到 PPU 卡' "${MODULE}"
 
 echo "== ⑦ board-type 标签自动检测(2026-12-10 用户口径) =="
