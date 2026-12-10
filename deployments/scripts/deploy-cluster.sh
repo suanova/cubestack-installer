@@ -155,6 +155,28 @@ $(_component_meta_list stub)
   --no-verify-offline   跳过离线文件完整性校验(逃生口; 会打印醒目提示)
   --fresh, --refresh    默认流程 + **先清断点状态**(REPEAT:0 的模块强制重跑); 在已有集群上重装基座时
                         这是唯一授权 kubeadm reset 的开关(见"三种使用方式"②)
+  --upgrade-operator    只升级 operator/平台组件(不碰 k8s/Ceph/节点); 与 --fresh 互斥
+  --upgrade-dry-run     交给版本树 release 做只读预检(不备份/不升级/不改集群)
+  --check-upgrade       委托版本树 deploy.sh --check-upgrade 只读检查当前/目标版本
+                        (installer 不解析 CSC/release.yaml/组件版本; JSON/退出码透传):
+                        当前版本来自集群 CSC releaseRef, 目标版本来自目标树 release.yaml/env。
+                        与 --fresh/--with-k8s/--with-scale/--phase/--only/--enable/--skip/
+                        --steps/--list/--list-steps 互斥; 允许与 --release/--to-release 组合;
+                        也不能与 --upgrade-operator/--upgrade-dry-run 同时使用, 且不接受
+                        --backup-dir/--allow-db-major-upgrade/
+                        --accept-storage-change/--accept-config-drift/--destroy-platform-data
+  --check-upgrade-json  同 --check-upgrade, 输出机器可读 JSON(隐含检查模式)
+  --check-upgrade-output <file>  把 JSON 结果写入文件(隐含检查模式)
+  --to-release <ver>    目标版本(默认取版本树 release.env 的 RELEASE_VERSION)
+  --accept-version-cross    显式接受跨 1 个 minor line 的升级(如 2.1 → 2.2);
+                        跨多个 minor line 或 major(2.x → 3.x)默认拒绝, 必须逐级/独立 runbook
+  版本跨度策略: 同 line(snapshot/patch)直接升级; 2.1 → 2.2 需 --accept-version-cross;
+                2.1 → 2.3 必须逐级(先 2.2, 再 2.3); 2.x → 3.x 需独立迁移 runbook
+  --backup-dir <dir>    升级备份目录(默认 /var/lib/cubestack/upgrade-backup/<ts>)
+  --allow-db-major-upgrade  显式允许数据库 major 变化(由 release 判定; 仍需独立 runbook)
+  --accept-storage-change   显式接受存储变更(默认拒绝)
+  --accept-config-drift     显式接受配置漂移(默认拒绝)
+  --destroy-platform-data   允许 --fresh/清理路径删除平台数据 PVC(危险)
   --yes, -y             免交互: 所有 [Y/n] 确认自动回答 Y(无人值守/CI 必须显式给);
                         不会授权在已有集群上重装基座 —— 交互 [Y/n] 同样不会，必须 --fresh
   --list                仅打印集群规划(只读)
@@ -174,6 +196,8 @@ $(_component_meta_list stub)
   sudo ./deploy-cluster.sh --steps cephfs_mount    # 把 CephFS models 挂到每台节点 /mnt/cephfs/models
   sudo ./deploy-cluster.sh --steps ceph --fresh     # 同上, 且清断点状态(REPEAT:0 模块重跑用)
   sudo ./deploy-cluster.sh --release 2.1.0          # 使用 2.1.0 版本树(<root>/2.1.0/offline-files)
+  sudo ./deploy-cluster.sh --check-upgrade --release 2.1.0   # 只读检查是否有新 snapshot/daily
+  sudo ./deploy-cluster.sh --check-upgrade-json     # 只读检查并输出机器 JSON
   sudo ./deploy-cluster.sh --steps platform_modules # 单独调用版本树私有平台安装器(modules/deploy.sh)
   sudo ./deploy-cluster.sh --skip platform_modules  # 全量但跳过私有平台层(operator/dev-lab 等)
   sudo ./deploy-cluster.sh --steps verify_ceph      # 只验证 Ceph(operator/CSI + ceph -s + RBD 块 I/O)
@@ -206,9 +230,35 @@ ONLY_HOSTS=""
 RELEASE_ARG=""
 VERIFY_OFFLINE_ARG=""
 NO_VERIFY_OFFLINE=0
+# --upgrade-operator: 平台升级模式(只升级 operator/平台组件, 不碰 k8s/Ceph/节点)
+UPGRADE_OPERATOR=0; UPGRADE_DRY_RUN=0
+UPGRADE_TO_RELEASE=""; UPGRADE_BACKUP_DIR=""
+UPGRADE_ALLOW_DB_MAJOR=0; UPGRADE_ACCEPT_STORAGE_CHANGE=0; UPGRADE_ACCEPT_CONFIG_DRIFT=0
+UPGRADE_ACCEPT_VERSION_CROSS=0
+DESTROY_PLATFORM_DATA=0
+# --check-upgrade: 只读版本检查(不备份/不预检/不 helm/不写集群; 见 load_config 之后的检查段)
+CHECK_UPGRADE=0; CHECK_UPGRADE_JSON=0; CHECK_UPGRADE_OUTPUT=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --fresh|--refresh) FRESH=1; shift ;;
+        # --upgrade-operator 系列: 平台升级专用(见 load_config 之后的升级门禁段)
+        # --dry-run 只做只读预检并打印计划, 不做任何修改
+        --upgrade-operator)   UPGRADE_OPERATOR=1; shift ;;
+        --upgrade-dry-run)    UPGRADE_OPERATOR=1; UPGRADE_DRY_RUN=1; shift ;;
+        # --check-upgrade 系列: 只读版本检查(与部署/计划选择互斥; 门禁在 load_config 之后)
+        --check-upgrade)      CHECK_UPGRADE=1; shift ;;
+        --check-upgrade-json) CHECK_UPGRADE=1; CHECK_UPGRADE_JSON=1; shift ;;
+        --check-upgrade-output)
+            CHECK_UPGRADE=1
+            CHECK_UPGRADE_OUTPUT="${2:?--check-upgrade-output 需要文件路径}"
+            shift 2 ;;
+        --to-release)         UPGRADE_TO_RELEASE="${2:?--to-release 需要版本号}"; shift 2 ;;
+        --accept-version-cross) UPGRADE_ACCEPT_VERSION_CROSS=1; shift ;;
+        --backup-dir)         UPGRADE_BACKUP_DIR="${2:?--backup-dir 需要目录}"; shift 2 ;;
+        --allow-db-major-upgrade) UPGRADE_ALLOW_DB_MAJOR=1; shift ;;
+        --accept-storage-change)  UPGRADE_ACCEPT_STORAGE_CHANGE=1; shift ;;
+        --accept-config-drift)    UPGRADE_ACCEPT_CONFIG_DRIFT=1; shift ;;
+        --destroy-platform-data)  DESTROY_PLATFORM_DATA=1; shift ;;
         # --yes = 免交互确认: 导出 CUBESTACK_ASSUME_YES=1 让所有 [Y/n] 确认自动 Y
         #   不含"在已有集群上重装基座": 那条路必须显式 --fresh(issue #205)。
         #   不给 --yes 时: 交互终端逐个询问 [Y/n]; 非交互环境 reset 类确认**拒绝执行**(避免无人值守误清集群)。
@@ -258,8 +308,21 @@ if [ -n "${PROFILE_ARG:-}" ]; then
     export KUBESPRAY_PROFILE="${PROFILE_ARG}"
     vlog "  --profile ${PROFILE_ARG} → KUBESPRAY_PROFILE(本机 cluster.conf 不变)"
 fi
-# --release: 在 load_config 之前 export(load_config 以环境变量优先读 CUBESTACK_RELEASE)
-if [ -n "${RELEASE_ARG:-}" ]; then
+# --release: 非检查模式在 load_config 之前 export(load_config 以环境变量优先读 CUBESTACK_RELEASE)。
+# 检查模式只解析目标树位置, **不 export CUBESTACK_RELEASE**: release 模式会在 load_config 里
+# 对缺失/不完整的 release.env 硬退出(rc 1), 而检查契约要求这类目标树返回 2 + JSON。
+if [ "${CHECK_UPGRADE}" = "1" ]; then
+    export CUBESTACK_RELEASE_AUTO=false
+    _CHECK_OFFLINE_ROOT=""
+    _cu_release="${RELEASE_ARG:-${CUBESTACK_RELEASE:-}}"
+    unset CUBESTACK_RELEASE
+    if [ -n "${_cu_release}" ]; then
+        _CHECK_OFFLINE_ROOT="${CUBESTACK_RELEASE_ROOT:-${REPO_ROOT}/offline-releases}/${_cu_release}/offline-files"
+        export OFFLINE_FILES_ROOT="${_CHECK_OFFLINE_ROOT}"
+        vlog "  --release ${_cu_release} → OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT}(检查模式, 不做 release-mode 校验)"
+    fi
+    unset _cu_release
+elif [ -n "${RELEASE_ARG:-}" ]; then
     export CUBESTACK_RELEASE="${RELEASE_ARG}"
     vlog "  --release ${RELEASE_ARG} → CUBESTACK_RELEASE(本机 cluster.conf 不变)"
 fi
@@ -281,13 +344,167 @@ fi
 export ONLY_HOSTS
 
 # ---------------- 配置加载 + 模块解析 ----------------
-load_config
+# --check-upgrade-json 的 stdout 必须是纯 JSON: 检查模式下把配置加载的诊断输出改走 stderr。
+if [ "${CHECK_UPGRADE}" = "1" ]; then
+    load_config 1>&2
+else
+    load_config
+fi
 # 版本树里的私有模块只在 load_config 之后才知道位置。首次 discover_modules 发生在参数
 # 解析之前, 那时额外目录还不存在, 所以这里重新合并 + 重新发现。公共版本没有额外目录,
 # 这次调用是空操作。
-if [ -n "${CUBESTACK_EXTRA_MODULES_DIRS:-}" ]; then
+# --check-upgrade 只读检查不需要版本树模块(deploy.sh/模块目录), 跳过合并 —— 否则一个
+# 只带 modules/upgrade-contract 的目标树会在检查前被模块框架判成"非法模块目录"。
+if [ -n "${CUBESTACK_EXTRA_MODULES_DIRS:-}" ] && [ "${CHECK_UPGRADE}" != "1" ]; then
     cs_merge_modules_dirs
     discover_modules || exit 1
+fi
+
+# ---------------- 只读升级检查(--check-upgrade) ----------------
+# 必须在任何预检/备份/离线门禁/模块循环之前完成并退出: 只读、不加锁、不需要 root、
+# 不要求版本树 modules/deploy.sh(公开 installer 也可检查目标树是否可升级)。
+# 当前版本只从集群读取(CSC releaseRef -> ConfigMap), 不读旧 offline-files ——
+# 旧版本树可能已删除; 目标版本来自本次挂载/--release 选中的版本树。
+# 升级/检查模式共用的计划门禁: 拒绝与只读/升级冲突的部署选择(消息带模式名)。
+_upgrade_reject_common_plan_flags() {  # <mode-label>; 冲突时置 _up_err=1
+    local _label="$1"
+    [ "${FRESH}" = "1" ] && { err "${_label} 与 --fresh 互斥: --fresh 是破坏性覆盖安装"; _up_err=1; }
+    [ "${WITH_K8S}" = "1" ] && { err "${_label} 不支持 --with-k8s"; _up_err=1; }
+    [ "${SCALE_ONLY}" = "1" ] && { err "${_label} 不支持 --with-scale"; _up_err=1; }
+    [ -n "${PHASE_ARG}" ] && { err "${_label} 不接受 --phase"; _up_err=1; }
+    [ -n "${ONLY_HOSTS}" ] && { err "${_label} 不接受 --only"; _up_err=1; }
+    [ -n "${ENABLE_PERSIST_ARG}" ] && { err "${_label} 不接受 --enable"; _up_err=1; }
+    [ -n "${SKIP_ARG}" ] && { err "${_label} 不接受 --skip"; _up_err=1; }
+    return 0
+}
+if [ "${CHECK_UPGRADE}" = "1" ]; then
+    _up_err=0
+    _upgrade_reject_common_plan_flags "--check-upgrade"
+    [ -n "${STEPS_ARG}" ] && { err "--check-upgrade 不接受 --steps"; _up_err=1; }
+    [ "${LIST_STEPS}" = "1" ] && { err "--check-upgrade 不接受 --list-steps"; _up_err=1; }
+    [ "${LIST}" = "1" ] && { err "--check-upgrade 不接受 --list"; _up_err=1; }
+    [ "${UPGRADE_OPERATOR}" = "1" ] && { err "--check-upgrade 与 --upgrade-operator/--upgrade-dry-run 互斥"; _up_err=1; }
+    # 当前版本只从集群读取; 其余升级专用开关在检查模式下无意义,
+    # 明确拒绝而不是静默忽略(避免用户误以为检查会按这些开关判定)。
+    [ -n "${UPGRADE_BACKUP_DIR}" ] && { err "--check-upgrade 不接受 --backup-dir"; _up_err=1; }
+    [ "${UPGRADE_ACCEPT_VERSION_CROSS}" = "1" ] && { err "--check-upgrade 不接受 --accept-version-cross(检查只报告跨度)"; _up_err=1; }
+    [ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && { err "--check-upgrade 不接受 --allow-db-major-upgrade(检查只报告 DB major)"; _up_err=1; }
+    [ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && { err "--check-upgrade 不接受 --accept-storage-change(存储由预检负责)"; _up_err=1; }
+    [ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && { err "--check-upgrade 不接受 --accept-config-drift"; _up_err=1; }
+    [ "${DESTROY_PLATFORM_DATA}" = "1" ] && { err "--check-upgrade 不接受 --destroy-platform-data(检查模式只读)"; _up_err=1; }
+    [ "${_up_err}" = "1" ] && exit 1
+    unset _up_err
+
+    # 版本树解析: 检查本身由 release 实现(modules/tools/k8s/upgrade-check.sh),
+    # installer 不再解析 CSC/release.yaml/组件版本, 只透传参数与退出码。
+    # 显式 --release 时优先目标树自己的 modules/; 否则用已发现的版本树模块目录。
+    _cu_offline="${_CHECK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT:-}}"
+    _cu_modules="$(platform_release_modules_dir "${_CHECK_OFFLINE_ROOT}" 2>/dev/null || true)"
+    if [ -z "${_cu_modules}" ] || [ ! -f "${_cu_modules}/deploy.sh" ]; then
+        err "--check-upgrade 需要完整版本树: ${_cu_modules:-<未找到>}/deploy.sh 不存在"
+        err "  请用 --release <版本> 或挂载版本树(offline-files/ + modules/)后重试"
+        exit 2
+    fi
+
+    _cu_args=( --check-upgrade )
+    [ -n "${_cu_offline}" ] && _cu_args+=( --offline-root "${_cu_offline}" )
+    [ -n "${CUBESTACK_OPERATOR_NAMESPACE:-}" ] && _cu_args+=( --namespace "${CUBESTACK_OPERATOR_NAMESPACE}" )
+    [ -n "${UPGRADE_TO_RELEASE}" ] && _cu_args+=( --to-release "${UPGRADE_TO_RELEASE}" )
+    [ "${CHECK_UPGRADE_JSON}" = "1" ] && _cu_args+=( --check-upgrade-json )
+    [ -n "${CHECK_UPGRADE_OUTPUT}" ] && _cu_args+=( --check-upgrade-output "${CHECK_UPGRADE_OUTPUT}" )
+    # 只读检查: stdout 必须只有 release 的输出(JSON 模式下尤其重要); 不写状态/不取锁。
+    # LOG_FILE 不传给 release(其 deploy.sh 会截断日志)。
+    (
+        cd "${_cu_modules}" || exit 1
+        unset LOG_FILE
+        export CUBESTACK_PLATFORM_MODULES_DIR="${_cu_modules}"
+        bash "${_cu_modules}/deploy.sh" "${_cu_args[@]}"
+    ) || exit $?
+    exit 0
+fi
+
+# ---------------- 平台升级模式(--upgrade-operator) ----------------
+# installer 只做通用编排: 参数/计划门禁、版本树解析、upgrade 契约 v2 校验、
+# 导出 CUBESTACK_UPGRADE_* 环境变量, 然后由 platform_modules 适配层调用版本树
+# deploy.sh --upgrade。预检/备份/检查全部由 release 实现, installer 不再调用自己的
+# preflight/backup/check 工具。
+if [ "${UPGRADE_OPERATOR}" = "1" ]; then
+    _up_err=0
+    _upgrade_reject_common_plan_flags "--upgrade-operator"
+    if [ -n "${STEPS_ARG}" ] && [ "${STEPS_ARG}" != "platform_modules" ]; then
+        err "--upgrade-operator 只允许 --steps platform_modules(当前: ${STEPS_ARG})"; _up_err=1
+    fi
+    [ "${_up_err}" = "1" ] && exit 1
+    unset _up_err
+
+    STEPS_ARG="platform_modules"; ENABLE_ARG=""
+    _up_modules="$(platform_release_modules_dir)" || {
+        err "--upgrade-operator 需要完整版本树: modules/deploy.sh 不存在"
+        err "  请用 --release <版本> 或挂载版本树(offline-files/ + modules/)后重试"
+        exit 2
+    }
+    export CUBESTACK_PLATFORM_MODULES_DIR="${_up_modules}"
+    # upgrade 契约握手: 目标版本树必须声明 version=2(预检/备份/检查/升级均已下沉到 release)。
+    _up_contract="${_up_modules}/upgrade-contract"
+    if [ ! -f "${_up_contract}" ] || ! grep -qx 'version=2' "${_up_contract}" 2>/dev/null; then
+        err "--upgrade-operator 需要目标版本树实现 upgrade 契约 v2: ${_up_contract}"
+        err "  文件缺失或不含 version=2 行; 该版本树不能作为升级目标"
+        exit 2
+    fi
+
+    export CUBESTACK_MODULE_ACTION=upgrade
+    # 当前版本只从集群读取(不再接受 --from-release); 清掉可能从环境继承的旧值。
+    unset CUBESTACK_UPGRADE_FROM_VERSION
+    if [ -z "${UPGRADE_TO_RELEASE}" ]; then
+        UPGRADE_TO_RELEASE="$(sed -nE 's/^RELEASE_VERSION=["'\'']?([^"'\'']+)["'\'']?$/\1/p' "${OFFLINE_FILES_ROOT}/release.env" 2>/dev/null | head -1 || true)"
+    fi
+    if [ -z "${UPGRADE_TO_RELEASE}" ]; then
+        err "--upgrade-operator 需要 --to-release 或版本树 release.env 的 RELEASE_VERSION"
+        exit 2
+    fi
+    export CUBESTACK_UPGRADE_TO_VERSION="${UPGRADE_TO_RELEASE}"
+    export CUBESTACK_UPGRADE_BACKUP_DIR="${UPGRADE_BACKUP_DIR:-/var/lib/cubestack/upgrade-backup/$(date +%Y%m%d-%H%M%S)}"
+    export CUBESTACK_UPGRADE_ALLOW_DB_MAJOR="$([ "${UPGRADE_ALLOW_DB_MAJOR}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE="$([ "${UPGRADE_ACCEPT_STORAGE_CHANGE}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT="$([ "${UPGRADE_ACCEPT_CONFIG_DRIFT}" = "1" ] && echo true || echo false)"
+    export CUBESTACK_UPGRADE_ACCEPT_VERSION_CROSS="$([ "${UPGRADE_ACCEPT_VERSION_CROSS}" = "1" ] && echo true || echo false)"
+    # 不再强制 CUBESTACK_PLATFORM_STEPS: release 默认 plan 已含
+    # upgrade_preflight → upgrade_backup → operator 模块; 只有调用方显式设置时才透传 --steps。
+    # 组件存储类等 Phase 2 变量属于 release 组件知识, installer 不再导出(契约不变量 7)。
+    say "升级模式: <自动识别> → ${UPGRADE_TO_RELEASE}; 备份目录 ${CUBESTACK_UPGRADE_BACKUP_DIR}"
+    say "  版本跨度: 同 line 直接升级; 2.1→2.2 需 --accept-version-cross; >1 minor 或 major 默认拒绝"
+    say "  版本树: ${_up_modules}(installer 只编排; 预检/备份/检查由 release 执行)"
+fi
+
+# ---------------- 升级 dry-run: 直接交给版本树 release(只读预检) ----------------
+# 不做 installer 预检/备份/集群接入门禁; 版本树 deploy.sh 自己做 root/集群访问检查,
+# 退出码(0/2/3/4/5)原样透传。--list/--list-steps 仍走只读计划展示。
+if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${UPGRADE_DRY_RUN}" = "1" ] \
+   && [ "${LIST:-0}" != "1" ] && [ "${LIST_STEPS:-0}" != "1" ]; then
+    # 版本树已在 --upgrade-operator 分支解析并导出; 这里只兜底(理论上不会走到)。
+    _up_dir="${CUBESTACK_PLATFORM_MODULES_DIR:-$(platform_release_modules_dir 2>/dev/null || true)}"
+    if [ -z "${_up_dir}" ] || [ ! -f "${_up_dir}/deploy.sh" ]; then
+        err "--upgrade-dry-run 需要完整版本树: modules/deploy.sh 不存在"
+        err "  请用 --release <版本> 或挂载版本树(offline-files/ + modules/)后重试"
+        exit 2
+    fi
+    say "只读预检: 调用版本树 ${_up_dir}/deploy.sh --upgrade-dry-run(installer 不做预检/备份)"
+    (
+        cd "${_up_dir}" || exit 1
+        # release deploy.sh 会截断 LOG_FILE; 不把 installer 的日志路径传下去。
+        unset LOG_FILE
+        export CUBESTACK_PLATFORM_MODULES_DIR="${_up_dir}"
+        export CLUSTER_CONF CLUSTER_DEFAULTS_CONF
+        export CUBESTACK_OFFLINE_ROOT="${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
+        export OFFLINE_FILES_ROOT
+        [ -n "${SSH_KEY_DIR:-}" ] && export SSH_KEY_DIR
+        [ -n "${SSH_KEY_NAME:-}" ] && export SSH_KEY_NAME
+        [ -n "${CUBESTACK_SSH_KEY_DIR:-}" ] && export CUBESTACK_SSH_KEY_DIR
+        [ -n "${CUBESTACK_SSH_KEY_NAME:-}" ] && export CUBESTACK_SSH_KEY_NAME
+        bash "${_up_dir}/deploy.sh" --upgrade-dry-run
+    ) || exit $?
+    ok "预检通过(--upgrade-dry-run): 未做任何修改"
+    exit 0
 fi
 
 # --with-k8s = 仅基座: 排除**全部 addon 阶段 operator**(自动派生, 新增 operator 无需改列表,
@@ -470,6 +687,12 @@ if ! resolve_run_steps "${STEPS_ARG}" "${SKIP_ARG}" "${_RESOLVE_ENABLE_ARG}" "${
     exit 1
 fi
 
+# 升级模式: platform_modules 的 REQUIRES 闭包会把 k8s_deploy/k8s_registry 拉进 RUN_STEPS,
+# 升级绝不能重装基座 —— 强制裁剪为只跑适配层。
+if [ "${UPGRADE_OPERATOR}" = "1" ]; then
+    RUN_STEPS=(platform_modules)
+fi
+
 # ★ 扩容专用模式(--with-scale): 只执行 k8s_scale 模块(内部自包含: 登录首 master 核对集群 →
 #   自动 diff 新节点 → 仅对新节点环境准备/装包/NTP/registry → 重生成 inventory(new_node 组)
 #   → cubestack-offline.sh scale)。
@@ -551,7 +774,7 @@ say "完整部署日志: ${LOG_FILE}"
 #   · 默认配置下优先复用已可用的 ~/.ssh/id_rsa; 否则生成/复用项目密钥并密码注入;
 #   · 覆盖 NODES 全部节点(--only 只影响后续模块);
 #   · **仅当计划包含 k8s 阶段节点步骤或 ceph/ceph_csi 时触发**:
-#     API-only 组件(--steps cubepilot 等 addon 组件)保留 ensure_cluster_access 的
+#     API-only 组件(--steps <addon 组件>)保留 ensure_cluster_access 的
 #     kubeconfig-first 路径, 不再被"某台节点不可达/无密码"挡住;
 #   · 纯 verify 步骤跳过(仅验证通常已有 kubeconfig, 不强制节点密码)。
 _need_early_ssh=0
@@ -577,6 +800,23 @@ if [ "${_need_early_ssh}" = "1" ]; then
     ensure_node_ssh_access || exit 1
 fi
 unset _need_early_ssh _idx _k
+
+# ★ 平台数据闸(Task 5): --fresh 是破坏性覆盖(clear_state + 授权 kubeadm reset / Ceph 清理),
+#   在**任何节点变更之前**确认集群里没有平台数据 PVC/CubeStackCluster。检测到即退出 3、
+#   不做任何修改; 显式 --destroy-platform-data 才放行。
+#   · 版本树 modules/ 可用时, 先调用 release `deploy.sh --check-platform-data`(组件感知);
+#     rc3 阻断, rc0 继续, rc2/5 回退 installer 通用闸并告警。
+#   · 通用闸始终保留: label cubestack.io/data=true + kube-system/registry-pvc 排除 + CSC 计数。
+#   ⚠ 必须在 ensure_node_ssh_access **之后**: 新容器里 SSH 密钥可能尚未就绪, 提前调用会
+#     把"连不上"误判为"没有数据", 放行后直接销毁平台数据(fail-open 事故)。
+#     计划不需要提前 SSH 时(纯 API/verify 步骤), 用已有的密钥走 guard 自己的 init 路径。
+#   kube-system/registry-pvc 受保护但不算平台数据, 不会单独阻断 --fresh。
+if [ "${FRESH}" = "1" ] && [ "${UPGRADE_OPERATOR}" != "1" ]; then
+    platform_data_guard "${DESTROY_PLATFORM_DATA}" || exit $?
+fi
+# --destroy-platform-data 必须贯穿到 ceph-cleanup(它可能由 k8s_deploy 的优雅覆盖间接调用,
+# 也可能由 02_ceph 模块/预检以子进程方式调用; 环境变量是其传递通道)。
+[ "${DESTROY_PLATFORM_DATA}" = "1" ] && export CEPH_CLEANUP_DELETE_PLATFORM_DATA=1
 
 # ★ Ceph 安装条件预检 + 默认回退 local-path(2026-11-20):
 #   必须在**优雅覆盖/teardown 之前**执行 —— 否则回退后 RUN_STEPS 仍含 ceph,
@@ -702,6 +942,13 @@ if [ -n "${STEPS_ARG}" ]; then
     fi
 fi
 
+# ---------------- 升级: 交给版本树 release ----------------
+# installer 不做任何预检/备份: 正式升级由 platform_modules 适配层调用
+# `deploy.sh --upgrade`(release 默认 plan: upgrade_preflight → upgrade_backup →
+# operator 模块)。--upgrade-dry-run 已在配置加载后直接委托 release 并退出。
+# 位置保持在 ensure_cluster_access 之后: 新容器里 installer 仍负责把 SSH/kubeconfig
+# 引导就绪, release 的预检/备份只消费这份访问能力。
+
 print_plan
 
 # ★ 安装前 NTP 阶段(2026-11-17 用户要求): 必须在 SSH 免密之后, 且早于 Ceph/其他 operator 的
@@ -765,9 +1012,11 @@ if [ "$(get_state k8s_deploy)" != "done" ]; then
         _te_rc=0
         bash "${SCRIPT_DIR}/tools/k8s/cluster-teardown.sh" --uninstall "${_te_args[@]}" || _te_rc=$?
         if [ "${_te_rc}" -eq 3 ]; then
-            # 用户在优雅卸载确认处回答 n → 直接退出, 不再进入 Ceph 确认/部署。
-            err "用户取消优雅卸载 → 中止本次覆盖安装(不再继续 Ceph 确认/部署)"
-            exit 1
+            # rc 3 有两种来源: 用户在优雅卸载确认处回答 n; 或组件卸载被平台数据保护拒绝
+            # (ceph-cleanup 检测到平台数据 PVC)。两者都必须整体中止, 不再进入 Ceph 确认/部署,
+            # 更不能继续 k8s reset / 7a 擦盘 —— 保持 guard 契约退出码 3。
+            err "优雅卸载中止(用户取消或组件平台数据保护拒绝; rc=3) → 终止本次覆盖安装(不做任何后续销毁)"
+            exit 3
         elif [ "${_te_rc}" -ne 0 ]; then
             warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
         fi
@@ -780,10 +1029,16 @@ fi
 # ⚠ Ceph 部署前强制确认([Y/n], 防覆盖磁盘 double-check 的兜底):
 #   print_plan 的红底提醒无确认(纯提示); 02_ceph 模块内部的确认在 k8s 部署之后,
 #   k8s_deploy 已被断点标记 done 跳过时会丢失 —— 这里在**真正开始部署前**再确认一次:
-#   CEPH_MODE=internal/external 且本次会执行 ceph 相关模块(k8s_deploy 或 ceph)时,
+#   CEPH_MODE=internal/external 且本次会执行 ceph 相关模块(k8s_deploy/ceph/ceph_csi)时,
 #   交互询问 [Y/n](CEPH_CONFIRM_SLEEP=0 跳过)供人工 double-check 存储节点/裸盘。
 #   (条件不足的回退已在更早的 ceph_apply_fallback_decision 处理; 这里只处理真正要装 Ceph 的情况)
-if [ "${CEPH_MODE:-internal}" != "none" ]; then
+#   计划无关时必须跳过: --upgrade-operator(RUN_STEPS=platform_modules)不触碰 Ceph,
+#   不能因 cluster.conf 写了 CEPH_MODE=external/internal 就弹确认(否则交互升级会被误停)。
+_ceph_plan_relevant=0
+for _ck in "${RUN_STEPS[@]:-}"; do
+    case "${_ck}" in k8s_deploy|ceph|ceph_csi) _ceph_plan_relevant=1; break ;; esac
+done
+if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ]; then
     # ★ CEPH_MODE=external(由 load_config 归一化): 接入外部已有 Ceph, 不涉及本地裸盘/
     #   覆盖确认 —— 跳过存储节点/裸盘检测、已有 CephCluster 清理, 仅提示外部连接。
     # ★ 2026-09-11(用户要求): external 模式部署前**[Y/n] 确认**(与 internal 裸盘确认对称)——
@@ -1042,20 +1297,29 @@ if [ "${CEPH_MODE:-internal}" != "none" ]; then
             #   (同一套官方安全序: PVC → nodeplugin → pool/cluster; 含 registry-pvc 保护与
             #   300s 等待; Rook 擦盘兜底仍由模块 7a 物理清盘承担).
             say "清理已有 Ceph(官方安全序: 删 ceph PVC → CSI 正常 unmap → 删 rbd nodeplugin → 删 pool/cluster)..."
-            bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh" --delete-cluster \
-                || warn "旧 Ceph 删除失败/超时(继续; 模块 7a 将物理清盘兜底)"
+            _ceph_cleanup_rc=0
+            bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh" --delete-cluster || _ceph_cleanup_rc=$?
+            if [ "${_ceph_cleanup_rc}" -eq 3 ]; then
+                # 平台数据保护(rc 3): 不得当作"删除失败但继续" —— 后续 7a 会物理清盘销毁数据。
+                err "平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC) —— 已中止, 未做任何销毁"
+                err "  升级请使用 --upgrade-operator; 确认要销毁这些数据请显式加: --destroy-platform-data"
+                exit 3
+            elif [ "${_ceph_cleanup_rc}" -ne 0 ]; then
+                warn "旧 Ceph 删除失败/超时(继续; 模块 7a 将物理清盘兜底)"
+            fi
+            unset _ceph_cleanup_rc
             ok "旧 Ceph 资源清理流程完成(物理清盘见模块 7a)"
         fi
         unset _CEPH_EXIST _FM_IP _CEPH_SSH_KEY _CEPH_GONE _CEPH_STATE
         unset _ceph_cs _CEPH_CONFIRM_HOSTS _CEPH_CONFIRM_DISKS _CEPH_CONFIRM_TSV _CEPH_CONFIRM_DETECT_FAIL _h _ip _line _l _ds _hn _g _grp _norm _h2 _d
         fi   # if [ -n "${_ceph_confirm_in}" ](internal 模式确认块)
     fi   # else(external 模式跳过确认)
-    unset _ceph_confirm_in
+    unset _ceph_confirm_in _ck _ceph_plan_relevant
 fi
 
 # ---------------- 调度: 按模块文件顺序执行选中的模块 ----------------
 say "==== 开始一键部署(共 ${#RUN_STEPS[@]} 个模块) ===="
-FAILED=0
+FAILED=0; FAILED_RC=0
 for key in "${RUN_STEPS[@]:-}"; do
     # 安装前 NTP 阶段已执行过的步骤, 循环里跳过(避免重复同步; 不影响 scale 模块的直接调用)。
     if [ "${CUBESTACK_EARLY_NTP_DONE:-0}" = "1" ] && [ "${key}" = "k8s_ntp" ]; then
@@ -1066,14 +1330,25 @@ for key in "${RUN_STEPS[@]:-}"; do
         say "[${key}] 已在安装前就绪检查阶段完成, 跳过重复执行"
         continue
     fi
-    run_module "${key}" || { FAILED=1; break; }
+    # run_module 原样返回模块退出码(升级契约 2-5); 用 || 捕获, 避免 set -e 提前退出丢掉码。
+    _rc=0
+    run_module "${key}" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then FAILED=1; FAILED_RC="${_rc}"; break; fi
 done
 
 # ---------------- 汇总 ----------------
 echo "============================================="
 if [ "${FAILED}" = "1" ]; then
     warn_unhealthy_pods   # 2026-10-12: 失败也巡检一眼(仅告警; 不可达静默跳过)
-    err "部署中断: 模块 ${key} 失败(可用 --skip ${key} 跳过或修复后重跑, --fresh 清状态重跑)"
+    err "部署中断: 模块 ${key} 失败(rc=${FAILED_RC}; 可用 --skip ${key} 跳过或修复后重跑, --fresh 清状态重跑)"
+    # 只有升级模式透传 release 退出码; 契约 §3 只定义 0/2/3/4/5, 其余非 0 一律按 1 处理。
+    # 普通安装保持历史行为(统一 1), 避免改变既有 CI/脚本语义。
+    if [ "${UPGRADE_OPERATOR:-0}" = "1" ]; then
+        case "${FAILED_RC}" in
+            2|3|4|5) exit "${FAILED_RC}" ;;
+            *)       exit 1 ;;
+        esac
+    fi
     exit 1
 fi
 echo -e "\033[32m✅ 一键部署流程完成(配置: ${CLUSTER_CONF})\033[0m"
@@ -1114,7 +1389,7 @@ else
 fi
 # CubeStack Web UI(Envoy Gateway; 所有模块/镜像推送完成后动态发现)
 # 平台 operator 现由版本树 modules/deploy.sh 部署(platform_modules 适配层), RUN_STEPS
-# 不再包含 cubestack_operator。仅当私有平台安装器确实存在时才探测 UI, 避免公共发布树
+# 不再包含平台 operator 模块。仅当私有平台安装器确实存在时才探测 UI, 避免公共发布树
 # (无 modules/)白白等待 30s 并打印误导性提示。
 # 版本树 operator 模块自 release 5e51861 起 DEFAULT:1 且内联默认 enabled=true(不再由
 # cubestack-operator.conf 提供默认), 因此这里缺省也按 true —— 只有显式 false 才跳过探测,
