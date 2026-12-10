@@ -659,7 +659,7 @@ _topo_sort_requires() {
 }
 
 # ---------------- 调度: 执行单个模块(断点续跑感知) ----------------
-# run_module <key>  成功/跳过返回 0; 失败返回 1
+# run_module <key>  成功/跳过返回 0; 失败返回模块的真实退出码(升级契约 2-5 透传)
 run_module() {
     local key="$1" idx script repeat
     idx="$(module_index "${key}")"
@@ -688,9 +688,13 @@ run_module() {
         err "检测到已有集群且没有 --fresh 授权 → 中止部署"
         return 1
     fi
-    if [ "${key}" = "k8s_deploy" ] && ! teardown_before_overwrite; then
-        err "优雅覆盖被拒绝/失败 → 中止部署"
-        return 1
+    if [ "${key}" = "k8s_deploy" ]; then
+        local _te_rc=0
+        teardown_before_overwrite || _te_rc=$?
+        if [ "${_te_rc}" -ne 0 ]; then
+            err "优雅覆盖被拒绝/失败 → 中止部署"
+            return "${_te_rc}"
+        fi
     fi
     say "[${key}] ${MODULE_DESC[$idx]:-${MODULE_SCRIPT[$idx]}} ..."
     say "  执行: ${script}"
@@ -699,8 +703,9 @@ run_module() {
         ok "模块 [${key}] 完成"
         return 0
     else
-        err "模块 [${key}] 执行失败(${script}),退出码 $?"
-        return 1
+        local rc=$?
+        err "模块 [${key}] 执行失败(${script}, rc=${rc})"
+        return "${rc}"
     fi
 }
 
@@ -974,7 +979,9 @@ base_redeploy_needs_fresh() {
 # 与 notify_base_redeploy 同位的**动作版**: 新容器场景挂点 A(deploy-cluster.sh 预检)因还没有
 # SSH 密钥探测不到集群 → 到这里(vm_sshkey/k8s_passwordless 已跑完)密钥就绪, 补齐"优雅覆盖":
 # 按安装登记反序卸载已装组件(含 ceph 压轴)。CUBESTACK_TEARDOWN_DONE 防与挂点 A 双跑。
-# 恒返回 0(不拦停); 失败仅警告 —— 后续 ceph 安全序与 kubeadm reset 兜底。
+# 返回: 0=继续; 1=拒绝/未授权; 3=平台数据保护拒绝(致命, 不得继续覆盖)
+#   rc 3 由 cluster-teardown 的组件卸载保护产生; run_module 原样传播并中止部署。
+#   其他非 0(超时/网络)仅警告 —— 后续 ceph 安全序与 kubeadm reset 兜底。
 teardown_before_overwrite() {
     [ "${CUBESTACK_TEARDOWN_DONE:-0}" = "1" ] && return 0
     [ "$(module_get_state k8s_deploy)" = "done" ] && return 0   # 断点续跑完成 → 不会执行 → 不涉及(冗余防御)
@@ -990,7 +997,18 @@ teardown_before_overwrite() {
     # 计划感知(I1): 本函数在 deploy-cluster 进程内执行, RUN_STEPS 为全局; 引擎据此跳过
     # "非本次计划"的拆除(尤其不含 ceph 时保留 Ceph 集群/OSD 数据; 与覆盖预检 _RUN_CEPH 同源)
     export CUBESTACK_TEARDOWN_PLAN_STEPS="${RUN_STEPS[*]:-}"
-    bash "${_te}" --uninstall || warn "优雅卸载未完成(继续; ceph 安全序与 k8s 覆盖流程兜底)"
+    # rc 3 = 平台数据保护拒绝(数据 PVC 存在): 必须致命, 绝不能 warn 后继续进入 k8s_deploy。
+    local _te_rc=0
+    bash "${_te}" --uninstall || _te_rc=$?
+    if [ "${_te_rc}" -eq 3 ]; then
+        err "优雅卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC) —— 中止覆盖, 未进入 k8s_deploy"
+        err "  升级请使用: deploy-cluster.sh --upgrade-operator"
+        err "  确认要销毁平台数据请显式加: --destroy-platform-data"
+        return 3
+    fi
+    if [ "${_te_rc}" -ne 0 ]; then
+        warn "优雅卸载未完成(rc=${_te_rc}; 继续; ceph 安全序与 k8s 覆盖流程兜底)"
+    fi
     export CUBESTACK_TEARDOWN_DONE=1
     return 0
 }
@@ -1179,8 +1197,12 @@ print_plan() {
     echo "  SSH密钥: ${SSH_KEY_NAME:-cubestack_k8s}   默认密码: ${_pw_state}"
     unset _pw_state
     echo "  本次执行模块: ${RUN_STEPS[*]:-<空>}"
-    print_undeployed_summary
-    plan_warn_base_redeploy
+    # 升级模式(--upgrade-operator)是专用计划: 不展示"未部署组件"汇总/基座重装提示,
+    # 也不提示 Ceph 启用 —— 升级不会触碰这些组件/流程。普通安装输出保持原样。
+    if [ "${UPGRADE_OPERATOR:-0}" != "1" ]; then
+        print_undeployed_summary
+        plan_warn_base_redeploy
+    fi
     echo "  节点规划(5字段: role,hostname,ip,ssh_user,ssh_password; 虚拟机创建由 tools/vm/create-vms.sh 独立执行):"
     local line
     for line in "${NODES[@]:-}"; do
@@ -1191,7 +1213,7 @@ print_plan() {
     # Ceph 启用提示(精简一行; 部署开始前由 deploy-cluster.sh 红底列出 节点+裸盘(internal)
     # 或外部连接参数(external)并询问 [Y/n], 避免两处重复 —— 此处仅供 --list 只读场景知悉
     # ceph 将启用, 不执行检测/确认)
-    if [ "${CEPH_MODE:-internal}" != "none" ]; then
+    if [ "${UPGRADE_OPERATOR:-0}" != "1" ] && [ "${CEPH_MODE:-internal}" != "none" ]; then
         if [ "${CEPH_MODE}" = "external" ]; then
             echo "  ⚠ Ceph 启用(CEPH_MODE=external 接入外部 Ceph); 部署开始前会红底列出外部连接参数并询问 [Y/n]"
             echo "    CEPH_ENV_CONFIRM_SLEEP=0 跳过确认(核对 external-ceph.env / CEPH_MONITORS; --list 仅提示)"
