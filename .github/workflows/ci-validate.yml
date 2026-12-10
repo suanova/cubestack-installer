@@ -156,6 +156,17 @@ jobs:
           set -euo pipefail
           bash deployments/scripts/tools/tests/test-ceph-nbd-guards.sh
 
+      # operator/平台组件升级(解耦后): installer 只编排/委托; CLI 门禁 / 通用数据 PVC 分类 /
+      # 平台适配层 / 数据闸(release 优先 + 通用回退) / Ceph 清理保护(全部离线, 无集群)
+      - name: Operator 升级门禁回归
+        run: |
+          set -euo pipefail
+          bash deployments/scripts/tools/tests/test-upgrade-operator-cli.sh
+          bash deployments/scripts/tools/tests/test-platform-data-pvcs.sh
+          bash deployments/scripts/tools/tests/test-platform-modules-adapter.sh
+          bash deployments/scripts/tools/tests/test-platform-data-guard.sh
+          bash deployments/scripts/tools/tests/test-ceph-cleanup-protect.sh
+
       # 大镜像推送加速离线回归: config-digest 幂等 / 参数透传 / 有界并发
       - name: 大镜像推送加速离线回归(image push)
         run: |
