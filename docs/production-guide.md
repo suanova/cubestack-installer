@@ -408,7 +408,7 @@ CEPH_CSI_ENABLED="${CEPH_CSI_ENABLED:-true}"  # ← 置 true:供给层(池 + Sto
 | 存储节点 | `CEPH_NODES` / `CEPH_NODE_ROLE` / `CEPH_NODE_LABEL` | 空 / `master` / `ceph-storage=rook-ceph` | `CEPH_NODES` 非空则**优先级最高且不做角色过滤**;否则按角色从 `NODES` 里选。⚠ 存储节点数 < `CEPH_MIN_NODES`(默认 **3**)→ **不创建 CephCluster**(只 warn 不中断,表现为"静默没装") |
 | master 可调度 | `CEPH_ENABLE_MASTER_SCHEDULE` | `true` | 存储节点是 master 时,master 上默认带 `NoSchedule` 污点 → 模块**自动摘掉**(幂等);恢复:`kubectl taint nodes <master> node-role.kubernetes.io/control-plane=:NoSchedule` |
 | 用哪些盘 | `CEPH_DATA_DISK_POLICY` / `CEPH_DATA_DISKS` / `CEPH_DETECT_EXCLUDE` | `auto` / 空 / `^(sda\|sr0\|vda\|nbd[0-9]+)$` | `auto` 自动检测(**`free` ∪ `ceph`**,`inuse`/`mixed` 既不进 CR 也不清理);`explicit` 手工指定:`"node1:/dev/vdb,/dev/vdc;node2:/dev/vdb"` |
-| 部署前确认 | `CEPH_CONFIRM_SLEEP` | `60` | 红底列出"各节点磁盘按类分组 + 判定证据"并 sleep 供人工复核(生产别设 0) |
+| 部署前确认 | `CEPH_CONFIRM_SLEEP` | `30` | 红底列出"各节点磁盘按类分组 + 判定证据"并 sleep 供人工复核(生产别设 0) |
 | mon / mgr | `CEPH_MON_COUNT` / `CEPH_MGR_COUNT` | 3 / 2 | mon 必须奇数且 `allowMultiplePerNode=false`;mgr=2 是 active+standby(**单 mgr 是滚动单点**) |
 | 副本 | `CEPH_POOL_REPLICAS` / `CEPH_POOL_MIN_SIZE` | 3 / 2 | 故障域 = **host**;`min_size=2` 保证宕一台主机池仍可写 |
 | OSD 内存 | `CEPH_OSD_MEMORY_TARGET` | 12(GiB) | 大盘(7TB 级)默认值;小盘可调小省内存 |

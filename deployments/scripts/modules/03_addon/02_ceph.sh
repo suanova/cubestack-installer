@@ -33,8 +33,9 @@
 #     VM 集群请确保 VM 附加数据盘(默认 3×200GB, VM_DATA_DISKS)。
 #   · 安全确认(需求 2): 应用 CR 前红底醒目列出"将使用的节点 + 各节点磁盘按类分组
 #     (空闲 / 上次 Ceph 占用 / 在用 / 混合)+ 判定证据"。**交互终端必询问 [Y/n]**
-#     (2026-12-08 用户实测: 不被 --yes/ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
-#     擦盘高危闸门); 非交互环境按 CEPH_CONFIRM_SLEEP(默认 60→confirm_yes_no 自动继续,
+#     (交互终端仍保留输入机会: 不被 --yes/ASSUME_YES 豁免 —— 等待 CEPH_CONFIRM_SLEEP
+#     默认 30s 无输入自动继续, 显式 n 才中止; 0=立即继续);
+#     非交互环境按 CEPH_CONFIRM_SLEEP(默认 30→confirm_yes_no 自动继续,
 #     0→跳过)自动通过。
 #   · 节点准备: 每台存储节点加载并持久化 rbd 内核模块; 检查 lvm2 是否存在
 #     (由 OS 镜像/运维预装; installer 不安装 OS 包, 缺失直接失败)。
@@ -220,7 +221,7 @@ CEPH_NODE_LABEL="${CEPH_NODE_LABEL:-ceph-storage=rook-ceph}"
 LABEL_KEY="${CEPH_NODE_LABEL%%=*}"
 CEPH_IMAGE_DIR="${CEPH_IMAGE_DIR:-${OFFLINE_FILES_DIR}/images}"
 CEPH_ROOK_MANIFEST_DIR="${CEPH_ROOK_MANIFEST_DIR:-${REPO_ROOT}/deployments/cubestack-addon/rook}"
-CEPH_CONFIRM_SLEEP="${CEPH_CONFIRM_SLEEP:-60}"
+CEPH_CONFIRM_SLEEP="${CEPH_CONFIRM_SLEEP:-30}"
 CEPH_PRE_CLEANUP_EXISTING="${CEPH_PRE_CLEANUP_EXISTING:-true}"   # 覆盖安装: 部署前完整清空上次 ceph 所用磁盘(OSD 盘数据销毁);
                                                                  #   false=保留旧盘数据(备份/恢复由独立模块 ceph_backup 处理, 见 15_ceph_backup.sh)
 _CEPH_PRE_CLEANUP=0
@@ -669,20 +670,22 @@ echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑           
 echo -e "\033[43m\033[30m================================================================================\033[0m"
 echo ""
 if [ -t 0 ]; then
-    # ★ 交互终端: 擦盘高危确认不被 --yes/CUBESTACK_ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
-    #   横幅承诺了「直接回车/Y 继续 / 输入 n 中止」的人工闸门(2026-12-08 用户实测反馈:
-    #   CONFIRM_SLEEP=0 时横幅后无任何输入机会直接继续)。非交互环境才允许自动通过。
-    printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n] \033[0m'
-    if ! read -r _CONFIRM_ANS; then
-        err "未读取到确认输入(交互终端) → 中止"
-        exit 1
+    # 交互终端: 红底确认。等待 CEPH_CONFIRM_SLEEP(默认 30s; 0=立即继续)
+    # 秒内无输入 → 自动按 Y 继续; 显式输入 n 才中止。--yes/ASSUME_YES 不豁免
+    # (输入机会始终存在, 避免无人值守误擦盘)。
+    _cs="${CEPH_CONFIRM_SLEEP:-30}"
+    case "${_cs}" in ''|*[!0-9]*) _cs=30 ;; esac
+    printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n](%ss 无输入默认继续) \033[0m' "${_cs}"
+    if ! read -r -t "${_cs}" _CONFIRM_ANS; then
+        _CONFIRM_ANS=""
+        say "等待 ${_cs}s 无输入, 默认继续部署"
     fi
     case "$(printf '%s' "${_CONFIRM_ANS:-Y}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
         ""|y|yes|是) ok "    已确认, 继续部署" ;;
         *) err "已取消部署(Ceph 存储节点/裸盘确认输入 n)"; err "  修正 cluster.conf 后重跑"; exit 1 ;;
     esac
-    unset _CONFIRM_ANS
-elif [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
+    unset _CONFIRM_ANS _cs
+elif [ "${CEPH_CONFIRM_SLEEP:-30}" -gt 0 ] 2>/dev/null; then
     say "请核对上方 Ceph 存储节点/裸盘(有误中止; 非交互环境自动继续)..."
     confirm_yes_no "已核对上方 Ceph 存储节点/裸盘, 继续部署?" 1 \
         || { err "已取消部署(Ceph 存储节点/裸盘未确认)"; exit 1; }

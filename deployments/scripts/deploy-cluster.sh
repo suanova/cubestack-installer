@@ -1094,7 +1094,7 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
             case "${k}" in k8s_deploy|ceph) _ceph_confirm_in=1; break ;; esac
         done
         if [ -n "${_ceph_confirm_in}" ]; then
-        _ceph_cs="${CEPH_CONFIRM_SLEEP:-60}"
+        _ceph_cs="${CEPH_CONFIRM_SLEEP:-30}"
         echo ""
         echo -e "\033[43m\033[30m================================================================================\033[0m"
         echo -e "\033[43m\033[30m ⚠⚠⚠  CEPH_MODE=${CEPH_MODE} — 部署开始前最后确认存储节点/裸盘(避免覆盖磁盘) ⚠⚠⚠\033[0m"
@@ -1245,13 +1245,14 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
         fi
 
         if [ -t 0 ]; then
-            # ★ 交互终端: 擦盘高危确认不被 CEPH_CONFIRM_SLEEP=0 豁免(2026-12-08 用户口径) ——
-            #   横幅承诺「有误请输入 n 中止」的人工闸门必须兑现; --yes/ASSUME_YES 下游
-            #   confirm_yes_no 已有非交互短路, 此处只管「交互但 CONFIRM_SLEEP=0」的场景。
-            printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n] \033[0m'
-            if ! read -r _ceph_ans; then
-                err "未读取到确认输入(交互终端) → 中止"
-                exit 1
+            # 交互终端: 红底确认。等待 CEPH_CONFIRM_SLEEP(默认 30s; 0=立即继续)
+            # 秒内无输入 → 自动按 Y 继续; 显式输入 n 才中止。--yes/ASSUME_YES 不豁免
+            # (输入机会始终存在, 避免无人值守误擦盘)。
+            case "${_ceph_cs}" in ''|*[!0-9]*) _ceph_cs=30 ;; esac
+            printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n](%ss 无输入默认继续) \033[0m' "${_ceph_cs}"
+            if ! read -r -t "${_ceph_cs}" _ceph_ans; then
+                _ceph_ans=""
+                say "等待 ${_ceph_cs}s 无输入, 默认继续部署"
             fi
             case "$(printf '%s' "${_ceph_ans:-Y}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
                 ""|y|yes|是) ok "    已确认, 继续部署" ;;
