@@ -385,9 +385,9 @@ module_default_on() {
 # ---------------- 运行步骤解析 ----------------
 # 优先级: --steps(立即部署, 精确模式) > 默认启用 + --with-xxx - --skip
 # 注意:
-#   · --steps 精确模式: 只跑指定的模块 + 其 REQUIRES 闭包依赖, **不再带出默认启用的 operator**
-#     (曾因 --steps local_path,k8s_registry 意外带出 metax_gpu 而误部署); 基座模块
-#     (env/k8s 阶段 + metallb/local_path/k8s_registry)不受影响, 仍按默认启用参与。
+#   · --steps 精确模式: 只跑指定的模块 + 其 REQUIRES 闭包依赖, **不预置任何默认启用模块**
+#     (既不带上默认启用的 operator, 也不带上 DEFAULT:1 且无 TOGGLE 的 addon 适配层);
+#     基座模块仅在显式点名时保留, 不再"先加入再过滤"。
 #   · --steps 显式命名 operator 时, 同样只部署被指定的 operator(+基座), 见 OPERATOR_MODULES 说明。
 #   · --steps verify 保持精确: 只跑全部验证模块, 不拉基座。
 #   · --enable 组件由调用方并入 enable_arg(启用+立即部署), 顶层语义见 deploy-cluster.sh。
@@ -445,10 +445,17 @@ resolve_run_steps() {
     fi
 
     # 默认模式: 默认启用 + 显式启用 - 显式跳过
-    for i in "${!MODULE_KEY[@]}"; do
-        _phase_ok "$i" || continue
-        module_default_on "$i" && RUN_STEPS+=("${MODULE_KEY[$i]}")
-    done
+    # ★ --steps 精确模式**不预置默认启用模块**(2026-12-10): 精确模式只认显式
+    #   --steps/--enable + REQUIRES 闭包。此前会把 DEFAULT:1 且无 TOGGLE 的 addon
+    #   模块(platform_modules)当作"默认启用"留在计划里, 导致 --steps t_head_ppu
+    #   连带调用私有平台安装器(push dev-lab/llm-image)。基座模块本就由下面的
+    #   单组件过滤剔除, 无需先加入; 显式点名的模块由 enable_arg 循环加入。
+    if [ "${_steps_precise}" = "0" ]; then
+        for i in "${!MODULE_KEY[@]}"; do
+            _phase_ok "$i" || continue
+            module_default_on "$i" && RUN_STEPS+=("${MODULE_KEY[$i]}")
+        done
+    fi
     for s in ${enable_arg//,/ }; do
         [ -z "${s}" ] && continue
         nk="$(normalize_key "${s}")"

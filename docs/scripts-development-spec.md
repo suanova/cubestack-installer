@@ -271,7 +271,7 @@ operator 模块与 NVIDIA GPU operator 模块均调用它 —— 新模块**应�
 > 验证:`bash deployments/scripts/tools/check-modules.sh`(静态校验, 必须 exit 0);
 > `sudo ./deploy-cluster.sh --list-steps` 应出现新模块(紧凑列表: 状态/↻/←N;
 > 完整 DESC/文件/依赖用 `--list-steps --verbose`);
-> `sudo ./deploy-cluster.sh --steps <key>` 可单独执行(--steps 精确模式: 只跑指定的模块 + REQUIRES 依赖, 不带出默认启用的其他 operator)。
+> `sudo ./deploy-cluster.sh --steps <key>` 可单独执行(--steps 精确模式: 只跑指定的模块 + REQUIRES 闭包依赖, 不预置任何默认启用模块——既不带上默认启用的其他 operator, 也不带上 `DEFAULT:1` 且无 `TOGGLE` 的 addon 适配层)。
 >
 > ⭐ 专项可执行流程见 `.claude/skills/cubestack-add-module/SKILL.md`(历史事故警示 + 测试用例)。
 
