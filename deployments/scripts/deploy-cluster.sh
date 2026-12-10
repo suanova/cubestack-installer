@@ -1072,6 +1072,7 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
         done < <(ceph_storage_hosts)
         unset _h
         _CEPH_CONFIRM_DETECT_FAIL=0
+        _DETECT_ERR=""
         # 显式 CEPH_NODES/CEPH_DATA_DISKS 先校验: 节点之间必须用分号, 不能误用逗号把
         # 三块盘都解析到第一个节点(2026-10-26 实机)。
         ceph_validate_explicit_config \
@@ -1102,9 +1103,12 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
             done <<< "${CEPH_DATA_DISKS}"
         else
             # 自动检测(SSH 直连, 与 ceph 模块同工具); 节点免密未配置/无盘 → 降级提示
+            # stderr 先落临时文件: 检测工具的 load_config/vlog 日志不得插进红底确认横幅,
+            # 横幅结束后再以灰色输出(LOG_VERBOSE=1 时), 保持黄色告警内容连续。
             _DETECT_ARGS=()
             for _h in "${_CEPH_CONFIRM_HOSTS[@]}"; do _DETECT_ARGS+=(--node "${_h}"); done
-            _DETECT_OUT="$(bash "${SCRIPT_DIR}/tools/k8s/ceph-detect-disks.sh" "${_DETECT_ARGS[@]}" -m --classify)" || true   # stderr 透传: 显示检测过程与失败原因(SSH 失败/无裸盘)
+            _DETECT_ERR="$(mktemp "${TMPDIR:-/tmp}/cubestack-ceph-detect.XXXXXX")"
+            _DETECT_OUT="$(LOG_VERBOSE=0 bash "${SCRIPT_DIR}/tools/k8s/ceph-detect-disks.sh" "${_DETECT_ARGS[@]}" -m --classify 2>"${_DETECT_ERR}")" || true
             if [ -n "${_DETECT_OUT}" ]; then
                 while IFS=$'\t' read -r _hn _dev _cls _ev; do
                     [ -n "${_hn}" ] && [ -n "${_dev}" ] || continue
@@ -1117,7 +1121,6 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
             else
                 _CEPH_CONFIRM_DETECT_FAIL=1
             fi
-            unset _DETECT_ARGS _DETECT_OUT
         fi
         # 按分类分组显示各节点磁盘(含判定证据); 显式 CEPH_DATA_DISKS 路径没有分类数据,
         # 退回单行显示(那条路径盘名是人指定的, 本来就不需要分类)
@@ -1168,6 +1171,15 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
         echo -e "\033[43m\033[30m   判定证据见各盘下方(判定按强证据, 不做猜测); 显式用 CEPH_DATA_DISKS 可指定盘\033[0m"
         echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正 ${CLUSTER_CONF} 后重跑                    \033[0m"
         echo -e "\033[43m\033[30m================================================================================\033[0m"
+        # 检测过程的 stderr(load_config/进度/失败原因)放在黄色横幅之后输出, 避免打断告警内容。
+        if [ -s "${_DETECT_ERR}" ] && [ "${LOG_VERBOSE}" = "1" ]; then
+            echo -e "\033[90m[Ceph 磁盘检测输出]\033[0m"
+            while IFS= read -r _dl; do
+                if [ -n "${_dl}" ]; then echo -e "\033[90m${_dl}\033[0m"; fi
+            done < "${_DETECT_ERR}"
+        fi
+        if [ -n "${_DETECT_ERR}" ]; then rm -f "${_DETECT_ERR}"; fi
+        unset _dl _DETECT_ERR _DETECT_ARGS _DETECT_OUT
 
         # ★ 检测已有 CephCluster(覆盖 K8s 重装时决定"清理销毁"还是"保留数据"):
         #   默认清理(CEPH_PRE_CLEANUP_EXISTING=true): 重装前完整清空上次 ceph 所用磁盘, 旧数据销毁;
