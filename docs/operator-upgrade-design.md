@@ -151,6 +151,7 @@ CUBESTACK_UPGRADE_ALLOW_STORAGE_CHANGE=false|true
 CUBESTACK_UPGRADE_ACCEPT_CONFIG_DRIFT=false|true
 CUBESTACK_UPGRADE_ACCEPT_VERSION_CROSS=false|true
 CUBESTACK_UPGRADE_MAX_MINOR_SPAN=1            # 例外跨版本(2.1->2.3 设 2)
+CUBESTACK_UPGRADE_PUSH_EXTRA_IMAGES=true|false # 升级时只推送新增的 dev-lab/model 镜像(默认 true)
 CUBESTACK_PLATFORM_MODULES_DIR=<版本树 modules 路径>
 CUBESTACK_OPERATOR_CONF=<版本树 modules/config/cubestack-operator.conf>
 CLUSTER_CONF=<installer cluster.conf>
