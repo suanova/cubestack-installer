@@ -128,6 +128,8 @@ exporter 默认随 device plugin 部署)。
 
 ### 5.4 卸载
 
+#### 仅移除 PPU 组件
+
 只移除 PPU 组件时，手工删除以下资源(不影响集群其他组件)：
 
 ```bash
@@ -143,9 +145,16 @@ kubectl -n thead-ppu delete cm t-head-ppu-config --ignore-not-found
 
 KMD、SAIL SDK 和节点标签保留。
 
+#### 全集群销毁(非 PPU 专用)
+
 > ⚠ `cluster-teardown.sh --uninstall --yes` 是**全集群组件**反序卸载，不是 PPU 专用。
 > 它会按安装登记卸载其他组件；内部 Ceph 场景可能删除 CephCluster 及其 Bound PVC 数据。
-> 仅在计划整体销毁集群时使用，执行前务必先 `--list` 核对完整计划。
+> 仅用于计划整体销毁集群。执行前必须先 `cluster-teardown.sh --list` 核对完整计划：
+
+```bash
+sudo ./tools/k8s/cluster-teardown.sh --list
+sudo ./tools/k8s/cluster-teardown.sh --uninstall --yes   # 仅在确认完整计划后执行
+```
 
 ## 6. 验证
 
