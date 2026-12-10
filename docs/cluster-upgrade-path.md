@@ -3,6 +3,11 @@
 > **状态:未实现,仅预留接口与设计。** 2026-09-28 用户定案:"`--fresh` 是覆盖安装;升级作为未来的新 feature,
 > 可以预留出接口或者伪代码"。
 > 本文是该 feature 的设计草案,实现前不要对外承诺。
+>
+> 平台/operator 组件升级（不动 K8s 基座）已提供 Phase 1 入口：
+> `deploy-cluster.sh --upgrade-operator`，见 cubestack-release 仓库
+> [docs/operator-upgrade.md](https://github.com/suanova/cubestack-release/blob/main/docs/operator-upgrade.md)
+> 与 `docs/operator-upgrade-design.md`。本文仅讨论 K8s 基座原地升级。
 
 ## 0. 为什么不能"重跑一遍"就当升级
 
