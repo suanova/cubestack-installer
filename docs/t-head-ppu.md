@@ -1,695 +1,223 @@
-# T-Head 真武 PPU 离线部署
+# T-Head 真武 PPU 部署与运维指南
 
-CubeStack 对平头哥真武 PPU **仅集成官方 ACK 镜像方案**(2026-12-08 口径,
-自研 native 插件移出 installer,由插件仓库独立构建/测试):
+本文面向在 CubeStack 集群中部署、验证和运维 T-Head 真武 PPU 的管理员。
+Asight Compute 与 exporter 共存的详细操作见
+[`t-head-ppu-asight-runbook.md`](t-head-ppu-asight-runbook.md)。
+
+## 1. 概述
+
+CubeStack 使用**官方 ACK 镜像**集成真武 PPU：
+
+| 组件 | 作用 | 运行形态 |
+|---|---|---|
+| `ack-ppu-device-plugin` | 发现 PPU、注册 `alibabacloud.com/ppu` 资源 | DaemonSet(PPU 节点) |
+| `gpu-prometheus-exporter-ppu` | 输出 DCGM 指标(dcgm-exporter + HGGC 适配层) | DaemonSet(hostNetwork,端口 9400) |
+
+- 命名空间固定为 `thead-ppu`。
+- 节点发现：NFD 的 `feature.node.kubernetes.io/pci-1ded.present=true`，或安装器 fallback
+  标签 `thead.com/ppu.present=true`(两者 OR)。
+- 资源名：`alibabacloud.com/ppu`(ACK 可能同时上报 `ppu-*` 切片资源)。
+- 当前验收范围为**整卡分配**。CubeStack 不引入自研 device plugin、第三方 GPU
+  调度栈、逻辑切片或硬件 MIG；M890/M890P 无硬件 MIG。
+
+## 2. 前置条件
+
+1. **KMD**：节点已加载与内核匹配的真武驱动，存在 `/dev/alixpu*`，`ppu-smi -L` 正常。
+2. **内核构建环境**(由安装器代装 KMD 时需要)：`linux-headers-$(uname -r)`、`gcc`、
+   `make`、`elfutils-libelf-devel`。
+3. **SAIL SDK**(可选)：device plugin 运行不依赖；但 exporter 的 DaemonSet 会挂载节点
+   `/opt/PPU_SDK`，该目录缺失时 exporter Pod 无法启动。不安装 SDK 时请关闭 exporter
+   (`T_HEAD_PPU_EXPORTER_ENABLED=false`)，或先准备 SDK。
+4. **节点标签**：NFD 的 PCI 标签，或安装器探测后打上的 `thead.com/ppu.present=true`。
+5. **镜像**：device plugin 与 exporter 的离线 tar 已放入离线目录(见第 3 节)，
+   或允许节点直拉 ACK registry。
+6. **集群**：Kubernetes 已就绪，内置 registry 可用。
+
+## 3. 离线资产
+
+离线目录(以下称 `<T_HEAD_OFFLINE_DIR>`)位于版本树的 `t-head-ppu/` 下，
+典型为 `deployments/offline-files/t-head-ppu/`。需要准备：
 
 ```text
-官方镜像: registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:v1.4.0-8a13b6d4-topology-aliyun
-独立命名空间: thead-ppu(模块幂等自建)
-```
-
-显式设 `T_HEAD_PPU_PLUGIN_SOURCE=native` 会 fail-fast(防旧配置悄悄失效);
-两种插件都上报 `alibabacloud.com/ppu`,**同一节点只能装一个**,自研插件测试时须先卸载 ACK 版。
-
-## 前置条件
-
-1. **KMD**：节点内核驱动已加载，`/dev/alixpu`、`/dev/alixpu_ctl`、
-   `/dev/alixpu_ppu<N>` 存在；`ppu-smi -L` 正常。
-2. **KMD 与目标内核匹配**：KMD runfile 必须在目标内核上编译/安装成功。需要
-   `linux-headers-$(uname -r)`、`gcc`、`make`、`elfutils-libelf-devel`。
-3. **SAIL SDK**：可选,ACK 镜像自带 PPU 用户态库,SDK 仅用于节点侧验证/运维。
-4. **节点标签**：
-   - NFD 自动提供 `feature.node.kubernetes.io/pci-1ded.present=true`；或
-   - installer fallback 标签 `thead.com/ppu.present=true`(NFD NodeFeatureRule 与 SSH 探测双源打标)。
-   DaemonSet 的 `nodeAffinity` 对两者取 OR。
-5. **镜像**：官方 ACK 上游(见顶部),由模块推入集群内置 registry。
-
-## 离线资产
-
-```text
-deployments/offline-files/t-head-ppu/
-├── README.md
+<T_HEAD_OFFLINE_DIR>/
 ├── registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_<tag>.tar
-├── ppu-driver-<version>-<kernel>.run
-├── ppu_<hggcrt>_<os>-<version>.run
-└── linux-headers-<kernel>.deb
+├── registry-cn-wulanchabu.ack.aliyuncs.com_acs_gpu-prometheus-exporter-ppu_<tag>.tar
+├── ppu-driver-<version>-<kernel>.run        # KMD(可选, 由安装器代装时需要)
+├── ppu_<hggcrt>_<os>-<version>.run          # SAIL SDK(可选)
+└── linux-headers-<kernel>.deb               # KMD 编译所需头文件(可选)
 ```
 
-镜像 tar（联网机导出；文件名含镜像 basename + tag，模块用 `find_offline_tar` 匹配）：
+在联网机器上导出镜像 tar(文件名需包含镜像 basename 与 tag，供安装器匹配)：
 
 ```bash
 skopeo copy --override-os linux --override-arch amd64 \
-  docker://registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:v1.4.0-8a13b6d4-topology-aliyun \
-  docker-archive:deployments/offline-files/t-head-ppu/registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_v1.4.0-8a13b6d4-topology-aliyun.tar
+  docker://registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:<tag> \
+  docker-archive:<T_HEAD_OFFLINE_DIR>/registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_<tag>.tar
 ```
 
-KMD/SDK runfile 不是容器镜像，手工放入上述目录。
+exporter 镜像同理，把路径中的 `ppu-device-plugin` 换成 `gpu-prometheus-exporter-ppu`。
+安装器会把 tar 推入集群内置 registry；节点只从内置 registry 拉取镜像。
 
-## 使用
+## 4. 配置项
+
+配置写在 `cluster.conf`(模板 `cluster.conf.example`)。常用项：
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `T_HEAD_PPU_ENABLED` | `true` | PPU 组件总开关；`false` 时运行时/device plugin 跳过 |
+| `T_HEAD_PPU_NODES` | 空 | 显式指定 PPU 节点(hostname/IP，逗号或空格分隔)；空=自动探测 |
+| `T_HEAD_PPU_NODE_LABEL` | `thead.com/ppu.present` | device plugin 调度的 fallback 标签 |
+| `T_HEAD_PPU_ALLOW_NO_DEVICE` | `false` | `true`=无卡/探测失败时允许空跑(仅流水线/空跑用) |
+| `T_HEAD_PPU_INSTALL_KMD` | `false` | 是否从离线目录安装 KMD |
+| `T_HEAD_PPU_INSTALL_SDK` | `false` | 是否从离线目录安装 SAIL SDK |
+| `T_HEAD_PPU_KMD_RUNFILE` | 空 | 指定 KMD runfile；空=自动匹配 `ppu-driver-*.run` |
+| `T_HEAD_PPU_SDK_RUNFILE` | 空 | 指定 SDK runfile；空=自动匹配 `ppu_*.run` |
+| `T_HEAD_PPU_OFFLINE_DIR` | 空 | 离线目录；空=按版本树/仓库默认路径解析 |
+| `T_HEAD_PPU_ACK_IMAGE` | 官方 ACK 镜像 | device plugin 镜像 ref |
+| `T_HEAD_PPU_EXPORTER_ENABLED` | `true` | exporter 子开关；随 device plugin 一起部署，`false` 时仅部署 device plugin |
+| `T_HEAD_PPU_EXPORTER_IMAGE` | 官方 ACK 镜像 | exporter 镜像 ref |
+| `T_HEAD_PPU_EXPORTER_SOURCE` | `offline` | `offline`=用离线 tar 推内置 registry；`upstream`=节点直拉 ACK registry |
+
+> `T_HEAD_PPU_PLUGIN_SOURCE` 仅接受 `ack`；设为 `native` 会立即报错退出。
+
+## 5. 部署
+
+> `--steps <组件>` 是单组件模式：只执行指定组件及其非基座依赖，不连带其他组件或
+> 平台组件。`--enable <组件>` 会把开关写入 `cluster.conf` 并执行一次全量部署。
+
+### 5.1 节点运行时准备
 
 ```bash
-# 1. 打开总开关(默认已启用)
-sudo ./deploy-cluster.sh --enable t_head_ppu
-# 或 cluster.conf: T_HEAD_PPU_ENABLED=true
-
-# 2. 节点运行时预检（默认只预检；确认后可打开自动安装）
 sudo ./deploy-cluster.sh --steps t_head_ppu_runtime
-# cluster.conf:
-#   T_HEAD_PPU_INSTALL_KMD=true
-#   T_HEAD_PPU_INSTALL_SDK=true
+```
 
-# 3. 部署插件
+默认只做预检，不修改节点驱动/SDK。确认 runfile 与目标内核匹配后，按需打开
+`T_HEAD_PPU_INSTALL_KMD=true` / `T_HEAD_PPU_INSTALL_SDK=true` 再执行。模块会：
+
+- 探测 PPU 节点(优先 `T_HEAD_PPU_NODES`，否则自动发现)；
+- 检查 KMD/设备节点/SAIL SDK；
+- 打 `thead.com/ppu.present=true` 与 `board-type=<型号>` 标签；
+- 应用 NFD NodeFeatureRule(存在性标签)；未安装 NFD 时跳过，仅使用 fallback 标签。
+
+### 5.2 部署 device plugin + exporter
+
+```bash
 sudo ./deploy-cluster.sh --steps t_head_ppu
+```
 
-# 4. 验证
+一个步骤部署同一组件的两个 DaemonSet：
+
+- **device plugin**：推送 ACK 镜像到内置 registry、创建 `t-head-ppu-config`
+  ConfigMap、应用 RBAC 与 DaemonSet，等待节点上报 `alibabacloud.com/ppu`；
+- **exporter**：推送 exporter 镜像、应用 DaemonSet 与 Service，并校验
+  `http://<PPU节点IP>:9400/metrics` 可输出 DCGM 指标。
+
+exporter 默认随 device plugin 一起部署；节点缺少 `/opt/PPU_SDK` 等特殊情况可设
+`T_HEAD_PPU_EXPORTER_ENABLED=false`，只部署 device plugin。旧的
+`--steps t_head_ppu_exporter` 保留为别名，等价于 `--steps t_head_ppu`。
+
+### 5.3 启用并部署
+
+```bash
+sudo ./deploy-cluster.sh --enable t_head_ppu
+```
+
+将 `T_HEAD_PPU_ENABLED=true` 写入 `cluster.conf` 并立即部署(全量计划；
+exporter 默认随 device plugin 部署)。
+
+### 5.4 卸载
+
+```bash
+# 查看登记与反序卸载计划(与 deploy-cluster.sh 同目录执行)
+sudo ./tools/k8s/cluster-teardown.sh --list
+# 执行反序优雅卸载
+sudo ./tools/k8s/cluster-teardown.sh --uninstall --yes
+```
+
+卸载会删除 device plugin/exporter 的 DaemonSet、Service、RBAC 与 ConfigMap；
+KMD、SAIL SDK 和节点标签保留。
+
+## 6. 验证
+
+```bash
 sudo ./deploy-cluster.sh --steps verify_t_head_ppu
 ```
 
-## ACK PoC 失败判据
+检查项：
 
-- `failed to initialize NVML: Driver Not Loaded`，但 KMD/`/dev/alixpu*` 已验证；
-- 反复出现 ioctl/ABI 错误，疑似镜像内 `libuki` 与宿主 KMD 不匹配；
-- 无法枚举/分配整卡；
-- ACK DaemonSet/RBAC 在目标集群无法稳定重建。
+1. device plugin DaemonSet Pod 全部 Running；
+2. 节点 allocatable 出现 `alibabacloud.com/ppu*`；
+3. 冒烟 Pod 申请一个 PPU 资源，`/dev/alixpu*` 已注入；
+4. 节点挂载 SAIL SDK 时，额外执行 `ppu-smi -L`。
 
-失败时先复核 KMD/ABI;自研 native 插件(只做整卡,M890/M890P 无硬件 MIG,
-不要指望 `.sliced`)已不在本仓,由插件仓库独立验证。
+验证边界：不验证训练/推理吞吐、ICN 拓扑或切片隔离；这些需要业务镜像单独验收。
 
-## 验证边界
+常用检查命令：
 
-`verify_t_head_ppu` 验证：
-
-- DaemonSet Running；
-- 节点 `alibabacloud.com/ppu*` allocatable；
-- 冒烟 Pod 申请一个 PPU 资源，`/dev/alixpu*` 已注入；
-- 宿主挂载了 `/usr/local/PPU_SDK` 时，容器内 `ppu-smi -L` 额外执行。
-
-不验证真实训练/推理吞吐、ICN 拓扑或切片隔离；这些需要业务镜像单独验收。
-
-## 与 GPUStack 的关系
-
-GPUStack Operator 是更完整的 K8s PPU 参考（HGML 探测、`.shared/.sliced/.partitioned`、
-HGGC slicing shim、MIG、NFD、Kueue）。CubeStack 当前只吸收其关键点：
-
-- `alibabacloud.com/ppu` 资源名；
-- NFD `pci-1ded` 节点标签；
-- 设备节点 `index` 候选 + `stat` 字符设备 minor 校验；
-- 严重 ECC/XID 健康判定。
-
-不引入 GPUStack Operator/slicing shim。
-
-四种方案的完整对比、ACK 镜像拆解证据与选型依据见文末附录(原
-`t-head-ppu-solutions.md`,已并入本文件)。
-
----
-
-# 附录:Device Plugin 方案分析(2026-11 选型存档)
-
-> 结论等级说明：  
-> **已验证** = 本次实际拆镜像/读源码/跑测试得到；  
-> **官方文档** = T-Head/阿里云公开文档或仓库；  
-> **推断** = 基于事实的工程设计，需真机验证。
-
-## 0. 结论速览
-
-| 方案 | 可行性 | 适用场景 | 主要风险 |
-|---|---|---|---|
-| **ACK `ack-ppu-device-plugin` 镜像** | **PoC 可行**（已验证镜像自包含用户态库） | CubeStack 默认优先；整卡优先 | 非 ACK 官方支持；KMD ABI 必须匹配；无公开 DS/RBAC；CDI/topology/切片需实测 |
-| **GPUStack Operator 的 PPU 方案** | **K8s 原生最完整**（官方标记 Experimental） | 需要 `.shared/.sliced/.partitioned`、Kueue、NFD | 组件多；M890P 无硬件 MIG；切片是用户态加权 QoS；真机验证以 ZW810E 为主 |
-| **LJ-RuntimeKit** | **仅装 KMD 不可用** | 灵骏裸金属、已预装闭源 Runtime 包 | 缺 xdm/xpu-container-runtime/lj-runtime/10255；资源名与 ACK/AIStack 不兼容 |
-| **自研 `t-head-ppu-device-plugin`** | **整卡 fallback 可用**（PoC/自维护） | ACK PoC 失败后的兜底；整卡 | 不做切片/MIG/拓扑；依赖 `ppu-smi` 格式；未在真机验收 |
-
-**时点口径(2026-11 分析存档)：当时策略 ACK PoC 优先 + native fallback;现行口径(2026-12-08)仅官方 ACK 镜像，自研 native 已移出 installer 单独测试(见 4 节)。** 两种插件都上报
-`alibabacloud.com/ppu`，同一节点只能装一个。
-
----
-
-## 1. ACK `ack-ppu-device-plugin` 方案
-
-### 1.1 已核实的镜像事实
-
-镜像：
-
-```text
-registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin:v1.4.0-8a13b6d4-topology-aliyun
+```bash
+kubectl -n thead-ppu get ds,pods -o wide
+kubectl describe node <PPU节点> | grep 'alibabacloud.com/ppu'
+curl -s http://<PPU节点IP>:9400/metrics | grep -c '^DCGM_FI_DEV'
 ```
 
-实际拆解结果：
+## 7. 监控指标与 Asight Compute
 
-- `linux/amd64`，Ubuntu 24.04.4 LTS。
-- 入口：`/opt/run.sh` → `/usr/bin/ppu-device-plugin`。
-- Go module path：`gitlab.alibaba-inc.com/eml/ppu-device-plugin`
-  （不是 `github.com/lj-runtimekit/device-plugin`）。
-- 镜像自带 PPU 用户态库：
-  ```text
-  /usr/lib/x86_64-linux-gnu/libnvidia-ml.so.1
-  /usr/lib/x86_64-linux-gnu/libhgml.so
-  /usr/lib/x86_64-linux-gnu/libuki.so
-  ```
-- 不带 KMD；没有 KMD 时运行报：
-  ```text
-  Error: failed to initialize NVML: Driver Not Loaded
-  ```
-- 访问的设备/系统路径：
-  ```text
-  /dev/alixpu
-  /dev/alixpu_ctl
-  /dev/alixpu_ppu<N>
-  /dev/alixpu-caps/alixpu-cap<minor>
-  /dev/alixpu_sep
-  /proc/driver/alixpu/capabilities
-  ```
-- CLI 参数：
-  ```text
-  --enable-topology
-  --imex-channel-ids
-  --imex-required
-  --enable-cdi
-  --cdi-vendor   （默认 alibabacloud.com）
-  ```
-- 使用 Kubernetes API（client-go）做 Pod/Node/annotation 协调，会写：
-  ```text
-  gputopology.alibabacloud.com/allocation
-  gputopology.alibabacloud.com/reconciled-at
-  gputopology.alibabacloud.com/reconciled-from
-  gputopology.alibabacloud.com/pre-reconcile-allocation
-  alibabacloud.com/hypernode-link
-  ```
-- 未发现 `/run/amp/eKitC/xdm/sockets` 或 `lj-runtime` 依赖。
-
-> 结论：ACK 镜像是**自带 PPU 用户态库的独立插件**，不是 LJ-RuntimeKit 的
-> “薄插件 + xdm 节点代理”。之前报告里“ACK 的开源底座是 LJ-RuntimeKit”这一句，
-> 至少对当前镜像不成立。
-
-### 1.2 可行性判断
-
-**技术上可以在 CubeStack 自建集群做 PoC。** 需要补齐的最小集合：
+PPU 的硬件 performance counter 是**独占资源**。exporter 订阅 `DCGM_FI_PROF_*`
+(profiling/DCP，Field ID > 1000)会长期占用该计数器，此时 Asight Compute(`acu`)
+采集会失败并报：
 
 ```text
-1. 宿主 KMD（与镜像内 libuki/libhgml ABI 匹配）
-2. /dev/alixpu* 设备节点
-3. /proc/driver/alixpu（MIG 能力树/排障）
-4. /sys（PCI/NUMA 拓扑）
-5. /var/lib/kubelet/device-plugins
-6. Kubernetes RBAC（nodes/pods/events/configmaps）
-7. 可选：/var/run/cdi + containerd CDI（仅启用 --enable-cdi 时）
+[Asight]: Abort current profiling: Device is not ready for profiling.
 ```
 
-不需要：
+**推荐做法**：保持 exporter 正常输出 PROF 指标；需要运行 Asight 时，按卡临时暂停
+GPM(`ppu-smi gpm -s DISABLED -i <id>`)，采集完立即恢复(`-s ENABLED`)。
+暂停期间该卡的 PROF 指标(含 HBM 带宽 `DCGM_FI_PROF_DRAM_ACTIVE`)缺失，
+`DCGM_FI_DEV_*`(显存/温度/功耗等)不受影响。
 
-- RuntimeClass；
-- `lj-runtime`；
-- xdm；
-- kubelet 10255；
-- LJ 的 Controller/Scheduler。
+注意事项：
 
-### 1.3 潜在问题
+- `ppu-smi gpm` 要求 KMD ≥ 1.4.0；
+- 暂停是驱动级状态，不会随 exporter Pod 重启自动恢复，必须人工恢复并验收；
+- 暂停期间缺失的 HBM 带宽指标无法用 `FB_USED`/`MEM_COPY_UTIL` 推算；
+- `dcgmi profile --pause` 不适用于本 exporter(内嵌 DCGM server，管理端口未监听)。
 
-1. **KMD ABI 必须匹配**
-   - 镜像内 `libuki`/`libhgml` 是 2026-08 构建的；
-   - AIStack/T-Head 节点上的 KMD 版本可能不同；
-   - 典型症状：`Driver Not Loaded`、ioctl 失败、
-     `SEP is not supported, please upgrade kernel mode driver!`；
-   - 这是 ACK PoC 的第一风险。
+完整操作步骤、指标基线、验收清单与故障处理见
+[Asight Compute 与 DCGM Exporter 共存运维手册](t-head-ppu-asight-runbook.md)。
 
-2. **没有官方 DaemonSet/RBAC**
-   - ACK 组件由 ACK 组件管理安装，公开文档没有自建清单；
-   - CubeStack 里的 `deployments/cubestack-addon/t-head-ppu/ack/`
-     是按二进制依赖重建的 PoC 清单，不是官方清单。
+## 8. 故障排查
 
-3. **CDI 是可选但会影响注入方式**
-   - 默认建议不加 `--enable-cdi`，先走传统 DeviceSpec；
-   - 若启用，需要 containerd 开 CDI 并挂 `/var/run/cdi`；
-   - 不启用时也要保证 `/dev` 可写、`privileged`。
-
-4. **`--enable-topology` 可能依赖 ACK 调度/注解体系**
-   - 先关闭，验证整卡；
-   - 拓扑/切片可能依赖 `gputopology.alibabacloud.com/*` 注解或 ACK 调度器；
-   - CubeStack 默认 kube-scheduler 不一定完整支持。
-
-5. **资源模型与 M890P**
-   - ACK 文档资源名：`alibabacloud.com/ppu` + `alibabacloud.com/ppu-<u>u.<g>g<mem>gb`；
-   - M890/M890P **没有硬件 MIG**；ACK 的 `ppu-*` 切片是运行时算力/显存切分，
-     不是硬件 MIG；
-   - 切片能力是否需要 ACK 调度器/运行时，必须实测。
-
-6. **非官方支持/许可**
-   - 镜像是 ACK 托管组件，公开可拉取不等于允许在自建集群生产使用；
-   - 生产前需要阿里云/平头哥确认许可、支持边界和升级责任。
-
-7. **离线镜像与节点拉取**
-   - 镜像可匿名拉取（本次已验证）；
-   - 离线时要先 mirror 到内部 registry，再由节点从内置 registry 拉；
-   - 不要依赖节点直连阿里云 ACR。
-
-8. **kubelet root-dir / socket 路径**
-   - 插件必须挂载 kubelet 实际使用的 device-plugins 目录；
-   - 非默认 `--root-dir` 时需要同步调整。
-
-9. **资源名冲突**
-   - 如果厂商已装同名 `alibabacloud.com/ppu` 插件，不要重复安装；
-   - 两套同时运行会重复/冲突分配。
-
-### 1.4 CubeStack 结论
-
-默认：
-
-```text
-T_HEAD_PPU_PLUGIN_SOURCE=ack
-```
-
-先做**单节点整卡 PoC**：
-
-1. 安装匹配 KMD，验证 `ppu-smi -L`、`/dev/alixpu*`；
-2. 推 ACK 镜像到内置 registry；
-3. 应用 `cubestack-addon/t-head-ppu/ack/`；
-4. 验证 `alibabacloud.com/ppu` allocatable 和冒烟 Pod；
-5. 通过后再评估 CDI/topology/切片；
-6. 失败则切 native fallback。
-
----
-
-## 2. GPUStack 的平头哥 PPU 方案
-
-GPUStack 不是单纯的 device plugin，而是 **server + agent + operator** 的
-MaaS/GPU 管理平台。它的 PPU 管理分两层：
-
-### 2.1 探测层：`gpustack-runtime`
-
-代码：
-
-```text
-gpustack_runtime/detector/thead.py
-gpustack_runtime/detector/pyhgml/
-gpustack_runtime/deployer/cdi/thead.py
-```
-
-- PCI vendor `0x1ded`。
-- 使用 `pyhgml`（HGML Python 绑定）读取：
-  - UUID、index、minor number、BDF、NUMA；
-  - 显存、ECC、MIG 模式、MIG profiles；
-  - 拓扑/ICN 信息。
-- 按 `(name, memory)` 分组为 `DevicesGroup`。
-- 记录 `Accelerator.Index`（枚举序号）和驱动 minor；
-- **设备节点按 card ordinal 命名**：`/dev/alixpu_ppu<index>`；
-- 分配时 `stat` 节点，比较字符设备 minor 与 HGML 记录的 minor；
-  不一致就拒绝，防止 VFIO 重编号后挂错卡。
-
-### 2.2 K8s 资源模型：GPUStack Operator
-
-代码：
-
-```text
-gpustack-operator/pkg/nodefeature/knowns.go
-gpustack-operator/pkg/devicemanager/allocator/thead/deviceplugin.go
-gpustack-operator/pkg/devicemanager/detector/thead/device.go
-gpustack-operator/pkg/deviceplugin/server.go
-```
-
-基础资源名：
-
-```text
-alibabacloud.com/ppu
-```
-
-在基础资源之上按分配模式注册多个 device plugin server：
-
-| 模式 | 资源名 | 说明 |
+| 症状 | 可能原因 | 处理 |
 |---|---|---|
-| Exclusive | `alibabacloud.com/ppu` | 整卡独占 |
-| Shared | `alibabacloud.com/ppu.shared` | 多 Pod 共享计数 |
-| Sliced | `alibabacloud.com/ppu.sliced` | 逻辑切片注入 token |
-| Sliced 计数 | `alibabacloud.com/ppu.sliced.units` | Kueue credits/精细计数 |
-| Sliced 算力 | `alibabacloud.com/ppu.sliced.cores-percentage` | 节点级算力预算 |
-| Sliced 显存 | `alibabacloud.com/ppu.sliced.memory-percentage` / `.memory-mib` | 节点级显存预算 |
-| Partitioned | `alibabacloud.com/ppu.partitioned` | 硬件 MIG 注入 token |
-| Partitioned 计数 | `alibabacloud.com/ppu.partitioned.units` | 计数/credits |
-| MIG profile | `alibabacloud.com/ppu.partitioned.mig-<profile>` | 如 `mig-4g.48gb` |
-| Visibility | `device.gpustack.ai/thead.visibility` | SSH sidecar 与主容器共卡 |
-
-### 2.3 设备注入
-
-整卡/共享/切片都返回：
-
-```text
-/dev/alixpu
-/dev/alixpu_ctl
-/dev/alixpu_ppu<index>
-```
-
-并校验：
-
-```text
-stat(/dev/alixpu_ppu<index>).minor == HGML 记录的 minor
-```
-
-逻辑切片额外注入 GPUStack 自带的 C shim：
-
-```text
-csrc/thead/ppu-slicing-shim/
-  hggc_quota.so
-  hgml_dlsym_hook.so
-  ppu-monitor
-```
-
-容器内：
-
-```text
-/etc/ld.so.preload
-/usr/local/vppu/hgml_dlsym_hook.so
-/usr/local/vppu/hggc_quota.so
-/usr/local/vppu/ppu-monitor
-/var/run/vppu/ledger
-
-HGGC_DEVICE_MEMORY_LIMIT_<i>=<MiB>
-HGGC_DEVICE_SM_LIMIT=<percent>
-HGGC_LEDGER_PATH=/var/run/vppu/ledger
-LIBHGGC_LOG_LEVEL=1
-```
-
-特点：
-
-- `hggc_quota.so` 拦截 `libhggc.so` 的内存分配/释放/查询；
-- `hgml_dlsym_hook.so` 拦截 `dlsym`，让 `ppu-smi` 看到切片后的显存；
-- 这是**用户态逻辑切片 + 加权 QoS**，不是硬件 MIG；
-- 20/80 表示争用时的相对吞吐权重，不是硬 SM 分区；
-- 只支持 Docker，不支持 runveil；
-- 切片限额不能在线修改，改限额需要重启实例。
-
-硬件 MIG（`.partitioned.mig-*`）：
-
-- 通过 HGML 创建/销毁 GI/CI；
-- 仅支持硬件 MIG 的卡型：810/810E/610/610E；
-- **M890/M890P 不支持硬件 MIG**，该模式不适用。
-
-### 2.4 K8s 部署
-
-`gpustack-chart`：
-
-```yaml
-worker:
-  gpuVendors:
-    - thead
-```
-
-thead worker：
-
-- nodeSelector：`feature.node.kubernetes.io/pci-1ded.present=true`（NFD）；
-- hostPath：`/usr/local/PPU_SDK`、`/var/lib/kubelet/device-plugins`、
-  `/var/run/cdi`；
-- worker 以 `privileged`、`hostNetwork`、`hostIPC` 运行；
-- **thead 不设置 runtimeClassName**（只有 nvidia/mthreads 设）；
-- 依赖 NFD 生成 PCI 标签；可选 Kueue 做 credits。
-
-### 2.5 优点与代价
-
-**优点：**
-
-- K8s 原生 device plugin/资源模型最完整；
-- 支持 `.shared/.sliced/.partitioned` 多种分配；
-- 有 HGGC 逻辑切片 shim；
-- 有 MIG（仅支持卡型）；
-- 有 NFD/Kueue/监控/模型目录集成。
-
-**代价/风险：**
-
-- 组件多（server/worker/operator/NFD/Kueue/CSI 等）；
-- PPU 支持标记 Experimental；
-- 真机验证以 ZW810E 为主；M890P 有 catalog 规格，但 dGPU/sleep/PD 未明确验证；
-- 逻辑切片是用户态加权 QoS，不是硬隔离；
-- M890/M890P 无硬件 MIG；
-- 引入 GPUStack Operator 意味着另一套控制面，和 CubeStack 的模块模型需要额外适配。
-
-### 2.6 对 CubeStack 的参考价值
-
-CubeStack 当前只吸收 GPUStack 的关键点：
-
-- `alibabacloud.com/ppu` 资源名；
-- NFD `feature.node.kubernetes.io/pci-1ded.present` 标签；
-- 设备节点 `index` 候选 + `stat` 字符设备 minor 校验；
-- 严重 ECC/XID 健康判定。
-
-**没有引入** GPUStack Operator、`.sliced` shim、MIG、Kueue。  
-如果 CubeStack 后续需要“一卡多 Pod”，优先评估 GPUStack 的 `libvppu` 方案，
-而不是自研 MPS 共享。
-
----
-
-## 3. LJ-RuntimeKit 为什么不能直接支持
-
-### 3.1 它是什么
-
-`aliyun/LJ-RuntimeKit` 是**灵骏 Runtime Kit 的容器层开源套件**：
-
-- Device Plugin
-- Scheduler Framework
-- Exporter
-- Controller
-
-它通过统一 gRPC 接口对接**闭源的资源层 Runtime 包**。
-
-### 3.2 依赖链
-
-```text
-LJ Device Plugin
-  → /run/amp/eKitC/xdm/sockets/dp2mgr.sock
-  → 闭源 xdm / xpu-container-runtime
-  → containerd lj-runtime handler
-  → RuntimeClass lj-runtime
-  → kubelet 10255
-```
-
-### 3.3 缺少的东西
-
-只安装 KMD + SAIL SDK 时，以下全部缺失：
-
-1. **xdm 守护进程/socket**
-   ```text
-   /run/amp/eKitC/xdm/sockets/dp2mgr.sock
-   /run/amp/eKitC/xdm/sockets/config-daemon.sock
-   ```
-   Device Plugin 的 `wait-xdm-ready` init container 会一直等，DS 不会 Ready。
-
-2. **xpu-container-runtime 二进制**
-   ```text
-   /usr/local/harp/kitC/xpu-container-runtime
-   ```
-   用于 containerd 的 `lj-runtime` handler 和设备注入。
-
-3. **containerd `lj-runtime` handler**
-   ```toml
-   [plugins."io.containerd.cri.v1.runtime".containerd.runtimes.lj-runtime]
-     runtime_type = "io.containerd.runc.v2"
-     container_annotations = ["xdm.amp.com*"]
-   [..options]
-     BinaryName = "/usr/local/harp/kitC/xpu-container-runtime"
-     SystemdCgroup = true
-   ```
-   没有 handler，Pod 使用 `runtimeClassName: lj-runtime` 会直接失败。
-
-4. **RuntimeClass**
-   ```yaml
-   apiVersion: node.k8s.io/v1
-   kind: RuntimeClass
-   metadata: {name: lj-runtime}
-   handler: lj-runtime
-   ```
-   可以手工创建，但 handler 不存在时没有意义。
-
-5. **kubelet 只读端口 10255**
-   Device Plugin 的 checkpoint GC 依赖它；kubespray 默认
-   `kube_read_only_port: 0`，需要显式开启。
-
-6. **Controller / Job Agent**
-   节点 label 触发的 enable/disable 流程；没有它，xdm 功能开关无法自动管理。
-
-7. **Scheduler / Exporter**
-   官方套件的一部分；TDM/拓扑调度和监控需要它们。
-
-8. **闭源 Runtime 包本身**
-   闭源、随灵骏裸金属 OS 镜像预装，不在 GitHub 仓库中；
-   KMD/SDK 不提供这些组件。
-
-### 3.4 资源模型不兼容
-
-LJ-RuntimeKit 的 Device Plugin 资源：
-
-```text
-aliyun.com/gpu
-aliyun.com/gpu-core
-aliyun.com/gpu-memory
-```
-
-ACK/AIStack/GPUStack/官方 `ppu-scheduler-action` 使用：
-
-```text
-alibabacloud.com/ppu
-```
-
-如果现有工作负载、模型模板、官方 Action 按 `alibabacloud.com/ppu` 写的，
-切到 LJ 需要改工作负载；反之亦然。
-
-### 3.5 什么时候才可能用 LJ
-
-只有同时满足：
-
-1. 节点是灵骏裸金属，或能拿到**灵骏 Runtime 包**；
-2. Runtime 包已安装并运行（xdm socket 存在）；
-3. containerd 已注册 `lj-runtime` handler；
-4. 能接受 `aliyun.com/gpu*` 资源名；
-5. 需要 TDM/显存算力切分/拓扑调度。
-
-否则 **KMD + SAIL SDK 不等于 LJ 可用**。
-
-> 另外：ACK 镜像不是 LJ-RuntimeKit 的构建产物。ACK 镜像自带
-> `libuki/libhgml/libnvidia-ml`，没有 xdm 依赖；不要因为两者都来自阿里就认为
-> “装 ACK 就等于装 LJ”。
-
----
-
-## 4. 自研 Device Plugin 兜底方案
-
-### 4.1 定位
-
-仓库：
-
-```text
-/opt/t-head-ppu-device-plugin
-```
-
-- 纯 Kubernetes Device Plugin；
-- 只做**整卡**；
-- 资源名 `alibabacloud.com/ppu`；
-- 不依赖 ACK/LJ/GPUStack；
-- 作为 ACK PoC 失败后的 fallback。
-
-### 4.2 实现要点
-
-**发现：**
-
-```text
-ppu-smi --query-ppu=index,name,architecture,uuid,minor_number,pci.bus_id
-  --format=csv,noheader,nounits
-```
-
-回退：
-
-```text
-ppu-smi -L + ppu-smi -q -i <UUID>
-ppu-smi -q
-```
-
-**设备身份/节点解析：**
-
-```text
-index -> driver minor -> driver minor-1 -> ppu-smi minor -> ppu-smi minor-1
-```
-
-每个候选：
-
-1. 读 `/proc/driver/alixpu/ppus/*/information` 得 `Device Minor`；
-2. `stat(2)` 设备节点；
-3. 比较 `Rdev` minor 与 `Device Minor`；
-4. 匹配才使用。
-
-**容器注入：**
-
-```text
-/dev/alixpu
-/dev/alixpu_ctl
-/dev/alixpu_ppu<N>
-```
-
-使用 `DeviceSpec`，不需要 CDI/RuntimeClass。
-
-**拓扑/健康：**
-
-- NUMA 从 `/sys/bus/pci/devices/<BDF>/numa_node` 读取，填 `TopologyInfo`；
-- CSV 健康列：volatile uncorrected ECC、remapped_rows.failure、XID
-  reset/reboot/power-cycle；严重时标记 Unhealthy；
-- 历史 aggregate ECC / retired pages 不直接判坏。
-
-**节点选择：**
-
-- NFD `feature.node.kubernetes.io/pci-1ded.present=true`；
-- 或 installer fallback `thead.com/ppu.present=true`；
-- 二者在 DaemonSet `nodeAffinity` 中 OR。
-
-### 4.3 CubeStack 集成
-
-> ⚠ 2026-12-08 更新:本段为 2026-11 存档,当时 16 模块尚有 ack|native 切换;
-> 现行 16 模块仅部署 ACK(显式设 native 会 fail-fast),自研插件由其仓库独立测试。
-
-模块：
-
-```text
-15_t_head_ppu_runtime.sh   # KMD/SDK 预检/可选安装 + 标签
-16_t_head_ppu_device_plugin.sh  # ack|native 切换 + 推镜像 + apply + 校验
-24_verify_t_head_ppu.sh    # DS/allocatable/冒烟 Pod
-```
-
-开关：
-
-```bash
-T_HEAD_PPU_ENABLED=true
-T_HEAD_PPU_PLUGIN_SOURCE=ack      # 默认
-# T_HEAD_PPU_PLUGIN_SOURCE=native # fallback
-```
-
-切换：
-
-```bash
-(该用法已于 2026-12-08 移除:显式设 native 会 fail-fast;自研插件独立测试)
-```
-
-### 4.4 限制
-
-- 不做 `.shared/.sliced/.partitioned`；
-- 不做硬件 MIG；
-- 不做 HGGC 逻辑切片；
-- 不做 ICN/拓扑亲和（只填 NUMA）；
-- 不做 CDI；
-- 不做自动 reset/reclaim；
-- 健康是 best-effort，不是 GPUStack 的完整分级/修复流程；
-- 依赖 `ppu-smi` 输出格式和宿主 SAIL SDK；
-- 未在 M890P 真机验收，需要单节点先跑通。
-
----
-
-## 5. 选型建议
-
-| 需求 | 建议 |
-|---|---|
-| CubeStack 整卡、先快速上线 | **ACK PoC 优先**；失败切 native |
-| 需要 `.shared/.sliced` 一卡多 Pod | 评估 **GPUStack Operator + libvppu**；不要用 native 硬撑 |
-| 需要硬件 MIG | 仅 810/810E/610/610E；M890/M890P 排除；评估 GPUStack/LJ |
-| 需要 TDM/显存算力切分/拓扑 | 只有 LJ-RuntimeKit（前提：有灵骏 Runtime 包） |
-| 完全不想引入闭源运行时 | native 整卡插件；接受无切片/无 MIG |
-| 需要 K8s 原生 + Kueue/NFD | GPUStack Operator |
-
-**落地顺序：**
-
-1. ACK 单节点整卡 PoC；
-2. 通过 → 全量 ACK；需要切片再评估 `--enable-cdi/--enable-topology`；
-3. 失败 → native fallback；
-4. 需要高级切分 → 评估 GPUStack Operator 或 LJ（仅当 Runtime 包可得）。
-
----
-
-## 6. 参考
-
-- [ACK ack-ppu-device-plugin](https://help.aliyun.com/zh/ack/product-overview/ack-ppu-device-plugin)
-- [ACK ack-ppu-exporter](https://help.aliyun.com/zh/ack/product-overview/ack-ppu-exporter)
-- [aliyun/LJ-RuntimeKit](https://github.com/aliyun/LJ-RuntimeKit)
-- [灵骏 Runtime Kit 部署与版本指南](https://help.aliyun.com/zh/intelligent-computing-lingjun/deployment-and-release-guide)
-- [GPUStack](https://github.com/gpustack/gpustack)
-- [GPUStack Operator](https://github.com/gpustack/gpustack-operator)
+| device plugin Pod 未 Ready，日志报 `failed to initialize NVML: Driver Not Loaded` | KMD 未加载或与镜像内 `libuki` ABI 不匹配 | 检查 `/dev/alixpu*`、`ppu-smi -L`；安装与内核匹配的 KMD 后重跑 `--steps t_head_ppu` |
+| 节点无 `alibabacloud.com/ppu` allocatable | device plugin 未调度/启动失败；KMD 或设备节点异常 | 查 `kubectl -n thead-ppu logs ds/ppu-device-plugin`；检查节点标签与 KMD |
+| exporter Pod 未 Ready | 镜像推送失败、`/opt/PPU_SDK` 缺失、libdcgm 软链失败 | 查 Pod 日志与内置 registry；确认节点已安装 SAIL SDK |
+| exporter 指标少于预期 | exporter 未正常采集或证书/网络问题 | `curl <节点>:9400/metrics`；查 Pod 日志；重跑 `--steps t_head_ppu`(exporter 随 device plugin 一起部署) |
+| Asight 报 `Device is not ready for profiling` | exporter 正在占用 GPM | 按 [Runbook](t-head-ppu-asight-runbook.md) 暂停目标卡后重试 |
+| Asight 报 `No kernels were profiled` | 编译架构不匹配(与 GPM 无关) | 用与目标卡匹配的架构重新编译测试程序 |
+| 显式指定 `T_HEAD_PPU_NODES` 但探测不到 PPU | 节点无卡、KMD 未装或节点名/IP 写错 | 核对硬件与 KMD；修正节点列表；确认无卡可设 `T_HEAD_PPU_ALLOW_NO_DEVICE=true` |
+| 设置 `T_HEAD_PPU_PLUGIN_SOURCE=native` 报错 | 自研插件已移出 CubeStack | 仅使用 `ack`；如需自研插件请在其独立仓库测试 |
+
+更多部署问题见 [`troubleshooting.md`](troubleshooting.md)。
+
+## 9. 已知限制
+
+- **仅官方 ACK 镜像**：自研 device plugin 与第三方 GPU 调度栈不在本方案内。
+- **仅整卡验收**：ACK 上报的 `ppu-*` 切片资源未在 CubeStack 验收；M890/M890P 无硬件 MIG。
+- **Asight 共存需人工让渡 GPM**：没有自动化钩子；忘记恢复会导致 PROF 指标长期缺失。
+- **PROF 指标有窗口缺失**：暂停期间该卡 HBM 带宽等 PROF 指标不可用。
+- **供应商支持边界**：KMD、SAIL SDK、ACK 镜像的许可与生产支持需向厂商确认。
+
+## 10. 参考
+
+- [ACK PPU Device Plugin](https://help.aliyun.com/zh/ack/product-overview/ack-ppu-device-plugin)
+- [ACK PPU Exporter](https://help.aliyun.com/zh/ack/product-overview/ack-ppu-exporter)
+- [T-Head PPU-SMI 使用指南](https://developer.t-head.cn/docs_center/doc_detail/index.html?projectId=39&chapterId=1067)
 - [T-Head 容器隔离指南](https://developer.t-head.cn/docs_center/doc_detail/index.html?projectId=33&chapterId=687)
 - [T-Head 部署方式](https://developer.t-head.cn/docs_center/doc_guide/index.html?projectId=40&chapterId=750)
-- [T-Head PPU-SMI 使用指南](https://developer.t-head.cn/docs_center/doc_detail/index.html?projectId=39&chapterId=1067)
 - [t-head/ppu-scheduler-action](https://github.com/t-head/ppu-scheduler-action)
 
-> 本地代码：
-> - CubeStack 模块：`deployments/scripts/modules/03_addon/15_t_head_ppu_runtime.sh`、
->   `16_t_head_ppu_device_plugin.sh`、`24_verify_t_head_ppu.sh`
-> - native 插件：`/opt/t-head-ppu-device-plugin`
+相关文档：
+
+- [Asight Compute 与 DCGM Exporter 共存运维手册](t-head-ppu-asight-runbook.md)
+- [CubeStack 部署 Troubleshooting](troubleshooting.md)
