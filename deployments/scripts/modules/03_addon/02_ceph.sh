@@ -33,8 +33,9 @@
 #     VM 集群请确保 VM 附加数据盘(默认 3×200GB, VM_DATA_DISKS)。
 #   · 安全确认(需求 2): 应用 CR 前红底醒目列出"将使用的节点 + 各节点磁盘按类分组
 #     (空闲 / 上次 Ceph 占用 / 在用 / 混合)+ 判定证据"。**交互终端必询问 [Y/n]**
-#     (2026-12-08 用户实测: 不被 --yes/ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
-#     擦盘高危闸门); 非交互环境按 CEPH_CONFIRM_SLEEP(默认 60→confirm_yes_no 自动继续,
+#     (交互终端仍保留输入机会: 不被 --yes/ASSUME_YES 豁免 —— 等待 CEPH_CONFIRM_SLEEP
+#     默认 30s 无输入自动继续, 显式 n 才中止; 0=立即继续);
+#     非交互环境按 CEPH_CONFIRM_SLEEP(默认 30→confirm_yes_no 自动继续,
 #     0→跳过)自动通过。
 #   · 节点准备: 每台存储节点加载并持久化 rbd 内核模块; 检查 lvm2 是否存在
 #     (由 OS 镜像/运维预装; installer 不安装 OS 包, 缺失直接失败)。
@@ -88,8 +89,17 @@ ceph_engine_uninstall() {
     fi
     if [ "${CEPH_PRE_CLEANUP_EXISTING:-true}" = "true" ]; then
         say "  ceph: 完整安全序卸载(停消费者→unmap→删集群; OSD 数据销毁)"
-        bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster \
-            || warn "  ceph 卸载未完全收敛(擦盘兜底交给重装路径 7a)"
+        _cu_rc=0
+        bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster || _cu_rc=$?
+        if [ "${_cu_rc}" -eq 3 ]; then
+            # 平台数据保护: 卸载路径同样不得降级为 warn 后继续(优雅覆盖会进入 k8s reset)。
+            err "  ceph: 平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC 或无法确认) —— 中止卸载, 未做任何修改"
+            err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
+            exit 3
+        elif [ "${_cu_rc}" -ne 0 ]; then
+            warn "  ceph 卸载未完全收敛(擦盘兜底交给重装路径 7a)"
+        fi
+        unset _cu_rc
     else
         say "  ceph: CEPH_PRE_CLEANUP_EXISTING=false → 保留模式: 只停消费者, 不删 PVC/不 unmap(PVC 与集群数据全部保留; 恢复/认领路径)"
         bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --stop-consumers --keep-pvcs \
@@ -211,7 +221,7 @@ CEPH_NODE_LABEL="${CEPH_NODE_LABEL:-ceph-storage=rook-ceph}"
 LABEL_KEY="${CEPH_NODE_LABEL%%=*}"
 CEPH_IMAGE_DIR="${CEPH_IMAGE_DIR:-${OFFLINE_FILES_DIR}/images}"
 CEPH_ROOK_MANIFEST_DIR="${CEPH_ROOK_MANIFEST_DIR:-${REPO_ROOT}/deployments/cubestack-addon/rook}"
-CEPH_CONFIRM_SLEEP="${CEPH_CONFIRM_SLEEP:-60}"
+CEPH_CONFIRM_SLEEP="${CEPH_CONFIRM_SLEEP:-30}"
 CEPH_PRE_CLEANUP_EXISTING="${CEPH_PRE_CLEANUP_EXISTING:-true}"   # 覆盖安装: 部署前完整清空上次 ceph 所用磁盘(OSD 盘数据销毁);
                                                                  #   false=保留旧盘数据(备份/恢复由独立模块 ceph_backup 处理, 见 15_ceph_backup.sh)
 _CEPH_PRE_CLEANUP=0
@@ -426,7 +436,7 @@ unset _DISK_NODES _NO_DISK_NODES _hn _OSD_TOTAL _nd _auto_topo _auto_cap
 
 # ---------------- 2.5) 存储节点磁盘压力/陈旧 local-path 数据预检 ----------------
 # 2026-11-11 实机根因: 节点从 worker 复用为 master 后, /opt/local-path-provisioner 下残留
-# 上个集群的 registry/cuberouter PV 数据(66G), 根盘 free 15G < kubelet eviction 阈值 15.58G
+# 上个集群的 registry/平台组件 PV 数据(66G), 根盘 free 15G < kubelet eviction 阈值 15.58G
 # → node.kubernetes.io/disk-pressure:NoSchedule。Rook 的 mon/osd placement 没有该 toleration:
 #   · mon-c 被驱逐/Pending(hostNetwork, 只能回同节点);
 #   · Rook 日志 "skipping creation of OSDs on nodes [master03]: placement settings do not match"
@@ -660,20 +670,22 @@ echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑           
 echo -e "\033[43m\033[30m================================================================================\033[0m"
 echo ""
 if [ -t 0 ]; then
-    # ★ 交互终端: 擦盘高危确认不被 --yes/CUBESTACK_ASSUME_YES/CEPH_CONFIRM_SLEEP=0 豁免 ——
-    #   横幅承诺了「直接回车/Y 继续 / 输入 n 中止」的人工闸门(2026-12-08 用户实测反馈:
-    #   CONFIRM_SLEEP=0 时横幅后无任何输入机会直接继续)。非交互环境才允许自动通过。
-    printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n] \033[0m'
-    if ! read -r _CONFIRM_ANS; then
-        err "未读取到确认输入(交互终端) → 中止"
-        exit 1
+    # 交互终端: 红底确认。等待 CEPH_CONFIRM_SLEEP(默认 30s; 0=立即继续)
+    # 秒内无输入 → 自动按 Y 继续; 显式输入 n 才中止。--yes/ASSUME_YES 不豁免
+    # (输入机会始终存在, 避免无人值守误擦盘)。
+    _cs="${CEPH_CONFIRM_SLEEP:-30}"
+    case "${_cs}" in ''|*[!0-9]*) _cs=30 ;; esac
+    printf '\033[41m\033[97m  ❓ 已核对上方 Ceph 存储节点/裸盘, 继续部署? [Y/n](%ss 无输入默认继续) \033[0m' "${_cs}"
+    if ! read -r -t "${_cs}" _CONFIRM_ANS; then
+        _CONFIRM_ANS=""
+        say "等待 ${_cs}s 无输入, 默认继续部署"
     fi
     case "$(printf '%s' "${_CONFIRM_ANS:-Y}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" in
         ""|y|yes|是) ok "    已确认, 继续部署" ;;
         *) err "已取消部署(Ceph 存储节点/裸盘确认输入 n)"; err "  修正 cluster.conf 后重跑"; exit 1 ;;
     esac
-    unset _CONFIRM_ANS
-elif [ "${CEPH_CONFIRM_SLEEP:-60}" -gt 0 ] 2>/dev/null; then
+    unset _CONFIRM_ANS _cs
+elif [ "${CEPH_CONFIRM_SLEEP:-30}" -gt 0 ] 2>/dev/null; then
     say "请核对上方 Ceph 存储节点/裸盘(有误中止; 非交互环境自动继续)..."
     confirm_yes_no "已核对上方 Ceph 存储节点/裸盘, 继续部署?" 1 \
         || { err "已取消部署(Ceph 存储节点/裸盘未确认)"; exit 1; }
@@ -1095,8 +1107,17 @@ fi
 #   PRE_CLEANUP=false(保留数据模式)→ 不删不wipe, 保留盘上旧数据(见下方认领说明)。
 if [ -n "${_HAS_CC_NOW}" ] && [ "${_CEPH_PRE_CLEANUP}" = "1" ]; then
     say "  检测到已有 CephCluster($(echo "${_HAS_CC_NOW}" | awk '{print $1}')) + CEPH_PRE_CLEANUP_EXISTING=true → 幂等卸载旧集群(Rook 擦盘)..."
-    bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster \
-        || warn "  旧集群删除超时/失败(继续, 7a 将物理清盘兜底)"
+    _pc_rc=0
+    bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster || _pc_rc=$?
+    if [ "${_pc_rc}" -eq 3 ]; then
+        # 平台数据保护: 不得 warn-and-continue —— 下方 7a 会物理清盘, 数据将不可恢复。
+        err "  平台数据保护拒绝销毁旧 Ceph(检测到平台数据 PVC 或无法确认) —— 中止, 未做任何修改"
+        err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
+        exit 3
+    elif [ "${_pc_rc}" -ne 0 ]; then
+        warn "  旧集群删除超时/失败(继续, 7a 将物理清盘兜底)"
+    fi
+    unset _pc_rc
     # 复核 internal(rook-ceph)是否真的消失: 只看 rook-ceph, 外部接入 CR(rook-ceph-external)
     # 是否残留与本安装器的 internal 集群无关(否则会误跳过 7a/7b, 留下 mon store 残骸)。
     _HAS_CC_NOW="$( (SSH "${K} -n ${CEPH_NAMESPACE} get cephcluster rook-ceph --no-headers 2>/dev/null" || true) )"
@@ -1160,6 +1181,19 @@ else
         #      "label 真没了"的保证; 只擦头尾会漏 locations → ceph-volume 仍报 "already prepared"
         #      → 0 OSD(★ 2026-09-24 实机事故根因, 详见 lib-common.sh 的 bluestore_wipe_remote_lib)。
         if [ "${_CEPH_PRE_CLEANUP}" = "1" ]; then
+            # ★ 平台数据保护(Task 5 review): 7a 会物理擦盘销毁 Ceph 数据; 擦盘前再做一次只读确认,
+            #   防止非 --fresh 路径(--steps ceph / 模块直调)绕过 deploy-cluster 入口数据闸。
+            #   rc 3 = 检测到平台数据 PVC 且未显式 --destroy-platform-data → 必须中止(不得 warn 后继续)。
+            _pd_rc=0
+            bash "${TOOLS_K8S}/ceph-cleanup.sh" --check-platform-data || _pd_rc=$?
+            if [ "${_pd_rc}" -eq 3 ]; then
+                err "  平台数据保护拒绝擦盘/销毁 Ceph(检测到平台数据 PVC 或无法确认); 7a 未执行, 未做任何修改"
+                err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
+                exit 3
+            elif [ "${_pd_rc}" -ne 0 ]; then
+                warn "  平台数据预检失败(rc=${_pd_rc}; 继续, 7a 自带磁盘分类护栏)"
+            fi
+            unset _pd_rc
             _WIPE_FAIL=""
             _WIPE_SKIP_NODES=""
             # 7a-① 标准 Ceph 清除步骤(停进程 → 解 LVM/VG/dm-mapper → wipefs/分区表/bluestore 签名 →

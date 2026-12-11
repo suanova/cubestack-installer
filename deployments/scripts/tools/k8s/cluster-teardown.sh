@@ -12,6 +12,8 @@
 # 用法:
 #   cluster-teardown.sh --list               # 只读: 打印登记表 + 计划拆序(--raw 输出 TSV 供测试)
 #   cluster-teardown.sh --uninstall [--yes]  # 执行反序优雅卸载(--yes / CUBESTACK_ASSUME_YES=1 免确认)
+#   cluster-teardown.sh --uninstall --confirm # 只展示登记表/拆序并做 [Y/n] 确认, 不执行卸载
+#                                            # (rc 0=已确认, 3=用户取消; 供破坏性前置步骤先取确认)
 #   · 交互确认回答 n → 退出码 3(调用方据此中止整个覆盖流程, 不再继续 Ceph 确认/部署);
 #   · 非交互且未 --yes → 跳过卸载并醒目警告(节点旧集群 reset 前置会再次要求 --yes);
 #   · 测试钩子: CUBESTACK_TEARDOWN_TEST_INVENTORY=<file> 以夹具 JSON 代替读集群(离线夹具用)。
@@ -36,18 +38,21 @@ CEPH_TEARDOWN_TIMEOUT="${CEPH_TEARDOWN_TIMEOUT:-1800}"
 CONFIRM_SLEEP="${TEARDOWN_CONFIRM_SLEEP:-30}"   # 0=跳过确认; 非 0=询问 [Y/n](变量名保留兼容, 不再等待)
 TEST_INV="${CUBESTACK_TEARDOWN_TEST_INVENTORY:-}"
 
-ACTION=""; ASSUME_YES="${CUBESTACK_ASSUME_YES:-0}"; RAW=0
+ACTION=""; ASSUME_YES="${CUBESTACK_ASSUME_YES:-0}"; RAW=0; CONFIRM_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --list)      ACTION=list; shift ;;
         --uninstall) ACTION=uninstall; shift ;;
         --raw)       RAW=1; shift ;;
         --yes|-y)    ASSUME_YES=1; shift ;;
-        -h|--help)   sed -n '3,15p' "$0"; exit 0 ;;
-        *) err "未知参数: $1(用法: $0 --list [--raw] | --uninstall [--yes])"; exit 1 ;;
+        --confirm)   CONFIRM_ONLY=1; shift ;;
+        -h|--help)   sed -n '3,19p' "$0"; exit 0 ;;
+        *) err "未知参数: $1(用法: $0 --list [--raw] | --uninstall [--yes] [--confirm])"; exit 1 ;;
     esac
 done
-[ -n "${ACTION}" ] || { err "用法: $0 --list [--raw] | --uninstall [--yes]"; exit 1; }
+[ -n "${ACTION}" ] || { err "用法: $0 --list [--raw] | --uninstall [--yes] [--confirm]"; exit 1; }
+[ "${CONFIRM_ONLY}" = "1" ] && [ "${ACTION}" != "uninstall" ] \
+    && { err "--confirm 只能与 --uninstall 一起使用"; exit 1; }
 
 # ---------------- 读登记(读不到 → 空登记, 调用方走全量探测降级) ----------------
 read_inventory() {
@@ -235,7 +240,7 @@ unmount_node_ceph_mounts() {
     [ "${_scan_unknown}" -eq 0 ] && [ "${_leftover}" -eq 0 ]
 }
 
-run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时
+run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时; 3=平台数据保护拒绝(致命)
     local key="$1" rel="$2"
     # ⚠ 不能与上一行合并成一条 local: bash 在**同一 local 语句**里按旧作用域求值 RHS,
     #   set -u 下 ${rel} 会报 "unbound variable"(2026-10-19 实机: 优雅卸载在第一个组件
@@ -243,12 +248,21 @@ run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时
     local mod="${MODULES_DIR}/${rel}"
     [ -f "${mod}" ] || { warn "  模块脚本缺失: ${mod}(跳过 ${key})"; return 1; }
     say "  ▶ 卸载 ${key}(${rel})"
-    local _to="${COMPONENT_TIMEOUT}"
+    local _to="${COMPONENT_TIMEOUT}" _rc=0
     [ "${key}" = "ceph" ] && _to="${CEPH_TEARDOWN_TIMEOUT}"
     if CUBESTACK_MODULE_ACTION=uninstall timeout -k 15 "${_to}" bash "${mod}"; then
         ok "  ✔ ${key} 已卸载"
         mark_uninstalled "${key}"
         return 0
+    else
+        _rc=$?
+    fi
+    # 平台数据保护: 组件卸载因数据 PVC 拒绝(rc 3)时不得 warn-and-continue ——
+    # 覆盖流程会继续 k8s reset / 7a 擦盘, 数据将不可恢复。
+    if [ "${_rc}" -eq 3 ]; then
+        err "  ✖ ${key} 卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC 或无法确认) —— 中止覆盖, 未继续卸载"
+        err "    升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
+        return 3
     fi
     warn "  ✖ ${key} 卸载失败/超时(${_to}s) —— 继续(后续 ceph 安全序与 k8s 覆盖兜底)"
     return 1
@@ -331,11 +345,19 @@ PY
                     confirm_yes_no "确认立即开始优雅卸载?" 1 \
                         || { err "已取消优雅卸载 → 中止覆盖流程"; exit 3; }   # 3=用户取消(调用方据此整体中止)
                 fi
+                if [ "${CONFIRM_ONLY}" = "1" ]; then
+                    say "--confirm: 已确认, 未执行任何卸载"
+                    exit 0
+                fi
                 printf "  %s\n" "开始卸载..."
             else
                 warn "非交互且未 --yes: 跳过优雅卸载(继续覆盖流程; 节点旧集群 reset 前置会再次要求 --yes)"
                 exit 0
             fi
+        fi
+        if [ "${CONFIRM_ONLY}" = "1" ]; then
+            say "--confirm: 无需交互确认(--yes), 未执行任何卸载"
+            exit 0
         fi
         init_remote_kubectl || { err "集群不可达(SSH 初始化失败), 无法执行卸载"; exit 1; }
         SSH "${K} get ns ${CM_NS} >/dev/null 2>&1" || { err "集群不可达(远端 kubectl 探测失败), 无法执行卸载"; exit 1; }
@@ -364,8 +386,19 @@ PY
             # ⚠ 必须 </dev/null: run_component 内部的 ssh/helm 会读 stdin, 否则吞掉
             #   这里的 here-string, 循环只执行第一个组件(2026-10-19 实机: 只卸了
             #   第一个组件, cephfs_mount 等全部被静默跳过)。
-            if run_component "${_key}" "${_rel}" </dev/null; then _n_ok=$((_n_ok + 1)); else _n_fail=$((_n_fail + 1)); fi
+            _comp_rc=0
+            run_component "${_key}" "${_rel}" </dev/null || _comp_rc=$?
+            if [ "${_comp_rc}" -eq 0 ]; then
+                _n_ok=$((_n_ok + 1))
+            elif [ "${_comp_rc}" -eq 3 ]; then
+                # 平台数据保护: 立即中止整个优雅卸载(调用方据此终止覆盖安装)。
+                err "优雅卸载被平台数据保护中止(组件 ${_key}); 未继续卸载后续组件"
+                exit 3
+            else
+                _n_fail=$((_n_fail + 1))
+            fi
         done <<< "${_order}"
+        unset _comp_rc
         echo ""
         say "优雅卸载完成: 成功 ${_n_ok} 个, 失败/跳过 ${_n_fail} 个"
         if [ "${_n_fail}" -gt 0 ]; then
