@@ -18,6 +18,11 @@
 #      remove patch 失败 → 非 0(不得降级为 warning); 存在性/selector 读取失败同样非 0
 #   ⑧ apply/remove 的 registry Pod 删除失败 → 非 0(不得误报"已删除")
 #   ⑦b partial remove 重试: 模板已无 selector 时仍补删仍带 master selector 的 registry Pod
+#   ⑨ apply/check 存在性查询失败(rc2) → 非 0(不得当"不存在"静默跳过)
+#   ⑩ local-path registry 保持 PV 节点(不钉 master, 但仍写 tolerations); 残留 selector/
+#      缺 tolerations 的旧 Pod 重建; check 对 local-path 期望 tolerations 且无 master selector
+#   ⑪ registry 重建后等待 Ready(排除 terminating Pod; 替换 Pod 才成功); 超时非 0
+#   ⑫ 已收敛(现有 Pod 带 master selector)不重复删除/重启
 #
 # 隔离: 假 ssh 记录远端命令; 不连集群。
 # 用法: bash deployments/scripts/tools/tests/test-master-placement.sh
@@ -77,7 +82,9 @@ for a in "$@"; do
 done
 printf '%s\n' "${cmd}" >> "${FAKE_SSH_LOG:?}"
 case "${cmd}" in
+    *"get pods -l k8s-app=registry -o json"*) echo '{"items":[]}' ;;
     *"delete pod"*) [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1 ;;
+    *" get "*) [ "${FAKE_GET_FAIL:-0}" = "1" ] && { echo "Error from server: connection refused" >&2; exit 1; } ;;
 esac
 exit 0
 FAKE
@@ -96,6 +103,8 @@ if [ -f "${TOOL}" ]; then
         export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
         export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
         export FAKE_SSH_LOG="${TMP}/ssh.log"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
         bash "${TOOL}" --apply
     ) >/dev/null 2>&1
     log="$(cat "${TMP}/ssh.log")"
@@ -118,7 +127,10 @@ cat > "${TMP}/bin-check/ssh" <<'FAKE'
 #!/bin/bash
 cmd="$*"
 case "${cmd}" in
-    *" -o json"*) cat "${FAKE_DEPLOY_JSON:?}" ;;
+    *" -o json"*)
+        [ "${FAKE_GET_FAIL:-0}" = "1" ] && { echo "Error from server: connection refused" >&2; exit 1; }
+        cat "${FAKE_DEPLOY_JSON:?}" ;;
+    *" get "*) [ "${FAKE_GET_FAIL:-0}" = "1" ] && { echo "Error from server: connection refused" >&2; exit 1; } ;;
 esac
 exit 0
 FAKE
@@ -130,6 +142,7 @@ run_check() {   # <deploy json>
         export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
         export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
         export FAKE_DEPLOY_JSON="$1"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
         bash "${TOOL}" --check
     )
 }
@@ -208,6 +221,7 @@ run_remove() {   # <json dir> → 输出; ssh 日志在 $TMP/ssh-remove.log
         export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
         export FAKE_SSH_LOG="${TMP}/ssh-remove.log"
         export FAKE_JSON_DIR="$1"
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
         bash "${TOOL}" --remove
     ) 2>&1
 }
@@ -280,6 +294,8 @@ out="$(
         export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
         export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
         export FAKE_SSH_LOG="${TMP}/ssh.log"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
         export FAKE_DELETE_FAIL=1
         bash "${TOOL}" --apply
     ) 2>&1
@@ -287,6 +303,205 @@ out="$(
 chk "⑧ delete Pod 失败退出码非 0" "1" "${rc}"
 chk_contains "⑧ 报删除旧 Pod 失败" "删除旧 Pod 失败" "${out}"
 chk_not_contains "⑧ 不误报已删除" "已删除旧 Pod" "${out}"
+
+echo "== ⑨ apply/check: 存在性查询失败 → 非 0(rc2 不当'不存在'跳过) =="
+out="$(
+    (
+        export PATH="${TMP}/bin:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
+        export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
+        export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
+        export FAKE_SSH_LOG="${TMP}/ssh.log"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
+        export FAKE_GET_FAIL=1
+        bash "${TOOL}" --apply
+    ) 2>&1
+)"; rc=$?
+chk "⑨ apply 查询失败退出码非 0" "1" "${rc}"
+chk_contains "⑨ apply 报存在性查询失败" "存在性查询失败" "${out}"
+export FAKE_GET_FAIL=1
+out="$(run_check "${TMP}/dep-ok.json" 2>&1)"; rc=$?
+unset FAKE_GET_FAIL
+chk "⑨ check 查询失败退出码非 0" "1" "${rc}"
+chk_contains "⑨ check 报存在性查询失败" "存在性查询失败" "${out}"
+
+echo "== ⑩ local-path registry: 保持 PV 节点 / 残留 selector 回滚 =="
+mkdir -p "${TMP}/bin-local"
+cat > "${TMP}/bin-local/ssh" <<'FAKE'
+#!/bin/bash
+seen=0; cmd=""
+for a in "$@"; do
+    if [ "${seen}" = "0" ]; then case "$a" in *@*) seen=1 ;; esac; else cmd="${cmd}${cmd:+ }${a}"; fi
+done
+printf '%s\n' "${cmd}" >> "${FAKE_SSH_LOG:?}"
+case "${cmd}" in
+    *"get pvc registry-pvc -o jsonpath="*) printf '%s' "${FAKE_PVC_SC:-local-path}" ;;
+    *"get rs registry -o json"*) cat "${FAKE_RS_JSON:?}" ;;
+    *"get pods -l k8s-app=registry -o json"*)
+        if [ -n "${FAKE_PODS_JSON:-}" ]; then
+            if [ -f "${FAKE_PODS_JSON}" ]; then cat "${FAKE_PODS_JSON}"; else printf '%s' "${FAKE_PODS_JSON}"; fi
+        else echo '{"items":[]}'; fi ;;
+    *" -o json"*) echo '{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"},{"key":"node.kubernetes.io/unschedulable","operator":"Exists","effect":"NoSchedule"}]}}}}' ;;
+    *"delete pod"*) : ;;
+    *" get "*) : ;;
+esac
+exit 0
+FAKE
+chmod +x "${TMP}/bin-local/ssh"
+cat > "${TMP}/rs-nosel.json" <<'EOF'
+{"spec":{"template":{"spec":{"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"},{"key":"node.kubernetes.io/unschedulable","operator":"Exists","effect":"NoSchedule"}]}}}}
+EOF
+cat > "${TMP}/rs-sel.json" <<'EOF'
+{"spec":{"template":{"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"},{"key":"node.kubernetes.io/unschedulable","operator":"Exists","effect":"NoSchedule"}]}}}}
+EOF
+run_local() {   # <rs-json> <apply|check> [pods-json]
+    local rs="$1" act="$2" pj="${3:-}"
+    (
+        export PATH="${TMP}/bin-local:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
+        export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
+        export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
+        export FAKE_SSH_LOG="${TMP}/ssh-local.log"
+        export FAKE_RS_JSON="${rs}"
+        export FAKE_PODS_JSON="${pj}"
+        export FAKE_PVC_SC=local-path
+        # CEPH_MODE=none → lib-common 的 registry 后端推导为 local-path(非 Ceph 集群)。
+        export CEPH_MODE=none
+        export REGISTRY_STORAGE_CLASS="${LOCAL_SC-local-path}"
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
+        bash "${TOOL}" "--${act}"
+    )
+}
+: > "${TMP}/ssh-local.log"
+out="$(run_local "${TMP}/rs-nosel.json" apply 2>&1)"; rc=$?
+chk "⑩ local-path 无 selector apply 退出码 0" "0" "${rc}"
+chk_contains "⑩ 写入 tolerations" "patch rs registry" "$(cat "${TMP}/ssh-local.log")"
+chk_not_contains "⑩ 不删除 registry Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-local.log")"
+chk_contains "⑩ 提示 tolerations 已就位" "tolerations 已就位" "${out}"
+: > "${TMP}/ssh-local.log"
+out="$(run_local "${TMP}/rs-sel.json" apply 2>&1)"; rc=$?
+chk "⑩ local-path 残留 selector apply 退出码 0" "0" "${rc}"
+chk_contains "⑩ 移除残留 selector" "patch rs registry" "$(cat "${TMP}/ssh-local.log")"
+chk_contains "⑩ 重建回 PV 节点" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-local.log")"
+out="$(run_local "${TMP}/rs-nosel.json" check 2>&1)"; rc=$?
+chk "⑩ local-path check 无 selector 退出码 0" "0" "${rc}"
+chk_contains "⑩ check 提示保持 PV 节点" "local-path registry 保持 PV 节点" "${out}"
+out="$(run_local "${TMP}/rs-sel.json" check 2>&1)"; rc=$?
+chk "⑩ local-path check 残留 selector 退出码 1" "1" "${rc}"
+chk_contains "⑩ check 报不应带 master selector" "local-path registry 不应带 master nodeSelector" "${out}"
+# 未显式配置 REGISTRY_STORAGE_CLASS 时由 CEPH_MODE 推导 local-path
+: > "${TMP}/ssh-local.log"
+out="$(LOCAL_SC= run_local "${TMP}/rs-nosel.json" apply 2>&1)"; rc=$?
+chk "⑩ 非 Ceph 推导 local-path apply 退出码 0" "0" "${rc}"
+chk_contains "⑩ 推导路径写入 tolerations" "patch rs registry" "$(cat "${TMP}/ssh-local.log")"
+chk_not_contains "⑩ 推导路径不删除 registry Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-local.log")"
+# 旧 Pod 缺必需 tolerations → 必须重建(cordon 前收敛)
+cat > "${TMP}/pods-no-tol.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-old"},"spec":{"tolerations":[]}}]}
+EOF
+: > "${TMP}/ssh-local.log"
+out="$(run_local "${TMP}/rs-nosel.json" apply "${TMP}/pods-no-tol.json" 2>&1)"; rc=$?
+chk "⑩ 缺 tolerations 旧 Pod apply 退出码 0" "0" "${rc}"
+chk_contains "⑩ 重建缺 tolerations 旧 Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-local.log")"
+# 模板已无 selector, 但旧 Pod 仍带 selector(partial-progress) → 仍要删除重建
+cat > "${TMP}/pods-sel.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-stale"},"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""},"tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"},{"key":"node.kubernetes.io/unschedulable","operator":"Exists","effect":"NoSchedule"}]}}]}
+EOF
+: > "${TMP}/ssh-local.log"
+out="$(run_local "${TMP}/rs-nosel.json" apply "${TMP}/pods-sel.json" 2>&1)"; rc=$?
+chk "⑩ 残留 selector Pod apply 退出码 0" "0" "${rc}"
+chk_contains "⑩ 删除残留 selector 旧 Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-local.log")"
+
+echo "== ⑪ registry Ready 等待: 替换 Pod / 超时 / terminating 排除 =="
+mkdir -p "${TMP}/bin-wait"
+cat > "${TMP}/bin-wait/ssh" <<'FAKE'
+#!/bin/bash
+seen=0; cmd=""
+for a in "$@"; do
+    if [ "${seen}" = "0" ]; then case "$a" in *@*) seen=1 ;; esac; else cmd="${cmd}${cmd:+ }${a}"; fi
+done
+printf '%s\n' "${cmd}" >> "${FAKE_SSH_LOG:?}"
+case "${cmd}" in
+    *"delete pod"*) : > "${FAKE_STATE}/deleted" ;;
+    *"get pods -l k8s-app=registry -o json"*)
+        if [ -f "${FAKE_STATE}/deleted" ]; then cat "${FAKE_NEW_PODS:?}"; else cat "${FAKE_OLD_PODS:?}"; fi ;;
+    *" get "*) : ;;
+esac
+exit 0
+FAKE
+chmod +x "${TMP}/bin-wait/ssh"
+cat > "${TMP}/pods-old.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-old"},"spec":{}}]}
+EOF
+cat > "${TMP}/pods-new.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-new"},"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""}},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}
+EOF
+cat > "${TMP}/pods-none.json" <<'EOF'
+{"items":[]}
+EOF
+cat > "${TMP}/pods-terminating.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-old","deletionTimestamp":"2026-12-11T00:00:00Z"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}
+EOF
+run_wait() {   # <old-pods-json> <new-pods-json> <timeout>
+    local old="$1" new="$2" to="$3"
+    (
+        export PATH="${TMP}/bin-wait:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
+        export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
+        export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
+        export FAKE_SSH_LOG="${TMP}/ssh-wait.log"
+        export FAKE_OLD_PODS="${old}" FAKE_NEW_PODS="${new}"
+        export FAKE_STATE="$(mktemp -d "${TMP}/wait-state.XXXXXX")"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
+        export REGISTRY_PLACEMENT_READY_TIMEOUT="${to}"
+        bash "${TOOL}" --apply
+    )
+}
+: > "${TMP}/ssh-wait.log"
+out="$(run_wait "${TMP}/pods-old.json" "${TMP}/pods-new.json" 5 2>&1)"; rc=$?
+chk "⑪ 替换 Pod Ready 等待退出码 0" "0" "${rc}"
+chk_contains "⑪ 删除旧 Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-wait.log")"
+out="$(run_wait "${TMP}/pods-none.json" "${TMP}/pods-none.json" 1 2>&1)"; rc=$?
+chk "⑪ Ready 超时退出码非 0" "1" "${rc}"
+chk_contains "⑪ 报未 Ready" "未在 1s 内 Ready" "${out}"
+out="$(run_wait "${TMP}/pods-terminating.json" "${TMP}/pods-terminating.json" 1 2>&1)"; rc=$?
+chk "⑪ terminating Pod 不算 Ready(超时)" "1" "${rc}"
+chk_contains "⑪ terminating 超时报未 Ready" "未在 1s 内 Ready" "${out}"
+
+echo "== ⑫ apply: 已收敛(现有 Pod 带 master selector)不重复删除 =="
+mkdir -p "${TMP}/bin-converged"
+cat > "${TMP}/bin-converged/ssh" <<'FAKE'
+#!/bin/bash
+seen=0; cmd=""
+for a in "$@"; do
+    if [ "${seen}" = "0" ]; then case "$a" in *@*) seen=1 ;; esac; else cmd="${cmd}${cmd:+ }${a}"; fi
+done
+printf '%s\n' "${cmd}" >> "${FAKE_SSH_LOG:?}"
+case "${cmd}" in
+    *"get pods -l k8s-app=registry -o json"*) echo '{"items":[{"metadata":{"name":"registry-ok"},"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""}}}]}' ;;
+    *"delete pod"*) : ;;
+    *" get "*) : ;;
+esac
+exit 0
+FAKE
+chmod +x "${TMP}/bin-converged/ssh"
+: > "${TMP}/ssh-converged.log"
+out="$(
+    (
+        export PATH="${TMP}/bin-converged:${PATH}"
+        export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
+        export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
+        export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
+        export FAKE_SSH_LOG="${TMP}/ssh-converged.log"
+        export REGISTRY_STORAGE_CLASS=ceph-rbd-durable
+        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
+        bash "${TOOL}" --apply
+    ) 2>&1
+)"; rc=$?
+chk "⑫ 已收敛 apply 退出码 0" "0" "${rc}"
+chk_contains "⑫ 提示已收敛" "已带 master selector(已收敛), 跳过删除" "${out}"
+chk_not_contains "⑫ 不删除已收敛 Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-converged.log")"
 
 echo ""
 if [ "${fail}" = "0" ]; then

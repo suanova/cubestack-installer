@@ -1341,7 +1341,8 @@ bash deployments/scripts/tools/tests/test-cubestack-ui-url.sh        # ⑥ 公�
 2. kubespray 模板的 CoreDNS/dns-autoscaler 只容忍
    `node-role.kubernetes.io/control-plane:NoSchedule`, **没有**
    `node.kubernetes.io/unschedulable:NoSchedule`(scheduler `NodeUnschedulable` 插件检查的隐式
-   taint); 默认 `NODE_POOL_PLATFORM_PLACEMENT=false` 也不跑 `master-placement.sh` 补容忍;
+   taint); 显式设置 `NODE_POOL_PLATFORM_PLACEMENT=false` 时也不跑 `master-placement.sh` 补容忍
+   （当前默认 true 会自动补）；
 3. `patch-playbooks/cubestack-single-node.yml` 在部署早期特意 uncordon 单 control-plane,
    随后被 node_pool 又 cordon 回去。
 

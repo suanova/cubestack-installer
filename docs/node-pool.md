@@ -2,7 +2,7 @@
 
 > 2026-11-02 起**默认口径**：master 默认 **可调度** —— 不 cordon，且由 `node_pool` 模块移除
 > kubespray 默认给 control-plane 打的 `node-role.kubernetes.io/control-plane:NoSchedule`
-> 污点；系统组件可选用 nodeSelector + toleration 钉到 master。设置
+> 污点；系统组件默认用 nodeSelector + toleration 钉到 master。设置
 > `NODE_POOL_MASTER_CORDON=true` 可改为 cordon 隔离；设置
 > `NODE_POOL_MASTER_SCHEDULABLE=false` 可保留 kubespray 默认污点（不可调度但也不 cordon）。
 > GPU worker 隔离在后续阶段补充。
@@ -94,7 +94,8 @@ sudo ./deployments/scripts/tools/node/node-pool.sh --apply --only <master-hostna
   （apply/check 会实际查询 worker 的 STATUS 与 `spec.unschedulable`，逐个告警不可用原因）。
 - **原因**：kubespray 的 CoreDNS / dns-autoscaler 模板只容忍
   `node-role.kubernetes.io/control-plane:NoSchedule`，**没有** `node.kubernetes.io/unschedulable`
-  容忍；默认 `NODE_POOL_PLATFORM_PLACEMENT=false` 也不会给它们补。集群里所有节点都被 cordon 后，
+  容忍；默认 `NODE_POOL_PLATFORM_PLACEMENT=true` 会由 `master-placement.sh` 给它们补
+  （显式设为 false 时不补）。集群里所有节点都被 cordon 后，
   DNS 组件滚动、扩缩容或节点重启后新 Pod 会**永久 Pending**——单节点集群等于整集群 DNS 失效。
 - **与单节点 play 一致**：`patch-playbooks/cubestack-single-node.yml` 在只有 1 个 control-plane 时
   会 uncordon 并移除污点；本工具不会再把它 cordon 回去。
@@ -117,7 +118,7 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 
 - `DEFAULT: 0`、`TOGGLE: NODE_POOL_ENABLED`（默认 **true**）⇒ 随全量部署在 addon 末尾（文件 53）执行；
 - `REQUIRES: k8s_deploy`：集群必须先存在；已部署集群上 `k8s_deploy` 状态 done 时不会重跑；
-- 执行顺序：`NODE_POOL_PLATFORM_PLACEMENT=true` 时先跑 `master-placement.sh --apply`
+- 执行顺序：默认（`NODE_POOL_PLATFORM_PLACEMENT=true`）先跑 `master-placement.sh --apply`
   给系统组件(CoreDNS/metrics/registry/MetalLB)加 master placement，最后打 master 标签/
   按需 cordon；
 - **k8s 阶段提前收敛(2026-11-03)**：`06_k8s_deploy.sh` 在 kubespray 成功后、addon 之前会调用
@@ -149,7 +150,19 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 - `metallb-system/deploy/controller`
 
 `metallb-system/ds/speaker` 是 DaemonSet，只补 toleration（必须全节点，含 cordon master）。
-`NODE_POOL_PLATFORM_PLACEMENT=true` 可开启该步骤（默认 false：不动系统组件）。
+`NODE_POOL_PLATFORM_PLACEMENT` 默认 true（系统组件钉 master）；设为 false 可关闭该步骤（不动系统组件）。
+
+> ⚠ **local-path registry 例外**：`local-path` 的 PV 由 `WaitForFirstConsumer` 钉在首个
+> consumer 节点（`kubernetes.io/hostname`）。工具检测到 registry 使用 `local-path` 时
+> **不**给 registry RS 加 master nodeSelector，保持其留在 PV 所在节点；但仍写入必需的
+> tolerations（control-plane + unschedulable，PV 在 master 且 cordon 时需要）。旧 Pod
+> 缺 tolerations 或仍带历史 selector 时会重建；模板残留历史 selector 会移除。非 local-path
+> registry 移动后等待至少一个 Pod Ready（`REGISTRY_PLACEMENT_READY_TIMEOUT`，默认 180s），
+> 超时非 0 退出；已收敛的 registry Pod 不会重复删除。
+>
+> 存储后端判定优先级：`load_config` 推导的 `REGISTRY_STORAGE_CLASS`（Ceph 模式 →
+> `ceph-rbd-durable`，非 Ceph 默认 → `local-path`）优先；仅当该值未设置时才读取
+> `kube-system/registry-pvc` 的 `storageClassName`；两者都无法判定才 fail-closed 报错。
 
 > ⚠ kubespray 重跑 `k8s_deploy` 会按 addons.yml 重新渲染这些 Deployment；之后需重跑
 > `--steps node_pool` 重新应用。`--remove` 只移除本工具加的 master nodeSelector，
@@ -164,7 +177,7 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 | `NODE_POOL_MASTER_LABEL` | `node-pool=control-plane` | master 标签 |
 | `NODE_POOL_MASTER_CORDON` | `false` | master 是否 cordon（默认 false=可调度；true=cordon；**无可用 worker 时自动跳过 cordon**） |
 | `NODE_POOL_MASTER_SCHEDULABLE` | `true` | 是否移除 master 的 control-plane/master NoSchedule 污点（默认 true=可调度；false=保留 kubespray 默认污点） |
-| `NODE_POOL_PLATFORM_PLACEMENT` | `false` | 是否把 CoreDNS/metrics/registry/MetalLB 等系统组件也钉 master |
+| `NODE_POOL_PLATFORM_PLACEMENT` | `true` | 是否把 CoreDNS/metrics/registry/MetalLB 等系统组件也钉 master（默认 true；false 关闭） |
 
 ## 验证
 
