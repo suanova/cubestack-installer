@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # MODULE: node_pool
-# DESC: 节点池调度隔离(默认启用: master 默认可调度, 平台组件仍钉 master)
+# DESC: 节点池调度隔离(默认启用: master 默认可调度, 平台/系统组件钉 master)
 # PHASE: addon
 # DEFAULT: 0
 # REPEAT: 1
@@ -13,12 +13,15 @@
 #     设 NODE_POOL_MASTER_CORDON=true 可改为 cordon 隔离;
 #     设 NODE_POOL_MASTER_SCHEDULABLE=false 可保留 kubespray 默认污点。
 #     Pod 侧仍带 node.kubernetes.io/unschedulable:NoSchedule + control-plane toleration。
-#   · 本模块 = 系统组件 placement(可选, 先) + master 标签/污点/cordon(后)：
-#       - NODE_POOL_PLATFORM_PLACEMENT=false(默认): 不动 CoreDNS/metrics/registry/MetalLB 等系统组件。
+#   · 本模块 = 系统组件 placement(默认开启, 先) + master 标签/污点/cordon(后)：
+#       - NODE_POOL_PLATFORM_PLACEMENT=true(默认): 给 CoreDNS/metrics/registry/MetalLB 等系统组件
+#         加 master nodeSelector + taint toleration, 防止 registry 等被调度到 GPU worker;
+#         false: 不动系统组件。
 #   · 无可用 worker 安全护栏(2026-10-28): 没有 **Ready 且未 cordon** 的 worker(单节点
 #     all-in-one / 纯 master 集群, 或配置的 worker 全部 NotReady/已 cordon)时,
 #     node-pool.sh 自动**跳过 cordon**, master 保持可调度 ——
-#     否则 CoreDNS/dns-autoscaler(不带 node.kubernetes.io/unschedulable 容忍)滚动/重启
+#     否则 CoreDNS/dns-autoscaler(不带 node.kubernetes.io/unschedulable 容忍; 显式设置
+#     NODE_POOL_PLATFORM_PLACEMENT=false 时也不会补)滚动/重启
 #     后会永久 Pending, 单节点集群将失去 DNS; 单节点 play 的 uncordon 也不会被撤销。
 #     有 worker 时才按 NODE_POOL_MASTER_CORDON 执行。
 #   · NODE_POOL_ENABLED 默认 true ⇒ 随全量部署在 addon 末尾(本文件 53)执行；也可手动:

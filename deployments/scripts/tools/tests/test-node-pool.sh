@@ -303,6 +303,13 @@ chk_contains "记录 placement 回滚失败" "_rm_failed=1" "${_rm_block}"
 chk_contains "失败时非 0 退出" "placement 移除存在失败项" "${_rm_block}"
 chk_not_contains "placement 失败不降级为告警" "placement 回滚失败(不阻断)" "${_rm_block}"
 
+# 系统组件(含 registry)默认钉 master：防止 worker01 被移除后 registry 漂到 GPU worker。
+# 2026-12-11: 默认值从 false 改为 true(与 release 侧 CUBESTACK_PLACEMENT_ON_MASTER=true 对齐)。
+DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
+_default_placement="$(bash -c 'source "$1"; printf "%s" "${NODE_POOL_PLATFORM_PLACEMENT}"' _ "${DEFAULTS_CONF}")"
+chk "系统组件 placement 默认开启" "true" "${_default_placement}"
+chk_contains "模块 fallback 默认开启" 'NODE_POOL_PLATFORM_PLACEMENT:-true' "$(cat "${MODULE53}")"
+
 echo "== ⑫ CORDON=false 时 --apply 回滚本工具创建的 cordon(不动外部 cordon) =="
 _reset
 _run -- --apply >/dev/null                       # 默认 true: m1/m2 cordon + annotation
