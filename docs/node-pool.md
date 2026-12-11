@@ -152,6 +152,14 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 `metallb-system/ds/speaker` 是 DaemonSet，只补 toleration（必须全节点，含 cordon master）。
 `NODE_POOL_PLATFORM_PLACEMENT` 默认 true（系统组件钉 master）；设为 false 可关闭该步骤（不动系统组件）。
 
+> ⚠ **local-path registry 例外**：`local-path` 的 PV 由 `WaitForFirstConsumer` 钉在首个
+> consumer 节点（`kubernetes.io/hostname`）。工具检测到 registry 使用 `local-path` 时
+> **不**给 registry RS 加 master nodeSelector，保持其留在 PV 所在节点；若模板上残留历史
+> selector，会移除并重建回 PV 节点。非 local-path registry 移动后等待至少一个 Pod Ready
+> （`REGISTRY_PLACEMENT_READY_TIMEOUT`，默认 180s），超时非 0 退出；已收敛的 registry
+> Pod 不会重复删除。存储后端通过 `kube-system/registry-pvc` 的 `storageClassName` 判定
+> （也可用 `REGISTRY_STORAGE_CLASS` 显式指定），无法判定时 fail-closed 报错。
+
 > ⚠ kubespray 重跑 `k8s_deploy` 会按 addons.yml 重新渲染这些 Deployment；之后需重跑
 > `--steps node_pool` 重新应用。`--remove` 只移除本工具加的 master nodeSelector，
 > tolerations 保留（避免 control-plane taint 下的组件 Pending）。

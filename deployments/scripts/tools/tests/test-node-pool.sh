@@ -306,7 +306,7 @@ chk_not_contains "placement 失败不降级为告警" "placement 回滚失败(�
 # 系统组件(含 registry)默认钉 master：防止 worker01 被移除后 registry 漂到 GPU worker。
 # 2026-12-11: 默认值从 false 改为 true(与 release 侧 CUBESTACK_PLACEMENT_ON_MASTER=true 对齐)。
 DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
-_default_placement="$(bash -c 'source "$1"; printf "%s" "${NODE_POOL_PLATFORM_PLACEMENT}"' _ "${DEFAULTS_CONF}")"
+_default_placement="$(bash -c 'unset NODE_POOL_PLATFORM_PLACEMENT; source "$1"; printf "%s" "${NODE_POOL_PLATFORM_PLACEMENT}"' _ "${DEFAULTS_CONF}")"
 chk "系统组件 placement 默认开启" "true" "${_default_placement}"
 chk_contains "模块 fallback 默认开启" 'NODE_POOL_PLATFORM_PLACEMENT:-true' "$(cat "${MODULE53}")"
 
