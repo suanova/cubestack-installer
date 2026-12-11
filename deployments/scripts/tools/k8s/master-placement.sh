@@ -200,14 +200,19 @@ sys.exit(0 if missing else 1)
 #   · 排除 deletionTimestamp 的旧 Pod(v1.35 优雅删除期间它仍可能 phase=Running/Ready=True)。
 _wait_registry_ready() {   # <timeout-seconds>
     local _timeout="${1:-180}" _deadline _remaining _req_timeout _sleep _ready=""
+    local -a _ssh_cmd=()
     case "${_timeout}" in ''|*[!0-9]*) _timeout=180 ;; esac
     [ "${_timeout}" -eq 0 ] && return 0
+    # 与 SSH() 同款引用: -i 的 key 路径必须作为单个参数(路径可能含空格);
+    # 用数组 + 本地 timeout 包住, 保留 wall-clock deadline。
+    _ssh_cmd=(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
+        "${FIRST_MASTER_USER}@${FIRST_MASTER}")
     _deadline=$(( $(date +%s) + _timeout ))
     while :; do
         _remaining=$(( _deadline - $(date +%s) ))
         [ "${_remaining}" -le 0 ] && return 1
         _req_timeout="${_remaining}"; [ "${_req_timeout}" -gt 10 ] && _req_timeout=10
-        _ready="$(timeout "${_req_timeout}" ${SSH_CMD} \
+        _ready="$(timeout "${_req_timeout}" "${_ssh_cmd[@]}" \
             "${K} -n kube-system get pods -l k8s-app=registry -o json" 2>/dev/null \
             | python3 -c '
 import json, sys
@@ -448,19 +453,30 @@ case "${ACTION}" in
                     if [ "${_pod_rc}" -eq 2 ]; then
                         err "  [${_n}/${_t}/${_name}] 读取 Pod 失败, 无法确认是否有残留 registry Pod"; FAILED=1; continue
                     fi
+                    _stale_seen=0
+                    _deleted_stale=0
                     if [ "${_pod_rc}" -eq 0 ] && [ -n "${_stale_pods}" ]; then
+                        _stale_seen=1
                         while IFS= read -r _p; do
                             [ -n "${_p}" ] || continue
-                            if SSH "${K} -n ${_n} delete pod ${_p} --wait=false >/dev/null 2>&1"; then
+                            if SSH "timeout 15 ${K} -n ${_n} delete pod ${_p} --wait=false >/dev/null 2>&1"; then
                                 say "  [${_n}/${_t}/${_name}] 已删除残留 Pod ${_p}(仍带 master nodeSelector)"
+                                _deleted_stale=1
                             else
                                 err "  [${_n}/${_t}/${_name}] 删除残留 Pod ${_p} 失败, 仍使用旧调度模板"; FAILED=1
                             fi
                         done <<< "${_stale_pods}"
+                        # partial-progress 重试也必须等待 replacement Ready, 否则回滚可能假成功
+                        if [ "${_deleted_stale}" -eq 1 ] && ! _wait_registry_ready "${REGISTRY_PLACEMENT_READY_TIMEOUT:-180}"; then
+                            err "  [${_n}/${_t}/${_name}] registry 未在 ${REGISTRY_PLACEMENT_READY_TIMEOUT:-180}s 内 Ready"; FAILED=1
+                        fi
                     fi
-                    unset _stale_pods _pod_rc
+                    [ "${_stale_seen}" -eq 0 ] && say "  [${_n}/${_t}/${_name}] 无 master nodeSelector, 跳过"
+                    unset _stale_pods _pod_rc _stale_seen _deleted_stale
+                else
+                    say "  [${_n}/${_t}/${_name}] 无 master nodeSelector, 跳过"
                 fi
-                say "  [${_n}/${_t}/${_name}] 无 master nodeSelector, 跳过"; continue
+                continue
             fi
             if _patch_one "${_t}" "${_n}" "${_name}" "${_UNPATCH}"; then
                 ok "  [${_n}/${_t}/${_name}] 已移除 master nodeSelector"

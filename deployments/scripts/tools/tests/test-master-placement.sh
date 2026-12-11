@@ -23,6 +23,8 @@
 #      缺 tolerations 的旧 Pod 重建; check 对 local-path 期望 tolerations 且无 master selector
 #   ⑪ registry 重建后等待 Ready(排除 terminating Pod; 替换 Pod 才成功); 超时非 0
 #   ⑫ 已收敛(现有 Pod 带 master selector)不重复删除/重启
+#   ⑬ remove partial-remove 删除残留 Pod 后等待 replacement Ready; 超时非 0
+#   ⑭ readiness 查询保留含空格的 SSH_KEY_DIR(SSH -i 路径不被拆分)
 #
 # 隔离: 假 ssh 记录远端命令; 不连集群。
 # 用法: bash deployments/scripts/tools/tests/test-master-placement.sh
@@ -178,10 +180,19 @@ case "${cmd}" in
             *"patch rs registry"*) printf '%s\n' '{"spec":{"template":{"spec":{}}}}' > "${FAKE_JSON_DIR}/registry.json" ;;
         esac
         ;;
-    *" delete pod"*) [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1 ;;
+    *" delete pod"*)
+        [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
+        : > "${FAKE_JSON_DIR}/deleted" ;;
     *" get pods "*)
         # Pod 级 fixture(partial remove 重试): 缺省=无 Pod
-        if [ -f "${FAKE_JSON_DIR}/pods.json" ]; then cat "${FAKE_JSON_DIR}/pods.json"; else echo '{"items":[]}'; fi
+        # 删除后若提供 FAKE_PODS_AFTER_DELETE, 模拟 replacement Pod。
+        if [ -f "${FAKE_JSON_DIR}/deleted" ] && [ -n "${FAKE_PODS_AFTER_DELETE:-}" ]; then
+            cat "${FAKE_PODS_AFTER_DELETE}"
+        elif [ -f "${FAKE_JSON_DIR}/pods.json" ]; then
+            cat "${FAKE_JSON_DIR}/pods.json"
+        else
+            echo '{"items":[]}'
+        fi
         [ "${FAKE_JSON_TRANSPORT_FAIL:-0}" = "1" ] && exit 1
         ;;
     *" -o json"*)
@@ -214,6 +225,7 @@ for _w in metrics-server dns-autoscaler calico-kube-controllers controller; do
 done
 run_remove() {   # <json dir> → 输出; ssh 日志在 $TMP/ssh-remove.log
     : > "${TMP}/ssh-remove.log"
+    rm -f "$1/deleted"
     (
         export PATH="${TMP}/bin-remove:${PATH}"
         export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
@@ -221,7 +233,8 @@ run_remove() {   # <json dir> → 输出; ssh 日志在 $TMP/ssh-remove.log
         export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
         export FAKE_SSH_LOG="${TMP}/ssh-remove.log"
         export FAKE_JSON_DIR="$1"
-        export REGISTRY_PLACEMENT_READY_TIMEOUT=0
+        export FAKE_PODS_AFTER_DELETE="${FAKE_PODS_AFTER_DELETE:-}"
+        export REGISTRY_PLACEMENT_READY_TIMEOUT="${REMOVE_WAIT_TIMEOUT:-0}"
         bash "${TOOL}" --remove
     ) 2>&1
 }
@@ -417,6 +430,14 @@ echo "== ⑪ registry Ready 等待: 替换 Pod / 超时 / terminating 排除 =="
 mkdir -p "${TMP}/bin-wait"
 cat > "${TMP}/bin-wait/ssh" <<'FAKE'
 #!/bin/bash
+prev=""
+for a in "$@"; do
+    if [ "${prev}" = "-i" ] && [ -n "${FAKE_EXPECT_KEY:-}" ] && [ "${a}" != "${FAKE_EXPECT_KEY}" ]; then
+        echo "BAD_KEY_ARG:$a" >&2
+        exit 1
+    fi
+    prev="$a"
+done
 seen=0; cmd=""
 for a in "$@"; do
     if [ "${seen}" = "0" ]; then case "$a" in *@*) seen=1 ;; esac; else cmd="${cmd}${cmd:+ }${a}"; fi
@@ -445,11 +466,13 @@ cat > "${TMP}/pods-terminating.json" <<'EOF'
 EOF
 run_wait() {   # <old-pods-json> <new-pods-json> <timeout>
     local old="$1" new="$2" to="$3"
+    local key_dir="${WAIT_KEY_DIR:-${TMP}/keys}"
     (
         export PATH="${TMP}/bin-wait:${PATH}"
         export CLUSTER_CONF="${TMP}/cluster.conf" CLUSTER_DEFAULTS_CONF="${TMP}/defaults.conf"
         export OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_RELEASE_AUTO=false
-        export SSH_KEY_DIR="${TMP}/keys" SSH_KEY_NAME="fake_key"
+        export SSH_KEY_DIR="${key_dir}" SSH_KEY_NAME="fake_key"
+        export FAKE_EXPECT_KEY="${key_dir}/fake_key"
         export FAKE_SSH_LOG="${TMP}/ssh-wait.log"
         export FAKE_OLD_PODS="${old}" FAKE_NEW_PODS="${new}"
         export FAKE_STATE="$(mktemp -d "${TMP}/wait-state.XXXXXX")"
@@ -502,6 +525,32 @@ out="$(
 chk "⑫ 已收敛 apply 退出码 0" "0" "${rc}"
 chk_contains "⑫ 提示已收敛" "已带 master selector(已收敛), 跳过删除" "${out}"
 chk_not_contains "⑫ 不删除已收敛 Pod" "delete pod -l k8s-app=registry" "$(cat "${TMP}/ssh-converged.log")"
+
+echo "== ⑬ remove partial-remove: 删除残留 Pod 后等待 replacement Ready =="
+mkdir -p "${TMP}/json-remove-wait"
+for _w in coredns metrics-server dns-autoscaler calico-kube-controllers controller; do
+    printf '%s\n' '{"spec":{"template":{"spec":{}}}}' > "${TMP}/json-remove-wait/${_w}.json"
+done
+printf '%s\n' '{"spec":{"template":{"spec":{}}}}' > "${TMP}/json-remove-wait/registry.json"
+cat > "${TMP}/json-remove-wait/pods.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-stale"},"spec":{"nodeSelector":{"node-role.kubernetes.io/control-plane":""}}}]}
+EOF
+cat > "${TMP}/json-remove-wait/pods-after.json" <<'EOF'
+{"items":[{"metadata":{"name":"registry-new"},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}
+EOF
+printf '%s\n' '{"items":[]}' > "${TMP}/json-remove-wait/pods-none-after.json"
+out="$(REMOVE_WAIT_TIMEOUT=5 FAKE_PODS_AFTER_DELETE="${TMP}/json-remove-wait/pods-after.json" run_remove "${TMP}/json-remove-wait" 2>&1)"; rc=$?
+chk "⑬ partial-remove 删除后等待 Ready 成功" "0" "${rc}"
+chk_contains "⑬ 删除残留 Pod" "delete pod registry-stale" "$(cat "${TMP}/ssh-remove.log")"
+out="$(REMOVE_WAIT_TIMEOUT=1 FAKE_PODS_AFTER_DELETE="${TMP}/json-remove-wait/pods-none-after.json" run_remove "${TMP}/json-remove-wait" 2>&1)"; rc=$?
+chk "⑬ partial-remove Ready 超时非 0" "1" "${rc}"
+chk_contains "⑬ 报未 Ready" "未在 1s 内 Ready" "${out}"
+
+echo "== ⑭ readiness 查询保留含空格的 SSH_KEY_DIR =="
+mkdir -p "${TMP}/keys with space"; : > "${TMP}/keys with space/fake_key"
+out="$(WAIT_KEY_DIR="${TMP}/keys with space" run_wait "${TMP}/pods-old.json" "${TMP}/pods-new.json" 5 2>&1)"; rc=$?
+chk "⑭ 含空格 key 路径 readiness 成功" "0" "${rc}"
+chk_not_contains "⑭ 无 BAD_KEY_ARG" "BAD_KEY_ARG" "${out}"
 
 echo ""
 if [ "${fail}" = "0" ]; then
