@@ -18,7 +18,8 @@
 #         加 master nodeSelector + taint toleration, 防止 registry 等被调度到 GPU worker;
 #         false: 不动系统组件。
 #       - 例外: registry 使用 local-path 时保持其 PV 所在节点(不钉 master, 避免 PV 亲和
-#         冲突); 非 local-path registry 移动后等待 Ready(REGISTRY_PLACEMENT_READY_TIMEOUT,
+#         冲突), 但仍写必需 tolerations; 旧 Pod 缺 tolerations/残留 selector 会重建;
+#         非 local-path registry 移动后等待 Ready(REGISTRY_PLACEMENT_READY_TIMEOUT,
 #         默认 180s); 已收敛的 registry Pod 不重复删除。详见 master-placement.sh。
 #   · 无可用 worker 安全护栏(2026-10-28): 没有 **Ready 且未 cordon** 的 worker(单节点
 #     all-in-one / 纯 master 集群, 或配置的 worker 全部 NotReady/已 cordon)时,

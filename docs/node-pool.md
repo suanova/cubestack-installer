@@ -154,11 +154,15 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 
 > ⚠ **local-path registry 例外**：`local-path` 的 PV 由 `WaitForFirstConsumer` 钉在首个
 > consumer 节点（`kubernetes.io/hostname`）。工具检测到 registry 使用 `local-path` 时
-> **不**给 registry RS 加 master nodeSelector，保持其留在 PV 所在节点；若模板上残留历史
-> selector，会移除并重建回 PV 节点。非 local-path registry 移动后等待至少一个 Pod Ready
-> （`REGISTRY_PLACEMENT_READY_TIMEOUT`，默认 180s），超时非 0 退出；已收敛的 registry
-> Pod 不会重复删除。存储后端通过 `kube-system/registry-pvc` 的 `storageClassName` 判定
-> （也可用 `REGISTRY_STORAGE_CLASS` 显式指定），无法判定时 fail-closed 报错。
+> **不**给 registry RS 加 master nodeSelector，保持其留在 PV 所在节点；但仍写入必需的
+> tolerations（control-plane + unschedulable，PV 在 master 且 cordon 时需要）。旧 Pod
+> 缺 tolerations 或仍带历史 selector 时会重建；模板残留历史 selector 会移除。非 local-path
+> registry 移动后等待至少一个 Pod Ready（`REGISTRY_PLACEMENT_READY_TIMEOUT`，默认 180s），
+> 超时非 0 退出；已收敛的 registry Pod 不会重复删除。
+>
+> 存储后端判定优先级：`load_config` 推导的 `REGISTRY_STORAGE_CLASS`（Ceph 模式 →
+> `ceph-rbd-durable`，非 Ceph 默认 → `local-path`）优先；仅当该值未设置时才读取
+> `kube-system/registry-pvc` 的 `storageClassName`；两者都无法判定才 fail-closed 报错。
 
 > ⚠ kubespray 重跑 `k8s_deploy` 会按 addons.yml 重新渲染这些 Deployment；之后需重跑
 > `--steps node_pool` 重新应用。`--remove` 只移除本工具加的 master nodeSelector，
