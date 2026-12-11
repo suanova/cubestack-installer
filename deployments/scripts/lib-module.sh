@@ -1001,7 +1001,7 @@ teardown_before_overwrite() {
     local _te_rc=0
     bash "${_te}" --uninstall || _te_rc=$?
     if [ "${_te_rc}" -eq 3 ]; then
-        err "优雅卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC) —— 中止覆盖, 未进入 k8s_deploy"
+        err "优雅卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC 或无法确认) —— 中止覆盖, 未进入 k8s_deploy"
         err "  升级请使用: deploy-cluster.sh --upgrade-operator"
         err "  确认要销毁平台数据请显式加: --destroy-platform-data"
         return 3

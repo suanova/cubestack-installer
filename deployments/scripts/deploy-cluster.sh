@@ -309,19 +309,12 @@ if [ -n "${PROFILE_ARG:-}" ]; then
     vlog "  --profile ${PROFILE_ARG} → KUBESPRAY_PROFILE(本机 cluster.conf 不变)"
 fi
 # --release: 非检查模式在 load_config 之前 export(load_config 以环境变量优先读 CUBESTACK_RELEASE)。
-# 检查模式只解析目标树位置, **不 export CUBESTACK_RELEASE**: release 模式会在 load_config 里
-# 对缺失/不完整的 release.env 硬退出(rc 1), 而检查契约要求这类目标树返回 2 + JSON。
+# 检查模式只加载配置, **不做 release 激活**(CUBESTACK_RELEASE_SKIP_ACTIVATION=1):
+# 目标树在 load_config 之后解析, CLI --release 优先于 cluster.conf。否则 cluster.conf 里
+# 已删除的旧 release 会在 load_config 中触发严格校验 exit 1, 挡住 --check-upgrade(-json)。
 if [ "${CHECK_UPGRADE}" = "1" ]; then
     export CUBESTACK_RELEASE_AUTO=false
-    _CHECK_OFFLINE_ROOT=""
-    _cu_release="${RELEASE_ARG:-${CUBESTACK_RELEASE:-}}"
-    unset CUBESTACK_RELEASE
-    if [ -n "${_cu_release}" ]; then
-        _CHECK_OFFLINE_ROOT="${CUBESTACK_RELEASE_ROOT:-${REPO_ROOT}/offline-releases}/${_cu_release}/offline-files"
-        export OFFLINE_FILES_ROOT="${_CHECK_OFFLINE_ROOT}"
-        vlog "  --release ${_cu_release} → OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT}(检查模式, 不做 release-mode 校验)"
-    fi
-    unset _cu_release
+    export CUBESTACK_RELEASE_SKIP_ACTIVATION=1
 elif [ -n "${RELEASE_ARG:-}" ]; then
     export CUBESTACK_RELEASE="${RELEASE_ARG}"
     vlog "  --release ${RELEASE_ARG} → CUBESTACK_RELEASE(本机 cluster.conf 不变)"
@@ -347,6 +340,18 @@ export ONLY_HOSTS
 # --check-upgrade-json 的 stdout 必须是纯 JSON: 检查模式下把配置加载的诊断输出改走 stderr。
 if [ "${CHECK_UPGRADE}" = "1" ]; then
     load_config 1>&2
+    unset CUBESTACK_RELEASE_SKIP_ACTIVATION
+    # 检查目标树在配置加载后解析: CLI --release 优先, 其次 cluster.conf/环境变量。
+    # 不激活 release(不 source release.env); 树缺失/不完整交给下方检查契约返回 rc2。
+    _CHECK_OFFLINE_ROOT=""
+    _cu_release="${RELEASE_ARG:-${CUBESTACK_RELEASE:-}}"
+    unset CUBESTACK_RELEASE
+    if [ -n "${_cu_release}" ]; then
+        _CHECK_OFFLINE_ROOT="${CUBESTACK_RELEASE_ROOT:-${REPO_ROOT}/offline-releases}/${_cu_release}/offline-files"
+        export OFFLINE_FILES_ROOT="${_CHECK_OFFLINE_ROOT}"
+        vlog "  检查目标 release=${_cu_release} → OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT}(检查模式, 不做 release-mode 校验)"
+    fi
+    unset _cu_release
 else
     load_config
 fi
@@ -1287,12 +1292,42 @@ if [ "${CEPH_MODE:-internal}" != "none" ] && [ "${_ceph_plan_relevant}" = "1" ];
             #   10-09 覆盖安装挂死事故的起点). 现改调 ceph-cleanup.sh --delete-cluster
             #   (同一套官方安全序: PVC → nodeplugin → pool/cluster; 含 registry-pvc 保护与
             #   300s 等待; Rook 擦盘兜底仍由模块 7a 物理清盘承担).
+            # ★ 破坏性 Ceph 清理(会删除 Bound 的 Ceph PVC)之前, 先取得优雅覆盖(teardown)
+            #   确认: 否则用户随后在优雅卸载确认处回答 n 时, 本轮会在数据已删除后才退出 3
+            #   (CodeRabbit PR#237)。cluster-teardown --confirm 只做登记表/拆序展示 + [Y/n]
+            #   确认, 不执行任何卸载; 确认成功后正式卸载以 --yes 免除二次询问。
+            if [ "${ASSUME_YES}" != "1" ] && [ -t 0 ]; then
+                _te_pending=0
+                if [ "$(get_state k8s_deploy)" != "done" ]; then
+                    for _ok_k in "${RUN_STEPS[@]:-}"; do
+                        [ "${_ok_k}" = "k8s_deploy" ] && _te_pending=1
+                    done
+                fi
+                unset _ok_k
+                if [ "${_te_pending}" = "1" ] && cluster_exists; then
+                    # 与正式卸载同一计划上下文(不含 ceph 的计划会跳过 ceph 展示/卸载)
+                    export CUBESTACK_TEARDOWN_PLAN_STEPS="${RUN_STEPS[*]:-}"
+                    _te_confirm_rc=0
+                    bash "${SCRIPT_DIR}/tools/k8s/cluster-teardown.sh" --uninstall --confirm || _te_confirm_rc=$?
+                    if [ "${_te_confirm_rc}" -eq 3 ]; then
+                        err "已取消优雅卸载 → 中止本次覆盖安装(Ceph 数据尚未清理)"
+                        exit 3
+                    elif [ "${_te_confirm_rc}" -ne 0 ]; then
+                        err "优雅卸载预确认失败(rc=${_te_confirm_rc}) —— 无法确认覆盖流程, 中止(Ceph 数据尚未清理)"
+                        exit 3
+                    else
+                        _TE_PRECONFIRMED=1
+                    fi
+                    unset _te_confirm_rc
+                fi
+                unset _te_pending
+            fi
             say "清理已有 Ceph(官方安全序: 删 ceph PVC → CSI 正常 unmap → 删 rbd nodeplugin → 删 pool/cluster)..."
             _ceph_cleanup_rc=0
             bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh" --delete-cluster || _ceph_cleanup_rc=$?
             if [ "${_ceph_cleanup_rc}" -eq 3 ]; then
                 # 平台数据保护(rc 3): 不得当作"删除失败但继续" —— 后续 7a 会物理清盘销毁数据。
-                err "平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC) —— 已中止, 未做任何销毁"
+                err "平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC 或无法确认) —— 已中止, 未做任何销毁"
                 err "  升级请使用 --upgrade-operator; 确认要销毁这些数据请显式加: --destroy-platform-data"
                 exit 3
             elif [ "${_ceph_cleanup_rc}" -ne 0 ]; then
@@ -1326,7 +1361,7 @@ if [ "$(get_state k8s_deploy)" != "done" ]; then
             exit 1
         fi
         _te_args=()
-        [ "${ASSUME_YES}" = "1" ] && _te_args=(--yes)
+        { [ "${ASSUME_YES}" = "1" ] || [ "${_TE_PRECONFIRMED:-0}" = "1" ]; } && _te_args=(--yes)
         say "检测到集群已存在且本次将覆盖重装 → 先执行「优雅覆盖」: 按安装登记反序卸载已装组件"
         say "  (设计顺序: Ceph 确认先于优雅卸载执行)"
         # 计划感知(I1): 引擎据此跳过"非本次计划"的拆除(尤其不含 ceph 时保留 Ceph 集群/OSD 数据)

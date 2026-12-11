@@ -94,6 +94,13 @@ out="$(stub_run 'init_remote_kubectl() { return 0; }; SSH() { case "$*" in *"tes
 chk "无 admin.conf rc=0" "0" "${rc}"
 chk_contains "提示 K8s 尚未部署" "尚未部署" "${out}"
 
+echo "== ⑩c SSH 可达但 admin.conf 探测传输失败/超时 → fail-closed(PR#237) =="
+out="$(stub_run 'init_remote_kubectl() { return 0; }; SSH() { case "$*" in *"test -f /etc/kubernetes/admin.conf"*) return 255;; *) return 0;; esac; }; K=kubectl; platform_data_guard 0' 2>&1)"; rc=$?
+chk "admin.conf 探测失败 rc=3" "3" "${rc}"
+chk_contains "提示无法确认集群状态" "无法确认集群状态" "${out}"
+out="$(stub_run 'init_remote_kubectl() { return 0; }; SSH() { case "$*" in *"test -f /etc/kubernetes/admin.conf"*) return 124;; *) return 0;; esac; }; K=kubectl; platform_data_guard 0' 2>&1)"; rc=$?
+chk "admin.conf 探测超时 rc=3" "3" "${rc}"
+
 echo "== ⑪ SSH 可达但 PVC 查询失败 → fail-closed =="
 out="$(stub_run 'init_remote_kubectl() { return 0; }; SSH() { case "$*" in *"get pvc"*) return 1;; *) return 0;; esac; }; K=kubectl; platform_data_guard 0' 2>&1)"; rc=$?
 chk "PVC 查询失败 rc=3" "3" "${rc}"

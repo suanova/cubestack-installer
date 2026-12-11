@@ -1301,14 +1301,20 @@ load_config() {
     # 也支持直接把版本树的 offline-files/ 挂到 OFFLINE_FILES_ROOT(自动探测其 release.env)。
     OFFLINE_FILES_ROOT="${OFFLINE_FILES_ROOT:-${REPO_ROOT}/deployments/offline-files}"
     _auto_rel_env="${OFFLINE_FILES_ROOT}/release.env"
-    if [ "${CUBESTACK_RELEASE_AUTO:-true}" = "true" ] \
+    # CUBESTACK_RELEASE_SKIP_ACTIVATION=1: 只加载配置, 不做 release 激活(供 --check-upgrade
+    # 使用)。检查模式由调用方在 load_config 之后解析目标树(CLI --release 优先), 缺失/
+    # 不完整的树交给检查契约返回 rc2+JSON —— 不能在这里因为 cluster.conf 里的旧
+    # CUBESTACK_RELEASE 树已被删除就 exit 1, 也不做 release.env 自动探测(其缺字段同样
+    # 会 exit 1)。变量仅在 load_config 调用期间设置, 调用方随后立即 unset。
+    if [ "${CUBESTACK_RELEASE_SKIP_ACTIVATION:-0}" != "1" ] \
+       && [ "${CUBESTACK_RELEASE_AUTO:-true}" = "true" ] \
        && [ -z "${CUBESTACK_RELEASE:-}" ] && [ -f "${_auto_rel_env}" ]; then
         _auto_ver="$(sed -nE 's/^RELEASE_VERSION=([^[:space:]#]+).*$/\1/p' "${_auto_rel_env}" | head -1)"
         [ -n "${_auto_ver}" ] || { err "自动检测到 ${_auto_rel_env}, 但缺少 RELEASE_VERSION"; exit 1; }
         CUBESTACK_RELEASE="${_auto_ver}"
         vlog "自动检测 release.env: ${_auto_rel_env} → release=${CUBESTACK_RELEASE}"
     fi
-    if [ -n "${CUBESTACK_RELEASE:-}" ]; then
+    if [ -n "${CUBESTACK_RELEASE:-}" ] && [ "${CUBESTACK_RELEASE_SKIP_ACTIVATION:-0}" != "1" ]; then
         # 版本名参与路径并用于 source release.env; 只允许安全字符, 防止路径穿越/任意脚本执行。
         if ! [[ "${CUBESTACK_RELEASE}" =~ ^[0-9A-Za-z][0-9A-Za-z._-]*$ ]]; then
             err "CUBESTACK_RELEASE 格式非法: '${CUBESTACK_RELEASE}'(只允许字母数字开头, 后接字母数字/点/下划线/连字符)"
@@ -4198,7 +4204,7 @@ _platform_release_data_check() {  # <modules-dir>
 #     仅在 CUBESTACK_PLATFORM_DATA_GUARD_TEST=1 时生效; 生产环境设置这些变量无效。
 platform_data_guard() {
     local allow="${1:-0}" json="" csc_json="" protected="" csc_count="" _py _csc_out _csc_rc=0
-    local _rel_dir="" _rel_rc=0
+    local _rel_dir="" _rel_rc=0 _admin_rc=0
     [ "${allow}" = "1" ] && return 0
     # 版本树可用 → 先交给 release 组件感知守卫(增强): rc3 立即阻断;
     # rc0 不能跳过通用闸 —— 通用 label/registry + CSC 计数规则必须始终执行。
@@ -4241,9 +4247,17 @@ platform_data_guard() {
         fi
         # 远端没有 admin.conf = K8s 尚未部署(全新集群/新容器首装): 不存在可查询的集群,
         # --fresh 重建基座是正常路径 → 放行。集群已部署但 API 不通仍走下面 fail-closed。
-        if ! SSH "timeout 10 test -f /etc/kubernetes/admin.conf" >/dev/null 2>&1; then
+        # ⚠ 必须区分 test -f 的 1(确认不存在)与 SSH 传输失败/超时(255/124 等):
+        #   后者无法确认集群状态, 不能当成"没有数据"放行(CodeRabbit PR#237)。
+        SSH "timeout 10 test -f /etc/kubernetes/admin.conf" >/dev/null 2>&1 || _admin_rc=$?
+        if [ "${_admin_rc}" -eq 1 ]; then
             warn "platform_data_guard: 远端无 /etc/kubernetes/admin.conf(K8s 尚未部署), 跳过数据 PVC 检测"
             return 0
+        fi
+        if [ "${_admin_rc}" -ne 0 ]; then
+            err "platform_data_guard: SSH 探测 /etc/kubernetes/admin.conf 失败(rc=${_admin_rc}) —— 无法确认集群状态, 拒绝 --fresh(未做任何修改)"
+            err "  请排查节点 SSH/负载后重试; 确认要销毁平台数据请显式加: --destroy-platform-data"
+            return 3
         fi
         if ! json="$(SSH "timeout 30 ${K} get pvc -A -o json" 2>/dev/null)"; then
             err "platform_data_guard: SSH 可达但查询 PVC 失败 —— 无法确认平台数据, 拒绝 --fresh(未做任何修改)"

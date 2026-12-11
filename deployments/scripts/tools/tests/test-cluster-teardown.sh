@@ -411,6 +411,21 @@ chk "⑩b run_component rc 3 返回致命" "1" \
 chk "⑩c 组件循环遇 rc 3 直接 exit 3" "1" \
     "$(grep -cF '优雅卸载被平台数据保护中止' "${ENGINE}")"
 
+echo "== ⑩d --confirm: 只确认不卸载(供 Ceph 销毁前先取 teardown 确认; PR#237) =="
+chk "⑩d1 --confirm 参数已接线" "1" \
+    "$(grep -cF 'CONFIRM_ONLY=1; shift' "${ENGINE}")"
+_ln_co="$(grep -nF -- '--confirm: 已确认, 未执行任何卸载' "${ENGINE}" | head -1 | cut -d: -f1)"
+_ln_init="$(grep -nF 'init_remote_kubectl || { err "集群不可达' "${ENGINE}" | head -1 | cut -d: -f1)"
+chk "⑩d2 --confirm 在真正执行卸载之前退出" "1" \
+    "$([ -n "${_ln_co}" ] && [ -n "${_ln_init}" ] && [ "${_ln_co}" -lt "${_ln_init}" ] && echo 1 || echo 0)"
+DEPLOY_ENGINE="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
+_ln_pre="$(grep -nF 'cluster-teardown.sh" --uninstall --confirm' "${DEPLOY_ENGINE}" | head -1 | cut -d: -f1)"
+_ln_clean="$(grep -nF 'ceph-cleanup.sh" --delete-cluster' "${DEPLOY_ENGINE}" | head -1 | cut -d: -f1)"
+chk "⑩d3 Ceph 清理前先取优雅卸载确认" "1" \
+    "$([ -n "${_ln_pre}" ] && [ -n "${_ln_clean}" ] && [ "${_ln_pre}" -lt "${_ln_clean}" ] && echo 1 || echo 0)"
+chk "⑩d4 预确认成功后正式卸载免二次询问" "1" \
+    "$(grep -cF '_TE_PRECONFIRMED' "${DEPLOY_ENGINE}" | awk '{print ($1>=2)?1:0}')"
+
 echo "== ⑪ 外部 Ceph: 覆盖前先卸节点 /var/lib/kubelet Ceph/RBD 挂载 =="
 chk "⑪a unmount_node_ceph_mounts 已定义" "1" \
     "$(grep -cF 'unmount_node_ceph_mounts()' "${ENGINE}")"

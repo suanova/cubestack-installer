@@ -12,6 +12,8 @@
 # 用法:
 #   cluster-teardown.sh --list               # 只读: 打印登记表 + 计划拆序(--raw 输出 TSV 供测试)
 #   cluster-teardown.sh --uninstall [--yes]  # 执行反序优雅卸载(--yes / CUBESTACK_ASSUME_YES=1 免确认)
+#   cluster-teardown.sh --uninstall --confirm # 只展示登记表/拆序并做 [Y/n] 确认, 不执行卸载
+#                                            # (rc 0=已确认, 3=用户取消; 供破坏性前置步骤先取确认)
 #   · 交互确认回答 n → 退出码 3(调用方据此中止整个覆盖流程, 不再继续 Ceph 确认/部署);
 #   · 非交互且未 --yes → 跳过卸载并醒目警告(节点旧集群 reset 前置会再次要求 --yes);
 #   · 测试钩子: CUBESTACK_TEARDOWN_TEST_INVENTORY=<file> 以夹具 JSON 代替读集群(离线夹具用)。
@@ -36,18 +38,21 @@ CEPH_TEARDOWN_TIMEOUT="${CEPH_TEARDOWN_TIMEOUT:-1800}"
 CONFIRM_SLEEP="${TEARDOWN_CONFIRM_SLEEP:-30}"   # 0=跳过确认; 非 0=询问 [Y/n](变量名保留兼容, 不再等待)
 TEST_INV="${CUBESTACK_TEARDOWN_TEST_INVENTORY:-}"
 
-ACTION=""; ASSUME_YES="${CUBESTACK_ASSUME_YES:-0}"; RAW=0
+ACTION=""; ASSUME_YES="${CUBESTACK_ASSUME_YES:-0}"; RAW=0; CONFIRM_ONLY=0
 while [ $# -gt 0 ]; do
     case "$1" in
         --list)      ACTION=list; shift ;;
         --uninstall) ACTION=uninstall; shift ;;
         --raw)       RAW=1; shift ;;
         --yes|-y)    ASSUME_YES=1; shift ;;
-        -h|--help)   sed -n '3,15p' "$0"; exit 0 ;;
-        *) err "未知参数: $1(用法: $0 --list [--raw] | --uninstall [--yes])"; exit 1 ;;
+        --confirm)   CONFIRM_ONLY=1; shift ;;
+        -h|--help)   sed -n '3,19p' "$0"; exit 0 ;;
+        *) err "未知参数: $1(用法: $0 --list [--raw] | --uninstall [--yes] [--confirm])"; exit 1 ;;
     esac
 done
-[ -n "${ACTION}" ] || { err "用法: $0 --list [--raw] | --uninstall [--yes]"; exit 1; }
+[ -n "${ACTION}" ] || { err "用法: $0 --list [--raw] | --uninstall [--yes] [--confirm]"; exit 1; }
+[ "${CONFIRM_ONLY}" = "1" ] && [ "${ACTION}" != "uninstall" ] \
+    && { err "--confirm 只能与 --uninstall 一起使用"; exit 1; }
 
 # ---------------- 读登记(读不到 → 空登记, 调用方走全量探测降级) ----------------
 read_inventory() {
@@ -255,7 +260,7 @@ run_component() {   # <key> <script_rel>  → 0=卸了; 1=失败/超时; 3=平�
     # 平台数据保护: 组件卸载因数据 PVC 拒绝(rc 3)时不得 warn-and-continue ——
     # 覆盖流程会继续 k8s reset / 7a 擦盘, 数据将不可恢复。
     if [ "${_rc}" -eq 3 ]; then
-        err "  ✖ ${key} 卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC) —— 中止覆盖, 未继续卸载"
+        err "  ✖ ${key} 卸载被平台数据保护拒绝(rc=3; 检测到平台数据 PVC 或无法确认) —— 中止覆盖, 未继续卸载"
         err "    升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
         return 3
     fi
@@ -340,11 +345,19 @@ PY
                     confirm_yes_no "确认立即开始优雅卸载?" 1 \
                         || { err "已取消优雅卸载 → 中止覆盖流程"; exit 3; }   # 3=用户取消(调用方据此整体中止)
                 fi
+                if [ "${CONFIRM_ONLY}" = "1" ]; then
+                    say "--confirm: 已确认, 未执行任何卸载"
+                    exit 0
+                fi
                 printf "  %s\n" "开始卸载..."
             else
                 warn "非交互且未 --yes: 跳过优雅卸载(继续覆盖流程; 节点旧集群 reset 前置会再次要求 --yes)"
                 exit 0
             fi
+        fi
+        if [ "${CONFIRM_ONLY}" = "1" ]; then
+            say "--confirm: 无需交互确认(--yes), 未执行任何卸载"
+            exit 0
         fi
         init_remote_kubectl || { err "集群不可达(SSH 初始化失败), 无法执行卸载"; exit 1; }
         SSH "${K} get ns ${CM_NS} >/dev/null 2>&1" || { err "集群不可达(远端 kubectl 探测失败), 无法执行卸载"; exit 1; }

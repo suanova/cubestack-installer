@@ -234,4 +234,27 @@ chk "显式目标树 rc=0" "0" "${rc}"
 chk_contains "显式目标树被执行" "TARGET-TREE" "${out}"
 chk_not_contains "不回退到 CUBESTACK_PLATFORM_MODULES_DIR" "OTHER-TREE" "${out}"
 
+echo "== ⑯ --check-upgrade: cluster.conf 的旧 release 不得在 load_config 中阻断(PR#237) =="
+cat > "${TMP}/cluster-old.conf" <<'EOF'
+NODES=()
+CUBESTACK_RELEASE=old-removed
+EOF
+# (a) CLI --release 优先: cluster.conf 指向已删除的旧树也不影响本次目标树执行。
+out="$(CLUSTER_CONF="${TMP}/cluster-old.conf" \
+    CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/other" CUBESTACK_RELEASE_ROOT="${TMP}/rel" \
+    OFFLINE_FILES_ROOT="${TMP}/none" CUBESTACK_OFFLINE_ROOT="${TMP}/none" \
+    bash "${DEPLOY}" --check-upgrade --release v1 2>&1)"; rc=$?
+chk "旧 release + --release 目标树 rc=0" "0" "${rc}"
+chk_contains "执行 CLI 目标树" "TARGET-TREE" "${out}"
+chk_not_contains "不回退到 CUBESTACK_PLATFORM_MODULES_DIR" "OTHER-TREE" "${out}"
+# (b) 无 --release: 使用 cluster.conf 的 release; 树缺失 → 检查契约 rc=2(而非 load_config exit 1)。
+out="$(CLUSTER_CONF="${TMP}/cluster-old.conf" \
+    CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
+    CUBESTACK_PLATFORM_MODULES_DIR= CUBESTACK_RELEASE_ROOT="${TMP}/absent-root" \
+    bash "${DEPLOY}" --check-upgrade --check-upgrade-json 2>&1)"; rc=$?
+chk "配置 release 树缺失 rc=2(检查契约)" "2" "${rc}"
+chk_contains "提示 deploy.sh 不存在" "deploy.sh 不存在" "${out}"
+chk_not_contains "不得出现 load_config 的 release 校验退出" "未找到发布版本" "${out}"
+
 exit "${fail}"

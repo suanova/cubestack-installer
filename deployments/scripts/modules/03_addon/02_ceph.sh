@@ -93,7 +93,7 @@ ceph_engine_uninstall() {
         bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster || _cu_rc=$?
         if [ "${_cu_rc}" -eq 3 ]; then
             # 平台数据保护: 卸载路径同样不得降级为 warn 后继续(优雅覆盖会进入 k8s reset)。
-            err "  ceph: 平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC) —— 中止卸载, 未做任何修改"
+            err "  ceph: 平台数据保护拒绝销毁 Ceph(检测到平台数据 PVC 或无法确认) —— 中止卸载, 未做任何修改"
             err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
             exit 3
         elif [ "${_cu_rc}" -ne 0 ]; then
@@ -1111,7 +1111,7 @@ if [ -n "${_HAS_CC_NOW}" ] && [ "${_CEPH_PRE_CLEANUP}" = "1" ]; then
     bash "${SCRIPT_DIR}/tools/k8s/ceph-cleanup.sh" --delete-cluster || _pc_rc=$?
     if [ "${_pc_rc}" -eq 3 ]; then
         # 平台数据保护: 不得 warn-and-continue —— 下方 7a 会物理清盘, 数据将不可恢复。
-        err "  平台数据保护拒绝销毁旧 Ceph(检测到平台数据 PVC) —— 中止, 未做任何修改"
+        err "  平台数据保护拒绝销毁旧 Ceph(检测到平台数据 PVC 或无法确认) —— 中止, 未做任何修改"
         err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
         exit 3
     elif [ "${_pc_rc}" -ne 0 ]; then
@@ -1187,7 +1187,7 @@ else
             _pd_rc=0
             bash "${TOOLS_K8S}/ceph-cleanup.sh" --check-platform-data || _pd_rc=$?
             if [ "${_pd_rc}" -eq 3 ]; then
-                err "  平台数据保护拒绝擦盘/销毁 Ceph(检测到平台数据 PVC); 7a 未执行, 未做任何修改"
+                err "  平台数据保护拒绝擦盘/销毁 Ceph(检测到平台数据 PVC 或无法确认); 7a 未执行, 未做任何修改"
                 err "  升级请使用 deploy-cluster.sh --upgrade-operator; 确认要销毁数据请显式加: --destroy-platform-data"
                 exit 3
             elif [ "${_pd_rc}" -ne 0 ]; then

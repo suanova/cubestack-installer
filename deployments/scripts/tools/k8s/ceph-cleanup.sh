@@ -1107,8 +1107,8 @@ _platform_data_guard_from_json() {  # <json-file> <allow:0|1>
 # 版本树 modules/ 可用时优先调用 release 自包含守卫 `deploy.sh --check-platform-data`
 # (组件名规则由 release 维护): rc3 立即阻断; rc0/rc2/rc5 仍继续执行下方通用闸
 # (rc2/5 额外告警)。通用闸只认 label `cubestack.io/data=true` + kube-system/registry-pvc 排除。
-# 只有 **SSH 本身不可达** 才放行(全新集群/集群已下线); SSH 可达但 PVC 查询失败/为空 →
-# fail-closed 返回 3 —— 不能把"查不到"当成"没有平台数据"。
+# SSH 不可达 / PVC 查询失败或为空 → fail-closed 返回 3 —— 不能把"连不上/查不到"当成
+# "没有平台数据"(SSH 抖动恢复后, 后续删除会跳过保护; CodeRabbit PR#237)。
 _assert_platform_data_safe() {
     [ "${DELETE_PLATFORM_DATA:-0}" = "1" ] && return 0
     local tmp rc=0 _rel_dir="" _rel_rc=0
@@ -1121,9 +1121,12 @@ _assert_platform_data_safe() {
             *) warn "release 平台数据守卫无法判定(rc=${_rel_rc}); 回退通用 PVC 检查" ;;
         esac
     fi
+    # fail-closed: SSH 不可达时无法确认集群里是否仍有平台数据 → 拒绝销毁。
+    # 破坏性动作本身也依赖 SSH; 直接放行会在"连接瞬时失败/恢复"时静默跳过保护。
     if ! SSH true >/dev/null 2>&1; then
-        warn "无法通过 SSH 连接 master; 跳过平台数据检测(集群不可达, 由后续流程处理)"
-        return 0
+        err "无法通过 SSH 连接 master —— 无法确认平台数据, 拒绝销毁 Ceph(未做任何修改)"
+        err "  排查 SSH/节点状态后重试; 或显式 --delete-platform-data 承担数据销毁风险"
+        return 3
     fi
     tmp="$(mktemp)"
     if ! SSH_N "timeout 30 ${K} get pvc -A -o json" > "${tmp}" 2>/dev/null; then
@@ -1166,7 +1169,8 @@ usage() {
       ceph 分区 GUID 或分区名 / ceph-* LVM 卷); 挂载中、非 ceph 文件系统、非 ceph LVM、
       系统盘一律不碰。混合盘(同盘既有 Ceph 又有别的数据)只报告, 需人工处理。
 退出码(--wipe-node): 0=成功; 1=擦除执行失败; 2=分类/存活集群/VG 边界护栏拒绝或无法确认(未擦任何盘)
-      平台数据保护(--delete-cluster/--all/非 --keep-pvcs 的 --stop-consumers): 3=检测到数据 PVC, 未做修改
+      平台数据保护(--delete-cluster/--all/非 --keep-pvcs 的 --stop-consumers):
+                              3=检测到数据 PVC 或无法确认(SSH 不可达/查询失败), 未做修改
 环境变量:
   CEPH_CLEANUP_FORCE_RECHECK_SECONDS=30   # 强制删除后的复查窗口(秒); 仍残留则拒绝继续
   CEPH_CLEANUP_CLUSTER_FORCE_GONE_SECONDS=60  # 强制删 CephCluster 后的复查窗口(秒); 仍存在则失败

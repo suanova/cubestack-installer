@@ -1,7 +1,7 @@
 #!/bin/bash
 # test-ceph-cleanup-protect.sh — ceph-cleanup 数据 PVC 保护(离线)
 #   覆盖: 纯函数判定 / 分类器缺失或失败 fail-closed / 生产 SCRIPT_DIR 回退 /
-#         _assert_platform_data_safe 的 SSH 可达性语义 / CLI 派发(--check-platform-data 等)
+#         _assert_platform_data_safe 的 SSH 可达性语义(不可达=fail-closed) / CLI 派发(--check-platform-data 等)
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 TOOL="${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh"
@@ -89,8 +89,8 @@ echo "== ⑤ _assert_platform_data_safe(生产路径 + 假 SSH) =="
 run_assert "${TMP}/pvc.json" 0 0 cat >/dev/null 2>&1; chk "数据 PVC rc=3" "3" "$?"
 run_assert "${TMP}/pvc.json" 1 0 cat >/dev/null 2>&1; chk "DELETE=1 旁路 rc=0" "0" "$?"
 out="$(run_assert "${TMP}/pvc.json" 0 1 cat 2>&1)"; rc=$?
-chk "SSH 不可达 rc=0" "0" "${rc}"
-chk_contains "提示 SSH 不可达" "SSH" "${out}"
+chk "SSH 不可达 rc=3(fail-closed)" "3" "${rc}"
+chk_contains "提示无法确认平台数据" "无法确认平台数据" "${out}"
 out="$(run_assert "${TMP}/pvc.json" 0 0 fail 2>&1)"; rc=$?
 chk "PVC 查询失败 rc=3" "3" "${rc}"
 chk_contains "提示查询失败" "查询 PVC 失败" "${out}"
