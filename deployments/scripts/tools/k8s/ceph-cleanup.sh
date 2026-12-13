@@ -226,12 +226,212 @@ wait_ceph_volumes_gone() {   # <timeout_seconds> <include_registry:0|1>
     return 1
 }
 
+# ---------------- keep-pvcs: 保护 Ceph PVC 不被 CR/STS 级联删除(2026-12-12 实机根因) ----------------
+# 事故: `--stop-consumers --keep-pvcs` 的 sweep 会删除持有 Ceph 卷的 CR
+#   (CNPG Cluster / RedisReplication / Prometheus / Perses), 而各 operator 在 CR 删除时
+#   **级联删除 PVC**: CNPG 直接删除实例 PVC(RBD 镜像仅在 SC Retain 时留下; CephFS SC=Delete
+#   直接 purge 子卷); Redis/Prometheus 的 StatefulSet 回收策略默认也可能删 PVC。
+#   旧实现只跳过脚本自己的 `kubectl delete pvc`, 对 operator 的级联删除毫无防护 →
+#   --keep-pvcs 名不副实, 演练中 Redis(CephFS) 子卷被 purge, PG PVC 被删。
+# 本函数在**任何删 CR/STS 之前**执行(幂等):
+#   ① 给所有 Bound 的 ceph PVC 去掉 ownerReferences(孤儿化) —— 阻止 K8s GC 级联删除;
+#   ② 打 `cubestack.io/keep-pvcs-protected` 注解(可追溯/可审计);
+#   ③ 把拥有这些 PVC 的 StatefulSet 的 persistentVolumeClaimRetentionPolicy 改成 Retain
+#      —— 阻止 STS controller 在 whenDeleted/whenScaled 时删 PVC。
+# 注意: PVC 只被 orphan, 数据/卷完全不动。
+# ★ 2026-12-13 实机: 孤儿化解决了"级联删除", 但 CNPG 通过 PVC 的 **ownerReferences**(而非
+#   label)识别实例卷 —— PVC 无 owner 时 CNPG 判定 "instances created but no PVCs" →
+#   phase=unrecoverable, 拒绝重建实例(演练恢复阶段实际卡住)。因此:
+#   ① 孤儿化前把每个 PVC 的原 ownerReferences 写入注解 `cubestack.io/original-owner-refs`(JSON);
+#   ② 恢复命令 `--restore-pvc-owners`: 按注解把 ownerReferences 还原(用当前 CR 的 UID 重写
+#      uid, 原 CR 已删时也能正确挂回新 CR), 然后删注解。
+_protect_ceph_pvcs_for_keep() {
+    local _ts _pvcf _stsf _actions _kind _ns _nm
+    _ts="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    say "  keep-pvcs 保护: 孤儿化 Bound Ceph PVC + STS 回收策略 Retain(阻止 CR/STS 级联删除)..."
+    _pvcf="$(mktemp)"; _stsf="$(mktemp)"
+    # ★ fail-closed: 无法确认 PVC 清单时拒绝继续 —— 否则可能在"没有保护"的状态下进入 sweep,
+    #   正是本函数要防止的丢数据路径。
+    if ! SSH_N "${K} get pvc -A -o json" > "${_pvcf}" 2>/dev/null; then
+        err "  查询 PVC 失败(无法确认要保护的 Ceph 卷); keep-pvcs 拒绝继续(防级联删除丢数据)"
+        rm -f "${_pvcf}" "${_stsf}"; return 1
+    fi
+    if ! SSH_N "${K} get sts -A -o json" > "${_stsf}" 2>/dev/null; then
+        warn "  查询 StatefulSet 失败(继续; STS 回收策略保护缺失, 但 PVC 仍会孤儿化)"
+    fi
+    if ! _actions="$(python3 - "${_pvcf}" "${_stsf}" <<'PYEOF'
+import json, sys
+def load(p):
+    # 不吞 JSON 解析错误: 解析失败=无法确认保护对象 → 非零退出, 由调用方拒绝继续。
+    with open(p) as f:
+        return json.load(f)
+pvs = []
+for p in load(sys.argv[1]).get("items", []):
+    sc = ((p.get("spec") or {}).get("storageClassName") or "")
+    if "ceph" in sc and (p.get("status") or {}).get("phase") == "Bound":
+        owners = p["metadata"].get("ownerReferences") or []
+        pvs.append((p["metadata"]["namespace"], p["metadata"]["name"], owners))
+pvset = set((ns, n) for ns, n, _ in pvs)
+for ns, name, owners in pvs:
+    # 原 ownerReferences 序列化成 JSON(单行)透传; 空则传空串。
+    print("PVC\t%s\t%s\t%s" % (ns, name, json.dumps(owners, separators=(",", ":"))))
+for s in load(sys.argv[2]).get("items", []):
+    md = s.get("metadata") or {}
+    ns, sn = md.get("namespace"), md.get("name")
+    if not ns or not sn:
+        continue
+    spec = s.get("spec") or {}
+    try:
+        reps = int(spec.get("replicas", 1))
+    except Exception:
+        reps = 1
+    for vct in (spec.get("volumeClaimTemplates") or []):
+        vn = ((vct.get("metadata") or {}).get("name") or "")
+        if not vn:
+            continue
+        if any((ns, "%s-%s-%d" % (vn, sn, i)) in pvset for i in range(reps + 1)):
+            print("STS\t%s\t%s" % (ns, sn))
+            break
+PYEOF
+)"; then
+        err "  解析 PVC/STS 清单失败; keep-pvcs 拒绝继续"
+        rm -f "${_pvcf}" "${_stsf}"; return 1
+    fi
+    rm -f "${_pvcf}" "${_stsf}"
+    while IFS=$'\t' read -r _kind _ns _nm _owners; do
+        [ -n "${_nm:-}" ] || continue
+        case "${_kind}" in
+            PVC)
+                say "    保护 PVC ${_ns}/${_nm}(记录原 ownerReferences + 清除 + keep-pvcs 注解)"
+                # 注解只接受字符串; 用 python 生成最终 patch JSON, 避免手工拼 JSON 的引号/转义问题。
+                _pp="$(python3 - "${_ts}" "${_owners:-[]}" <<'PYEOF2'
+import json, sys
+ts, owners = sys.argv[1], sys.argv[2]
+try:
+    refs = json.loads(owners) if owners else []
+except Exception:
+    refs = []
+patch = {"metadata": {
+    "ownerReferences": None,
+    "annotations": {
+        "cubestack.io/keep-pvcs-protected": ts,
+        "cubestack.io/original-owner-refs": json.dumps(refs, separators=(",", ":")),
+    },
+}}
+print(json.dumps(patch, separators=(",", ":")))
+PYEOF2
+)"
+                SSH_N "${K} -n ${_ns} patch pvc ${_nm} --type=merge -p '${_pp}' >/dev/null 2>&1" \
+                    || warn "    PVC ${_ns}/${_nm} 保护失败(继续; 落地前请人工确认 ownerReferences)"
+                ;;
+            STS)
+                say "    STS ${_ns}/${_nm} 回收策略 → Retain(whenDeleted/whenScaled)"
+                SSH_N "${K} -n ${_ns} patch sts ${_nm} --type=merge \
+-p '{\"spec\":{\"persistentVolumeClaimRetentionPolicy\":{\"whenDeleted\":\"Retain\",\"whenScaled\":\"Retain\"}}}' >/dev/null 2>&1" \
+                    || warn "    STS ${_ns}/${_nm} 回收策略 patch 失败(继续)"
+                ;;
+        esac
+    done <<< "${_actions}"
+}
+
+# ---------------- 恢复: 还原 keep-pvcs 孤儿化前的 PVC ownerReferences(2026-12-13) ----------------
+# CNPG 用 ownerReferences 识别实例卷; 不还原 → phase=unrecoverable。本函数按注解
+# `cubestack.io/original-owner-refs` 还原(并把 uid 替换为**当前**同名 CR 的 uid, 以适配 CR
+# 被重建过的场景), 成功后删除两个 keep-pvcs 相关注解。幂等: 无注解的 PVC 跳过。
+restore_pvc_owners() {
+    local _pvcf _actions _kind _ns _nm _owners _key _refs
+    say "  恢复 keep-pvcs: 还原 PVC ownerReferences(按 cubestack.io/original-owner-refs 注解)..."
+    _pvcf="$(mktemp)"
+    if ! SSH_N "${K} get pvc -A -o json" > "${_pvcf}" 2>/dev/null; then
+        err "  查询 PVC 失败; 无法恢复 ownerReferences"
+        rm -f "${_pvcf}"; return 1
+    fi
+    # 输出: NS<TAB>NAME<TAB>原始 owner JSON(仅带注解的 PVC)
+    _actions="$(python3 - "${_pvcf}" <<'PYEOF'
+import json, sys
+with open(sys.argv[1]) as f:
+    d = json.load(f)
+for p in d.get("items", []):
+    md = p.get("metadata") or {}
+    ann = md.get("annotations") or {}
+    raw = ann.get("cubestack.io/original-owner-refs")
+    if not raw:
+        continue
+    print("%s\t%s\t%s" % (md["namespace"], md["name"], raw))
+PYEOF
+)" || { err "  解析 PVC 清单失败"; rm -f "${_pvcf}"; return 1; }
+    rm -f "${_pvcf}"
+    if [ -z "${_actions}" ]; then
+        ok "  没有需要恢复 ownerReferences 的 PVC(无 keep-pvcs 注解)"
+        return 0
+    fi
+    while IFS=$'\t' read -r _ns _nm _owners; do
+        [ -n "${_nm:-}" ] || continue
+        # 原 owner 的 kind/name 列表(kind<TAB>name 每行一个)。
+        _refs="$(python3 - "${_owners:-[]}" <<'PYEOF2'
+import json, sys
+for r in json.loads(sys.argv[1] or "[]"):
+    kind, name = r.get("kind"), r.get("name")
+    if kind and name:
+        print("%s\t%s" % (kind, name))
+PYEOF2
+)"
+        # 逐个 owner 经 SSH_N "${K}" 查当前 CR 的 uid(本工具一律经 SSH 操作集群,
+        # 不能在本地 python 里调用 kubectl), 供重写用。tab/newline 用 printf 生成。
+        _uid_out=""
+        while IFS=$'\t' read -r _k _n; do
+            [ -n "${_n:-}" ] || continue
+            _kl="${_k,,}"
+            # ⚠ bash 5.1 解析坑: 把 jsonpath='{...}' 放在 "${...} ... ${...} ..." 这串
+            #   双引号**内部**会被误判未闭合(报 unexpected EOF); 把 -o jsonpath=... 放到
+            #   引号**外**即可(2026-12-13 实机定位)。
+            _u="$(SSH_N "${K} -n ${_ns} get ${_kl} ${_n}" -o jsonpath='{.metadata.uid}' 2>/dev/null)" || _u=""
+            _uid_out="${_uid_out}$(printf '%s\t%s\t%s\n' "${_kl}" "${_n}" "${_u}")"
+        done <<< "${_refs}"
+        _rewritten="$(python3 - "${_owners:-[]}" "${_uid_out}" <<'PYEOF4'
+import json, sys
+refs = json.loads(sys.argv[1] or "[]")
+uids = {}
+for line in (sys.argv[2] or "").splitlines():
+    parts = line.split("\t")
+    if len(parts) >= 3 and parts[2].strip():
+        uids[(parts[0].strip(), parts[1].strip())] = parts[2].strip()
+out = []
+for r in refs:
+    kind, name = r.get("kind"), r.get("name")
+    if not kind or not name:
+        continue
+    uid = uids.get((kind.lower(), name))
+    if uid:
+        r = dict(r); r["uid"] = uid
+        out.append(r)
+print(json.dumps(out, separators=(",", ":")))
+PYEOF4
+)"
+        if [ -z "${_rewritten}" ] || [ "${_rewritten}" = "[]" ]; then
+            warn "  PVC ${_ns}/${_nm}: 原 owner 的 CR 已不存在, 跳过(保留注解供人工处理)"
+            continue
+        fi
+        say "    还原 PVC ${_ns}/${_nm} ownerReferences → ${_rewritten}"
+        SSH_N "${K} -n ${_ns} patch pvc ${_nm} --type=merge -p '{\"metadata\":{\"ownerReferences\":${_rewritten}}}' >/dev/null 2>&1" \
+            || { warn "    PVC ${_ns}/${_nm} ownerReferences 还原失败"; continue; }
+        SSH_N "${K} -n ${_ns} annotate pvc ${_nm} cubestack.io/keep-pvcs-protected- cubestack.io/original-owner-refs- --overwrite >/dev/null 2>&1" || true
+    done <<< "${_actions}"
+    ok "  ownerReferences 恢复完成"
+}
+
 # ---------------- ⓪① ② 停消费者 + 触发 unmap(可独立调用; --delete-cluster 的先导步) ----------------
 # 目的(2026-10-10 用户口径): ① 消灭在飞 IO(防写死死设备/内核毒化) ② 让 CSI 自然
 # NodeUnpublish→Unstage(节点内核 rbd unmap) ③ 防"删了 PVC/集群, 控制器又重建 Pod"的竞态。
-# 只停**消费者**; 默认并删 Bound 的 ceph PVC(触发 unmap, 不删 registry-pvc); --keep-pvcs 保留模式仅停消费者(集群保留时无需 unmap, 应用卷数据不受影响)。
+# 只停**消费者**; 默认并删 Bound 的 ceph PVC(触发 unmap, 不删 registry-pvc);
+# --keep-pvcs 保留模式: 不删 PVC、不删持有 Ceph 卷的 CR/STS(改 scale/pause), 并在 sweep 前
+# 孤儿化 PVC + 置 STS 回收策略 Retain —— 见 _protect_ceph_pvcs_for_keep(2026-12-12 修复:
+# 旧实现只跳过脚本自己的删 PVC, operator 级联删除仍会丢卷)。
 stop_consumers() {
     say "  ⓪ 停用持有 ceph 卷的工作负载(消灭在飞 IO; PVC 对象保留)..."
+    if [ "${KEEP_PVCS:-0}" = "1" ]; then
+        _protect_ceph_pvcs_for_keep || return 1
+    fi
     _RBD_OP_NS="${CUBESTACK_OPERATOR_NAMESPACE:-cubestack-system}"
     _RBD_OP_REL="${CUBESTACK_OPERATOR_RELEASE:-cubestack-operator}"
     # ★ 2026-10-13: scale 0 前登记原副本数(注解; 仅首次, 重复停机不覆盖) —— 02_ceph.sh 7.9
@@ -251,8 +451,9 @@ stop_consumers() {
         SSH_N "${K} get pods -A -o json 2>/dev/null" > "${_pj}" || true
         SSH_N "${K} get rs -A -o json 2>/dev/null" > "${_rj}" || true
         SSH_N "${K} get sts -A -o json 2>/dev/null" > "${_sj}" || true
-        _acts="$(python3 - "${_vj}" "${_pj}" "${_rj}" "${_sj}" <<'PYEOF'
+        _acts="$(python3 - "${_vj}" "${_pj}" "${_rj}" "${_sj}" "${KEEP_PVCS:-0}" <<'PYEOF'
 import json, sys
+KEEP = (len(sys.argv) > 5 and sys.argv[5] == "1")
 def load(p):
     try:
         return json.load(open(p))
@@ -299,7 +500,12 @@ for pod in load(sys.argv[2]).get("items", []):
     elif k == "StatefulSet":
         sr = (sts.get((ns, n), {}).get("metadata", {}).get("ownerReferences") or [])
         if sr and sr[0]["kind"] not in ("Deployment", "StatefulSet", "ReplicaSet"):
-            print("delcr\t%s\t%s\t%s" % (ns, sr[0]["kind"].lower(), sr[0]["name"]))
+            # ★ 2026-12-12: keep-pvcs 模式**不删 CR**（删 CR 会级联删 PVC/volumes），
+            #   改为把 STS scale 到 0（PVC 已被 _protect_ceph_pvcs_for_keep 置 Retain）。
+            if KEEP:
+                print("scale\t%s\t%s\t%s" % (ns, k, n))
+            else:
+                print("delcr\t%s\t%s\t%s" % (ns, sr[0]["kind"].lower(), sr[0]["name"]))
         else:
             print("scale\t%s\t%s\t%s" % (ns, k, n))
     elif k == "Deployment":
@@ -307,21 +513,35 @@ for pod in load(sys.argv[2]).get("items", []):
     elif k in ("DaemonSet", "Job", "ReplicationController"):
         print("delpod\t%s\t%s\t" % (ns, name))
     else:
-        # 自定义 CR 直管 Pod(实测: CNPG 的 pod owner 就是 Cluster CR) → 删 CR 本体,
-        # 由其 operator 级联收掉组件(只删 Pod 会被 operator 重建)
-        print("delcr\t%s\t%s\t%s" % (ns, k.lower(), n))
+        # 自定义 CR 直管 Pod(实测: CNPG 的 pod owner 就是 Cluster CR)。
+        # 默认: 删 CR 本体, 由其 operator 级联收掉组件(只删 Pod 会被 operator 重建);
+        # keep-pvcs: **不删 CR**(CNPG 删 Cluster 会直接删除实例 PVC)—— 发 pausecr,
+        #   由调用方暂停 operator 调和(CNPG: cnpg.io/reconciliationLoopDisabled)后只删 Pod。
+        if KEEP:
+            print("pausecr\t%s\t%s\t%s\t%s" % (ns, k.lower(), n, name))
+        else:
+            print("delcr\t%s\t%s\t%s" % (ns, k.lower(), n))
 PYEOF
 )"
         [ -z "${_acts}" ] && { _sweep_done=1; break; }
         # ⚠ 循环内每个 SSH 都必须走 SSH_N(本地 stdin=/dev/null): ssh 默认读 stdin, 会吞掉 here-string 里
         #   其余动作(2026-10-19 实机同类 bug: PVC 删除循环只执行了第一条)。
-        while IFS=$'\t' read -r _act _a1 _a2 _a3; do
+        while IFS=$'\t' read -r _act _a1 _a2 _a3 _a4; do
             [ -n "${_act}" ] || continue
             case "${_act}" in
                 scale)  say "     停用 ${_a1}/${_a2} ${_a3}(replicas=0)"; SSH_N "${K} -n ${_a1} scale ${_a2,,} ${_a3} --replicas=0 >/dev/null 2>&1" || true ;;
                 delpod) say "     删除 Pod ${_a1}/${_a2}(优雅退出, ≤20s)"; SSH_N "timeout 30 ${K} -n ${_a1} delete pod ${_a2} --grace-period=20 --wait=false >/dev/null 2>&1" || true ;;
                 delrs)  say "     删除裸 ReplicaSet ${_a1}/${_a2}(无 Deployment 管理, 删 Pod 会被其重建)"; SSH_N "${K} -n ${_a1} delete rs ${_a2} --wait=false >/dev/null 2>&1" || true ;;
                 delcr)  say "     删除 CR ${_a2}/${_a3}(级联收掉其组件)"; SSH_N "${K} -n ${_a1} delete ${_a2} ${_a3} --wait=false >/dev/null 2>&1" || true ;;
+                pausecr)
+                    # keep-pvcs: 不删 CR(级联会删 PVC); CNPG 暂停调和后删实例 Pod, 其余 CR 仅删 Pod。
+                    if [ "${_a2}" = "cluster" ]; then
+                        say "     暂停 CNPG Cluster ${_a1}/${_a3}(cnpg.io/reconciliationLoopDisabled=true; 不删 CR/PVC)"
+                        SSH_N "${K} -n ${_a1} annotate cluster ${_a3} cnpg.io/reconciliationLoopDisabled=true --overwrite >/dev/null 2>&1" || true
+                    else
+                        say "     保留 CR ${_a2}/${_a3}(keep-pvcs: 不删 CR, 仅优雅删除 Pod ${_a4})"
+                    fi
+                    SSH_N "timeout 30 ${K} -n ${_a1} delete pod ${_a4} --grace-period=20 --wait=false >/dev/null 2>&1" || true ;;
             esac
         done <<< "${_acts}"
         sleep 10
@@ -1080,7 +1300,8 @@ usage() {
 用法:
   ceph-cleanup.sh --list                               # 只列出清理计划(只读, 不动盘)
   ceph-cleanup.sh --delete-cluster                     # 仅删除 CephCluster CR(等 Rook 擦盘, 最长 300s)
-  ceph-cleanup.sh --stop-consumers [--keep-pvcs]       # 只停消费者; --keep-pvcs=保留全部 PVC/nodeplugin(集群保留时用)
+  ceph-cleanup.sh --stop-consumers [--keep-pvcs]       # 只停消费者; --keep-pvcs=不删 PVC/CR(孤儿化 PVC + STS Retain + CNPG 暂停), 数据保留
+  ceph-cleanup.sh --restore-pvc-owners                 # keep-pvcs 后恢复: 按注解还原 PVC ownerReferences(CNPG 必需)
   ceph-cleanup.sh --wipe-disks                         # 只清理判为 Ceph 占用的盘(不删集群)
   ceph-cleanup.sh --all                                # 全流程: 删集群(若在) + 清理判为 Ceph 占用的盘
   ceph-cleanup.sh --wipe-node <ip> --disks "/dev/vdb,/dev/vdc" [--force]
@@ -1101,6 +1322,7 @@ while [ $# -gt 0 ]; do
         --list)           ACTION=list; shift ;;
         --delete-cluster) ACTION=delete-cluster; shift ;;
         --stop-consumers) ACTION=stop-consumers; shift ;;
+        --restore-pvc-owners) ACTION=restore-pvc-owners; shift ;;
         --wipe-disks)     ACTION=wipe-disks; shift ;;
         --all)            ACTION=all; shift ;;
         --wipe-node)      ACTION=wipe-node; WIPE_IP="${2:-}"; shift 2 ;;
@@ -1118,6 +1340,9 @@ case "${ACTION}" in
     #   (集群保留时无需 unmap; 删集群路径必须先 unmap, 否则回到 09-05 事故路径)
     delete-cluster) KEEP_PVCS=0; delete_cluster ;;
     stop-consumers) stop_consumers ;;
+    # ★ 2026-12-13: keep-pvcs 的配套恢复(CNPG 靠 PVC ownerReferences 识别实例卷, 孤儿化后
+    #   必须还原, 否则 phase=unrecoverable)。
+    restore-pvc-owners) restore_pvc_owners ;;
     wipe-disks)     _live_cluster_guard || exit $?; wipe_ceph_disks_all_nodes ;;
     all)            KEEP_PVCS=0; cleanup_all ;;
     wipe-node)
