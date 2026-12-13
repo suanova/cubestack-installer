@@ -282,7 +282,9 @@ chk "⑤ab 强清 PVC 循环: 最后一个 PVC 未被吞" "1" \
 # ⑤m/⑤n 扫荡 python 行为夹具(从 ceph-cleanup.sh 提取首个 heredoc, 喂合成清单):
 #   裸 RS replicas=0(刚优雅停机, pod 尚在终结)→ 无动作; replicas=1 → delrs 原语义保留
 SWEEPPY="${TMP}/sweep.py"
-awk 'f && /^PYEOF/ {exit} /<<.PYEOF./ {f=1; next} f {print}' "${SRC}/tools/k8s/ceph-cleanup.sh" > "${SWEEPPY}"
+# 锚定 sweep 的 `_acts="$(python3 - ...` 行;不要取"文件里第一个 PYEOF" —— ceph-cleanup.sh 里
+# 其它函数(如 keep-pvcs 的 PVC 保护)也可能带 python 块,首位不一定是 sweep。
+awk 'f && /^PYEOF/ {exit} /^[[:space:]]*_acts="\$\(python3/ {f=1; next} f {print}' "${SRC}/tools/k8s/ceph-cleanup.sh" > "${SWEEPPY}"
 cat > "${TMP}/f_pvc.json" <<'EOF'
 {"items":[{"metadata":{"namespace":"kube-system","name":"registry-pvc"},"spec":{"storageClassName":"ceph-block"},"status":{"phase":"Bound"}}]}
 EOF
