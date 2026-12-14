@@ -405,6 +405,27 @@ echo "== ⑩ 静态围栏: run_component 不得吞掉 while 的 here-string =="
 chk "⑩a run_component 调用带 </dev/null" "1" \
     "$(grep -cF 'run_component "${_key}" "${_rel}" </dev/null' "${ENGINE}")"
 
+echo "== ⑩+ 静态围栏: 组件 rc 3(平台数据保护)必须中止覆盖, 不得 warn-and-continue =="
+chk "⑩b run_component rc 3 返回致命" "1" \
+    "$(awk '/^run_component\(\)/,/^}/' "${ENGINE}" | grep -cF 'return 3')"
+chk "⑩c 组件循环遇 rc 3 直接 exit 3" "1" \
+    "$(grep -cF '优雅卸载被平台数据保护中止' "${ENGINE}")"
+
+echo "== ⑩d --confirm: 只确认不卸载(供 Ceph 销毁前先取 teardown 确认; PR#237) =="
+chk "⑩d1 --confirm 参数已接线" "1" \
+    "$(grep -cF 'CONFIRM_ONLY=1; shift' "${ENGINE}")"
+_ln_co="$(grep -nF -- '--confirm: 已确认, 未执行任何卸载' "${ENGINE}" | head -1 | cut -d: -f1)"
+_ln_init="$(grep -nF 'init_remote_kubectl || { err "集群不可达' "${ENGINE}" | head -1 | cut -d: -f1)"
+chk "⑩d2 --confirm 在真正执行卸载之前退出" "1" \
+    "$([ -n "${_ln_co}" ] && [ -n "${_ln_init}" ] && [ "${_ln_co}" -lt "${_ln_init}" ] && echo 1 || echo 0)"
+DEPLOY_ENGINE="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
+_ln_pre="$(grep -nF 'cluster-teardown.sh" --uninstall --confirm' "${DEPLOY_ENGINE}" | head -1 | cut -d: -f1)"
+_ln_clean="$(grep -nF 'ceph-cleanup.sh" --delete-cluster' "${DEPLOY_ENGINE}" | head -1 | cut -d: -f1)"
+chk "⑩d3 Ceph 清理前先取优雅卸载确认" "1" \
+    "$([ -n "${_ln_pre}" ] && [ -n "${_ln_clean}" ] && [ "${_ln_pre}" -lt "${_ln_clean}" ] && echo 1 || echo 0)"
+chk "⑩d4 预确认成功后正式卸载免二次询问" "1" \
+    "$(grep -cF '_TE_PRECONFIRMED' "${DEPLOY_ENGINE}" | awk '{print ($1>=2)?1:0}')"
+
 echo "== ⑪ 外部 Ceph: 覆盖前先卸节点 /var/lib/kubelet Ceph/RBD 挂载 =="
 chk "⑪a unmount_node_ceph_mounts 已定义" "1" \
     "$(grep -cF 'unmount_node_ceph_mounts()' "${ENGINE}")"
@@ -461,5 +482,55 @@ chk "⑬b 回退后过滤 ceph 模块" "1" \
     "$(grep -cF 'ceph|ceph_csi|cephfs_mount) continue' "${DEPLOY}" | awk '{print ($1>=1)?1:0}')"
 chk "⑬c teardown 在 CEPH_MODE=none 时过滤 ceph" "1" \
     "$(grep -cF 'CEPH_MODE:-internal}" = "none"' "${TEARDOWN}" | awk '{print ($1>=1)?1:0}')"
+
+echo "== ⑭ lib-module 挂点 B: 优雅卸载 rc 3 必须致命(不得 warn-and-continue) =="
+LIB_MODULE="${REPO_ROOT}/deployments/scripts/lib-module.sh"
+HB="${TMP}/hookb"
+mkdir -p "${HB}/tools/k8s" "${HB}/modules"
+cat > "${HB}/tools/k8s/cluster-teardown.sh" <<'EOS'
+#!/bin/bash
+# 夹具: 模拟 cluster-teardown 的平台数据保护(rc 3)或其他失败。
+exit "${STUB_TEARDOWN_RC:-0}"
+EOS
+cat > "${HB}/modules/10_fake.sh" <<'EOS'
+#!/bin/bash
+exit 0
+EOS
+sed -n '/^teardown_before_overwrite() {/,/^}/p' "${LIB_MODULE}" > "${HB}/teardown.sh"
+sed -n '/^run_module() {/,/^}/p' "${LIB_MODULE}" > "${HB}/run_module.sh"
+cat > "${HB}/stub.sh" <<'EOS'
+err() { echo "ERR $*" >&2; }
+warn() { echo "WARN $*" >&2; }
+say() { :; }
+ok() { :; }
+module_get_state() { echo ""; }
+cluster_exists() { return 0; }
+module_index() { echo 0; }
+save_state() { :; }
+base_redeploy_needs_fresh() { return 1; }
+notify_base_redeploy() { return 0; }
+MODULE_REPEAT=(0); MODULE_SCRIPT=(10_fake.sh); MODULE_DESC=("fake")
+MODULES_DIR="${HB_MODULES_DIR}"
+EOS
+run_hookb() {  # run_hookb <teardown-rc> <teardown_before_overwrite|run_module>
+    env STUB_TEARDOWN_RC="$1" HB_MODULES_DIR="${HB}/modules" \
+        CUBESTACK_TEARDOWN_DONE=0 FRESH=1 \
+        bash -c 'source "$1"; source "$2"; source "$3"; SCRIPT_DIR="$4"; RUN_STEPS=(k8s_deploy); "$5" k8s_deploy' \
+        _ "${HB}/stub.sh" "${HB}/teardown.sh" "${HB}/run_module.sh" "${HB}" "$2" 2>&1
+}
+hb_out=""; hb_rc=0
+hb_run() { hb_out="$(run_hookb "$@")"; hb_rc=$?; }
+hb_run 3 teardown_before_overwrite
+chk "⑭a 挂点 B: teardown rc 3 返回 3(不再吞掉)" "3" "${hb_rc}"
+chk "⑭b 打印平台数据保护/中止覆盖信息" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '平台数据保护.*中止覆盖')"
+hb_run 5 teardown_before_overwrite
+chk "⑭c 其他非 0 仅告警并继续(rc=0)" "0" "${hb_rc}"
+chk "⑭d 其他非 0 有告警" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '优雅卸载未完成')"
+hb_run 3 run_module
+chk "⑭e run_module 原样传播挂点 B rc 3" "3" "${hb_rc}"
+chk "⑭f run_module 中止部署提示" "1" \
+    "$(printf '%s' "${hb_out}" | grep -c '优雅覆盖被拒绝/失败')"
 
 [ "${fail}" = "0" ] && { echo "全部通过"; exit 0; } || { echo "有失败项"; exit 1; }
