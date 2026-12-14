@@ -24,7 +24,12 @@ on:
   # Code-layer inputs baked into the CLI image. offline-files/ and
   # kubespray/versions/ are excluded on purpose (mounted/fetched at runtime).
   push:
-    branches: [main, 'release-*']
+    # 2.0 is retired: its releases are no longer built. Add a line here
+    # when one is retired.
+    branches:
+      - main
+      - 'release-*'
+      - '!release-2.0'
     paths:
       - 'deployments/scripts/**'
       - 'deployments/kubespray/**'

@@ -11,7 +11,12 @@ name: Build netshoot-rdma image
 
 on:
   push:
-    branches: [main, 'release-*']
+    # 2.0 is retired: its releases are no longer built. Add a line here
+    # when one is retired.
+    branches:
+      - main
+      - 'release-*'
+      - '!release-2.0'
     paths:
       - 'images/netshoot-rdma/**'
       - 'Makefile'
