@@ -11,7 +11,12 @@ name: Build netshoot-rdma image
 
 on:
   push:
-    branches: [main, release-2.1]
+    # 2.0 is retired: its releases are no longer built. Add a line here
+    # when one is retired.
+    branches:
+      - main
+      - 'release-*'
+      - '!release-2.0'
     paths:
       - 'images/netshoot-rdma/**'
       - 'Makefile'
@@ -39,6 +44,9 @@ permissions:
 concurrency:
   group: netshoot-rdma-build
   cancel-in-progress: false
+  # Serialize, but keep more than one pending run: a main push must not
+  # displace a queued release-branch build.
+  queue: max
 
 jobs:
   build:
@@ -197,7 +205,7 @@ jobs:
           # Keep the derived version files in step with the pin, or
           # `make check-versions` fails on the PR.
           make sync-versions
-          # The base is in the branch name: main and release-2.1 must not share
+          # The base is in the branch name: main and a release-* branch must not share
           # one pin branch.
           branch="bot/netshoot-${GITHUB_REF_NAME}-${TAG}-pin"
           git config user.name suanova-bot

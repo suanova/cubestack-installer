@@ -22,9 +22,9 @@ name: Validate scripts & manifests
 on:
   pull_request:
   push:
-    # release-2.0 维护分支: cherry-pick / 直接提交到该分支时, 必须走与 main 相同的
+    # release-* 维护分支: cherry-pick / 直接提交到该分支时, 必须走与 main 相同的
     # 静态校验 + release 模式回归(发布树路径派生/取件/命名契约)。
-    branches: [main, release-2.0, release-2.1]
+    branches: [main, 'release-*']
   workflow_dispatch:
 
 permissions:

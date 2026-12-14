@@ -8,7 +8,7 @@ name: Rebuild installer CLI image
 #
 # operator chart 由外部版本树随包分发, 不再打进 CLI 镜像。
 #
-# 触发: push 到 main/release-2.1(部署代码/脚本/模板) 或 workflow_dispatch 手动重建
+# 触发: push 到 main/release-*(部署代码/脚本/模板) 或 workflow_dispatch 手动重建
 #
 # 按改动选择重建哪一层:
 #   · images/installer-cli-base/** 变化 → 重建 base + 代码层，并推两个镜像
@@ -24,7 +24,12 @@ on:
   # Code-layer inputs baked into the CLI image. offline-files/ and
   # kubespray/versions/ are excluded on purpose (mounted/fetched at runtime).
   push:
-    branches: [main, release-2.1]
+    # 2.0 is retired: its releases are no longer built. Add a line here
+    # when one is retired.
+    branches:
+      - main
+      - 'release-*'
+      - '!release-2.0'
     paths:
       - 'deployments/scripts/**'
       - 'deployments/kubespray/**'
@@ -52,6 +57,9 @@ permissions:
 concurrency:
   group: cli-image-build
   cancel-in-progress: false
+  # Serialize, but keep more than one pending run: a main push must not
+  # displace a queued release-branch build.
+  queue: max
 
 jobs:
   rebuild:

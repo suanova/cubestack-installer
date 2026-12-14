@@ -10,7 +10,12 @@ name: Dispatch base baseline update
 
 on:
   push:
-    branches: [main, release-2.1]
+    # 2.0 is retired: its releases are no longer built. Add a line here
+    # when one is retired.
+    branches:
+      - main
+      - 'release-*'
+      - '!release-2.0'
     paths:
       - 'versions/**'
   workflow_dispatch:
@@ -21,6 +26,9 @@ permissions:
 concurrency:
   group: baseline-updated
   cancel-in-progress: false
+  # Serialize, but keep more than one pending run: with the broader trigger a
+  # main push must not displace a queued release-branch update.
+  queue: max
 
 jobs:
   dispatch:
