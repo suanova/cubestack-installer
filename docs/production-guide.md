@@ -816,7 +816,7 @@ metax-operator (Deployment, 带 master 容忍+偏好亲和)
       │  按 ClusterOperator CR 生成 ↓
       ├── metax-gpu-label         ① 给节点打标(metax-tech.com/gpu.installed 等)
       ├── metax-driver            ② 驱动管理(默认策略 PreferHost = 用宿主驱动)
-      ├── metax-maca              ③ 分发 MXMACA SDK/UMD 包到节点(**平台默认关闭**: maca.deploy=false)
+      ├── metax-maca              ③ 分发 MXMACA SDK/UMD 包到节点(**平台默认部署**: maca.deploy=true, 3.9.1.2-ubuntu24.04-amd64)
       ├── metax-container-runtime ④ 把 metax 运行时注册进 containerd ⚠ 只支持 containerd 配置版本 ≤3
       └── metax-gpu-device        ⑤ 设备插件 → 注册扩展资源 metax-tech.com/gpu
 ```
@@ -831,7 +831,7 @@ metax-operator (Deployment, 带 master 容忍+偏好亲和)
 | 2 | **不需要 NFD** | `NFD_ENABLED=false`(默认);节点打标由沐曦自带 `gpu-label` 完成。日志里出现 `NFD volume is not mounted` 是**镜像自带提示**,不是故障 |
 | 3 | 宿主机驱动 | 节点已装沐曦内核驱动(`lsmod \| grep metax`),默认 `METAX_DRIVER_DEPLOY_POLICY=PreferHost`(**不要改成 PreferCloud** —— 它会尝试卸载宿主驱动,失败即 CrashLoop) |
 | 4 | 集群内置 registry 可达 | `REQUIRES: k8s_deploy k8s_registry`;镜像默认推到 `registry.cubestack.io:5000/metax/*` |
-| 5 | 离线镜像 | 版本树 `offline-files/metax-gpu/`(核心组件 + driver-image 的 tar,**不入库**; 不含 maca) |
+| 5 | 离线镜像 | 版本树 `offline-files/metax-gpu/`(核心组件 + driver-image + maca 的 tar,**不入库**) |
 | 6 | `METAX_CLUSTER_TYPE=k8s` | 否则 operator 会去探测 OpenShift API 报 `clusterversions ... is forbidden` |
 
 ### 5.3 启用步骤
@@ -869,7 +869,7 @@ spec:
     metax-tech.com/gpu.installed: "true"          # 只调度到有沐曦卡的节点
   containers:
     - name: gpu-task
-      image: registry.cubestack.io:5000/suanova/maca-pytorch:<tag>   # 需自带 MXMACA 运行时(平台默认不部署 metax-maca)
+      image: registry.cubestack.io:5000/suanova/maca-pytorch:<tag>   # 需自带 MXMACA 运行时(或挂载 metax-maca DS 分发的 /opt/maca)
       command: ["mx-smi"]                          # 容器内自检:应列出本 Pod 可见的卡
       env:
         - name: MACA_VISIBLE_DEVICES               # 选卡:MACA 侧变量(如 "0" / "0,2" / GPU UUID / socket ID)

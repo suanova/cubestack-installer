@@ -126,7 +126,7 @@ pin PR 还没合并，先等它合并再提交只改 `env` 的 PR，避免 pinne
 
 MetaX 的核心组件镜像(以及可选 driver-image / mx-exporter)属于 `metax-gpu-operator` 组：
 `install-online.sh --with-metax` 会通过 `--include-group metax-gpu-operator` 物化它们；
-`--include-optional` 包含所有 optional 镜像。MACA 镜像不再列入该组(平台默认不安装 maca)。
+`--include-optional` 包含所有 optional 镜像。MACA 镜像(`metax-maca`, 默认部署)也在该组。
 对照: `t-head-ppu` 组非 optional —— 开关默认开, 基础物化即包含; 商业 release
 不需要 --include-group。
 

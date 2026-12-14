@@ -523,7 +523,7 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
 - **镜像来源**: 核心组件与 driver-image 由版本树 `offline-files/metax-gpu/` 的离线 tar 提供
   (base.yaml `metax-gpu-operator` 组); 模块逐 tar `skopeo docker-archive` 推到集群内置 registry,
   核心组件去架构后缀(`0.15.3-amd64 → 0.15.3`), driver-image 原样。
-- **MACA 默认不安装**: 不再需要/推送 maca 镜像; helm 安装显式 `maca.deploy=false`。
+- **MACA 默认安装**(2026-12-14 起): 推送 maca 镜像(本地 docker/离线 tar/在线), helm 安装显式 `maca.deploy=true` 且 payload 指向集群 registry; 未就绪即硬失败。
 - **helm 原生安装**(不是 kubectl apply): 官方 chart 有 3 处 bug 需修(deployment 缺 namespace /
   openshift.deploy 无默认 / vendor 字段未加引号), 修复版 chart 放在 `deployments/cubestack-addon/metax-gpu-operator/metax-operator`。
 - **独立驱动包可选**: `metax-k8s-driver-image.*.run` 放入 `METAX_PKG_DIR` 时由工具推送; 默认 PreferHost 用宿主驱动, 不推送 driver-image。
