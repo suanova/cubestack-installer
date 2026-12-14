@@ -11,7 +11,7 @@ name: Build netshoot-rdma image
 
 on:
   push:
-    branches: [main, release-2.1]
+    branches: [main, 'release-*']
     paths:
       - 'images/netshoot-rdma/**'
       - 'Makefile'
@@ -197,7 +197,7 @@ jobs:
           # Keep the derived version files in step with the pin, or
           # `make check-versions` fails on the PR.
           make sync-versions
-          # The base is in the branch name: main and release-2.1 must not share
+          # The base is in the branch name: main and a release-* branch must not share
           # one pin branch.
           branch="bot/netshoot-${GITHUB_REF_NAME}-${TAG}-pin"
           git config user.name suanova-bot

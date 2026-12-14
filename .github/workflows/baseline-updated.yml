@@ -10,7 +10,7 @@ name: Dispatch base baseline update
 
 on:
   push:
-    branches: [main, release-2.1]
+    branches: [main, 'release-*']
     paths:
       - 'versions/**'
   workflow_dispatch:
