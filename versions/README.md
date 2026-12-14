@@ -92,9 +92,10 @@ MetaX GPU operator 镜像使用 `catalog_id: metax/metax-<name>`；mirror 的
 `mirror-updated` 推进。
 
 T-Head PPU 镜像使用 `catalog_id: thead/<name>`(`images/thead.yaml` 钉 amd64
-digest, metax 同模式)。device plugin 与 exporter 均使用官方 ACK 镜像;exporter
-DaemonSet 启动时补齐 `libdcgm.so.4 → libdcgm.so.3` 软链(vendor 镜像缺少该软链,
-HGGC 适配层只兼容 3.x),不维护自建镜像。`dest` 均为
+digest, metax 同模式)。device plugin 与 exporter 均使用官方 ACK 镜像; exporter
+DaemonSet 启动时复制 vendor 3.0.41 库并把 SONAME 等长改成 .4(给 dcgm-exporter
+的 `ldconfig -p` 检查提供 cache 锚点),实际加载的仍是 3.0.41(HGGC 适配层只兼容
+3.x),不维护自建镜像/overlay。`dest` 均为
 `offline-files/t-head-ppu`, `tar` 名 = 源 ref(/,: → _), 供 `find_offline_tar`
 匹配。**非 optional**: `T_HEAD_PPU_ENABLED`/`T_HEAD_PPU_EXPORTER_ENABLED`
 默认 true, 物化随 base 走(与 nvidia 同口径, 无需 --include-group)。
