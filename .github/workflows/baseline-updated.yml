@@ -26,6 +26,9 @@ permissions:
 concurrency:
   group: baseline-updated
   cancel-in-progress: false
+  # Serialize, but keep more than one pending run: with the broader trigger a
+  # main push must not displace a queued release-branch update.
+  queue: max
 
 jobs:
   dispatch:

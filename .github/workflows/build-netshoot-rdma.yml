@@ -44,6 +44,9 @@ permissions:
 concurrency:
   group: netshoot-rdma-build
   cancel-in-progress: false
+  # Serialize, but keep more than one pending run: a main push must not
+  # displace a queued release-branch build.
+  queue: max
 
 jobs:
   build:
