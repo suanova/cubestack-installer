@@ -26,6 +26,9 @@ env:
   METALLB_VERSION: v0.13.9
   METAX_DRIVER_VERSION: 3.8.1.6-amd64
   METAX_VERSION: 0.15.3
+  # MACA SDK 镜像 tag(metax-maca DS payload; 2026-12-14 起默认部署)。
+  # tag = <MACA版本>-ubuntu24.04-amd64, 与 cluster.defaults.conf METAX_MACA_IMAGE 保持一致。
+  METAX_MACA_TAG: 3.9.1.2-ubuntu24.04-amd64
   METRICS_SERVER_VERSION: v0.9.1
   MULTUS_IMAGE_TAG: v4.2.2-thick
   NFD_VERSION: 0.20.1
@@ -482,6 +485,17 @@ images:
   optional: true
   dest: offline-files/metax-gpu
   tar: harbor.isuanova.com_metax_gpu-scheduler_${METAX_VERSION}-amd64.tar
+# MACA SDK 镜像(metax-maca DaemonSet 的 payload; 2026-12-14 起默认部署)。
+# version 由 ${METAX_MACA_TAG} 提供(Ubuntu 后缀是 tag 的一部分, 不走 ${METAX_VERSION});
+# 当前 mirror pin 的 catalog 尚无该 tag, 暂用 source_ref + digest 直钉 Harbor 镜像
+# (同 t-head exporter); 等 pin 前进到含该 tag 的 index 后可改回 catalog_id。
+- key: metax-gpu-operator:cr.metax-tech.com/public-library/maca
+  source_ref: harbor.isuanova.com/mirrors/cr.metax-tech.com/public-library/maca
+  version: ${METAX_MACA_TAG}
+  digest: sha256:e9bb170266479520be4ad24421e7675a83dbcb432198923ab86d884ca320582b
+  optional: true
+  dest: offline-files/metax-gpu
+  tar: harbor.isuanova.com_metax_maca_${METAX_MACA_TAG}.tar
 - key: metax-gpu-operator:cr.metax-tech.com/cloud/driver-image
   catalog_id: metax/metax-driver-image
   version: ${METAX_DRIVER_VERSION}

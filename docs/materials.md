@@ -20,8 +20,10 @@ materials:
 ```
 
 > MetaX 核心组件镜像（gpu-label/gpu-device/...）登记在 `images:` 的
-> `metax-gpu-operator` 组，不属于 `materials:`；MACA 镜像不再随版本树提供，
-> operator 默认 `maca.deploy=false`，不安装 MACA。
+> `metax-gpu-operator` 组，不属于 `materials:`；MACA 镜像（`maca:3.9.1.2-ubuntu24.04-amd64`）
+> 同样登记在 `images:` 组（`source_ref` + digest 直钉 Harbor mirror；该 tag 尚未进入
+> 当前 mirror pin，pin 前进后可改回 `catalog_id: metax/metax-maca`），operator 默认
+> `maca.deploy=true`。
 
 ## 字段
 

@@ -134,7 +134,7 @@ ip route get <远端podIP>             # 无封装时是否 via 节点且可达
 
 - 架构: helm chart 安装 `metax-operator`(operator controller + ClusterOperator CRD); operator 依据
   ClusterOperator CR 创建组件 DaemonSet(`gpu-label` 打标 → `driver` / `container-runtime` /
-  `gpu-device` 设备插件; `maca` 默认 `maca.deploy=false` 不部署), 设备插件把 `metax-tech.com/gpu` 注册进 kubelet allocatable。
+  `gpu-device` 设备插件; `maca` 默认 `maca.deploy=true` 部署, 维护 `maca.ready` 标签), 设备插件把 `metax-tech.com/gpu` 注册进 kubelet allocatable。
 - 镜像: 全部放集群内置 registry `registry.cubestack.io:5000/metax/...`(**tar 离线加载**)。
 - 为何采用 helm 原生安装: 官方 chart 有 3 处 bug(deployment 缺 namespace / openshift.deploy 无默认 /
   vendor 字段空值未加引号)会在 kubectl apply 时失败; 修复 chart 后 helm install 自动装 CRD+命名空间, 最稳。

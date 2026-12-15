@@ -22,7 +22,9 @@
 #     模块自动把宿主机 /etc/hosts 的 registry.cubestack.io/k8s-api 解析到正确 IP(registry VIP / API 入口,
 #     不留 192.0.2.37 这类过期条目), 宿主机即可按域名 push 与 helm 连集群(外部机器同理改 /etc/hosts)。
 #   · METAX_LIST_IMAGES=true 可仅打印所需镜像的 docker pull+save 命令(离线 tar 预置清单), 不部署。
-#   · MACA 默认不安装: 不推送 maca 镜像, helm 显式 maca.deploy=false(不再需要 maca 离线 tar)。
+#   · MACA 默认安装(2026-12-14): 推送 maca 镜像(本地 docker / 离线 tar / 在线, 逐级),
+#     helm 显式 maca.deploy=true + payload 指向集群 registry; maca DS 自己维护 maca.ready 标签。
+#     METAX_MACA_DEPLOY=false 可关闭(此时由 _metax_maca_ready_fallback 兜底补打标签)。
 #   · 内核驱动镜像不在核心组件 tar 内: 优先本地 docker / METAX_OFFLINE_DIR 离线 tar,
 #     否则尝试在线从 cr.metax-tech.com 拉取推送(best-effort, 缺省仅 warn 不阻塞)。
 #   · 安装: 修复官方 chart 的已知 bug(deployment 缺 namespace / openshift.deploy 默认 false)后
@@ -71,13 +73,14 @@ _node_metax_pci_count() {   # <ip> [user]
     case "${_n}" in ''|*[!0-9]*) echo unknown ;; *) echo "${_n}" ;; esac
 }
 
-# ★ maca.ready 兜底标签(精简模式, 2026-12-07 实机 135 根因修复):
-#   gpu-device 设备插件 nodeSelector 要求 metax-tech.com/maca.ready=true; 该标签原由
-#   metax-maca DS 打(#234 精简后 maca.deploy=false, DS 不存在 → 标签缺失 → 设备插件
-#   0 副本 → GPU 资源永不注册, 尽管容器驱动已 bind+ready)。精简模式下容器驱动内置
-#   MACA runtime, 驱动就绪(driver.ready=true)即等效 maca 就绪 → 本函数对"有沐曦 PCI
+# ★ maca.ready 兜底标签(2026-12-07 实机 135 根因修复; 2026-12-14 起 maca DS 默认部署, 本兜底仅
+#   METAX_MACA_DEPLOY=false 时生效):
+#   gpu-device 设备插件 nodeSelector 要求 metax-tech.com/maca.ready=true; 该标签由
+#   metax-maca DS 打(maca.deploy=true 时)。若显式关闭 maca DS(METAX_MACA_DEPLOY=false)
+#   → 标签缺失 → 设备插件 0 副本 → GPU 资源永不注册, 尽管容器驱动已 bind+ready。容器驱动
+#   内置 MACA runtime, 驱动就绪(driver.ready=true)即等效 maca 就绪 → 本函数对"有沐曦 PCI
 #   设备 + 驱动已就绪 + 缺 maca.ready"的节点补打标签, 让设备插件正常拉起。
-#   _MACA_DEPLOY=true(独立 maca DS 模式)时跳过 — 标签由 maca DS 自己维护。
+#   _MACA_DEPLOY=true(独立 maca DS 模式, 默认)时跳过 — 标签由 maca DS 自己维护。
 # ★ 2026-12-08 pre-install 自动检测(用户口径): 先探测节点**宿主驱动**(mx-smi 可用 /
 #   /dev/mxdev* / /proc/driver/maca)—— 宿主驱动已在 ⇒ pre-install 模式, 无 metax-driver
 #   pod(driver.ready 永远不会出现), 直接补打 maca.ready; 未检测到宿主驱动才走原
@@ -335,11 +338,13 @@ if [ "${METAX_LIST_IMAGES:-false}" = "true" ]; then
     for c in ${METAX_IMAGE_COMPONENTS}; do
         echo "    cr.metax-tech.com/cloud/${c}:${METAX_VERSION}"
     done
+    echo "  MACA SDK(metax-maca DS payload; 源镜像 cr.metax-tech.com/public-library/${METAX_MACA_IMAGE#*:}):"
+    _save_cmd "cr.metax-tech.com/public-library/${METAX_MACA_IMAGE}"
     echo "  内核驱动(不在核心组件 tar 内, 需手动 pull+save; 或 METAX_DRIVER_DEPLOY=false 用宿主机驱动免该镜像):"
     _save_cmd "cr.metax-tech.com/public-cloud-release/driver-image:${METAX_DRIVER_VERSION}"
     echo "=============================================="
     echo "  说明: tar 由版本树提供, 放入 METAX_OFFLINE_DIR=${METAX_OFFLINE_DIR}, 按 METAX_TAR_PATTERN=${METAX_TAR_PATTERN} 自动推送"
-    echo "  MACA 默认不安装(helm maca.deploy=false), 不需要 maca 镜像 tar。"
+    echo "  METAX_MACA_DEPLOY=${METAX_MACA_DEPLOY:-true} 时 maca 镜像是硬依赖(缺失则部署失败)。"
     exit 0
 fi
 
@@ -500,9 +505,10 @@ _DRIVER_DEPLOY="${METAX_DRIVER_DEPLOY:-auto}"
 # 不再部署独立 metax-maca DS。⚠ 但 gpu-device 设备插件的 nodeSelector 要求
 # `metax-tech.com/maca.ready=true`, 该标签原本由 maca DS 打 —— 精简模式下没人打 →
 # 设备插件 0 副本 → GPU 资源永不注册(2026-12-07 实机 135: 透传/驱动/容器全就绪, 只缺此标签)。
-# 兜底见 _metax_maca_ready_fallback(driver.ready 后由本模块补打); 显式 METAX_MACA_DEPLOY=true
-# 恢复独立 maca DS(需 maca 镜像在 registry, 精简版本树已移除其 tar)。
-_MACA_DEPLOY="${METAX_MACA_DEPLOY:-false}"
+# 兜底见 _metax_maca_ready_fallback(METAX_MACA_DEPLOY=false 时由本模块补打)。
+# 2026-12-14 起默认部署独立 maca DS(METAX_MACA_DEPLOY=true, 镜像 maca:3.9.1.2-ubuntu24.04-amd64),
+# 标签由 maca DS 自己维护, 兜底自动跳过。
+_MACA_DEPLOY="${METAX_MACA_DEPLOY:-true}"
 case "${_DRIVER_DEPLOY}" in
     true|false) ;;
     auto)
@@ -604,8 +610,11 @@ for t in "${_TARS[@]:-}"; do
     [ -n "${src}" ] || { warn "  跳过 $(basename "${t}"): 无法读取源镜像名(manifest.json)"; continue; }
     comp="${src%%:*}"; comp="${comp##*/}"     # .../cloud/gpu-label → gpu-label
     ver="${src##*:}"
-    # 只推当前 gpu operator 需要的版本: driver 只推配置版本, 核心组件只推本机架构的 METAX_VERSION
+    # 只推当前 gpu operator 需要的版本: maca/driver 只推配置版本, 核心组件只推本机架构的 METAX_VERSION
     case "${comp}" in
+        maca)
+            [ "${ver}" = "${METAX_MACA_IMAGE#*:}" ] || { say "  跳过非当前所需 ${comp}:${ver}"; continue; }
+            ;;
         driver-image)
             [ "${ver}" = "${METAX_DRIVER_VERSION}" ] || { say "  跳过非当前所需 ${comp}:${ver}"; continue; }
             ;;
@@ -639,9 +648,14 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
     if _reg_has_tag "${comp}" "${src##*:}"; then
         ok "  ${comp}:${src##*:} 已在 registry, 跳过"; return 0
     fi
-    # ① 本地 docker daemon 已有该镜像(按 名字:tag 匹配任意 registry 前缀)
+    # ① 本地 docker daemon 已有该镜像(按 名字:tag 精确匹配; 兼容无 registry 前缀的 maca:tag)
     #    → docker save 成临时 tar + skopeo docker-archive 推送(注: skopeo docker-daemon 传输在此 docker 上 API 版本过旧不可用)
-    docker_src="$(sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "/${comp}:${src##*:}$" | head -1 || true)"
+    docker_src=""
+    while IFS= read -r _ref; do
+        case "${_ref}" in
+            "${comp}:${src##*:}"|*/"${comp}:${src##*:}") docker_src="${_ref}"; break ;;
+        esac
+    done < <(sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
     if [ -n "${docker_src}" ]; then
         _tmp="/tmp/metax-${comp}-${src##*:}.tar"
         say "  推 ${comp}:${src##*:} ← 本地 docker(${docker_src})"
@@ -653,12 +667,22 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
         rm -f "${_tmp}"
         warn "  ${comp} docker 推送失败, 尝试 tar/在线..."
     fi
-    # ② 离线 tar(METAX_OFFLINE_DIR + METAX_IMAGE_DIR)
+    # ② 离线 tar(METAX_OFFLINE_DIR + METAX_IMAGE_DIR): 按 tar 内 RepoTag 校验组件+tag,
+    #    跳过旧版 maca/driver tar(否则会把旧镜像复制成当前 tag, 内容与 tag 不符)
+    local _tar_ref _tar_comp _tar_tag
     for _td in "${METAX_OFFLINE_DIR}" "${METAX_IMAGE_DIR}"; do
         [ -d "${_td}" ] || continue
         for t in "${_td}"/*.tar; do
             [ -f "${t}" ] || continue
-            case "$(basename "${t}")" in *"${comp}"*) found="${t}"; break ;; esac
+            case "$(basename "${t}")" in *"${comp}"*) ;; *) continue ;; esac
+            _tar_ref="$(tar_first_image_tag "${t}")" || continue
+            [ -n "${_tar_ref}" ] || continue
+            _tar_comp="${_tar_ref%%:*}"; _tar_comp="${_tar_comp##*/}"
+            _tar_tag="${_tar_ref##*:}"
+            if [ "${_tar_comp}" = "${comp}" ] && [ "${_tar_tag}" = "${src##*:}" ]; then
+                found="${t}"; break
+            fi
+            say "  跳过不匹配的 tar: $(basename "${t}")(内容 ${_tar_ref})"
         done
         [ -n "${found}" ] && break
     done
@@ -676,6 +700,17 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
     warn "  ${comp} 镜像未就绪(本地 docker/tar 均无且在线不可达)。请先 docker pull ${src} 或放离线 tar 到 ${METAX_IMAGE_DIR}"
     return 0
 }
+# MACA 镜像(metax-maca DS payload; 不在核心组件 tar 内): registry 已有 → 本地 docker → 离线 tar → 在线, 逐级尝试
+if [ "${_MACA_DEPLOY}" = "true" ]; then
+    push_extra "maca" "cr.metax-tech.com/public-library/${METAX_MACA_IMAGE}"
+    # fail-closed: maca DS 会拉该镜像, 未就绪则节点上 DS 必然 ImagePullBackOff(离线无外网) →
+    # 与其装一半, 不如在推送阶段明确失败并给出修复指引。
+    _maca_tag="${METAX_MACA_IMAGE#*:}"
+    _reg_has_tag "maca" "${_maca_tag}" \
+        || { err "maca 镜像 maca:${_maca_tag} 未就绪(本地 docker / 离线 tar / 在线均失败)。修法: ① 上传 ${METAX_MACA_IMAGE} 到 Harbor 后同步到镜像组(versions/base.yaml 的 metax-maca 条目); ② 或放离线 tar 到 ${METAX_OFFLINE_DIR}; ③ 或 METAX_MACA_DEPLOY=false 关闭 maca DS(由 maca.ready 兜底补打标签)"; exit 1; }
+else
+    say "  跳过 maca 镜像推送(METAX_MACA_DEPLOY=false, 由 maca.ready 兜底补打标签)"
+fi
 if [ "${_DRIVER_DEPLOY}" = "true" ]; then
     push_extra "driver-image" "cr.metax-tech.com/public-cloud-release/driver-image:${METAX_DRIVER_VERSION}"
     # 兼容独立驱动包 metax-k8s-driver-image.*.run
@@ -713,6 +748,8 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     --set "driver.deployPolicy=${METAX_DRIVER_DEPLOY_POLICY}" \
     --set "driver.payload.version=${METAX_DRIVER_VERSION}" \
     --set "maca.deploy=${_MACA_DEPLOY}" \
+    --set "maca.payload.registry=${METAX_REGISTRY}" \
+    --set "maca.payload.images[0]=${METAX_MACA_IMAGE}" \
     --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain=" \
     --set "vendor.charDev=" --set "vendor.virtDriver=" \
     --wait --timeout 300s \
@@ -831,7 +868,7 @@ else
 fi
 echo "  资源查看:    kubectl get pods,ds -n ${METAX_NAMESPACE}"
 echo "  节点 GPU:    kubectl get nodes -o json | jq '.items[].status.allocatable | with_entries(select(.key|startswith(\"metax\")))'"
-echo "  GPU 任务测试: 参考文档 §5 gpu-task.yaml(vectorAdd), 需工作负载镜像自带 MXMACA 运行时(平台默认不部署 metax-maca)"
+echo "  GPU 任务测试: 参考文档 §5 gpu-task.yaml(vectorAdd), 需工作负载镜像自带 MXMACA 运行时(平台默认部署 metax-maca, 镜像经集群 registry 分发)"
 echo "  卸载:        删除 ${METAX_NAMESPACE} 与 CRD(gpu.metax-tech.com) 后重跑本模块"
 
 # ───────────────── 无沐曦 GPU 节点: 快速路径等待 ─────────────────
