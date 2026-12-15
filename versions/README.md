@@ -89,9 +89,8 @@ files         # k8s 二进制等文件
 MetaX GPU operator 镜像使用 `catalog_id: metax/metax-<name>`；mirror 的
 `images/metax.yaml` 已钉 amd64 digest，`catalog_id + version` 从 `index.json`
 解析。升级 `METAX_VERSION` 时同步更新 mirror 的 manifest/index；pin 由
-`mirror-updated` 推进。MACA 镜像(`metax-maca`)的 3.9.1.2 tag 晚于当前 pin
-加入 catalog，暂用 `source_ref + digest` 直接钉 Harbor mirror；等 pin 前进到
-包含该 tag 的 index 后可改回 `catalog_id`。
+`mirror-updated` 推进。MACA 镜像(`metax-maca`)也使用 `catalog_id`，tag 由
+`METAX_MACA_TAG` 选择（每个 tag 的 digest 由 mirror index 固定）。
 
 T-Head PPU 镜像使用 `catalog_id: thead/<name>`(`images/thead.yaml` 钉 amd64
 digest, metax 同模式)。device plugin 与 exporter 均使用官方 ACK 镜像; exporter

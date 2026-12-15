@@ -648,9 +648,14 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
     if _reg_has_tag "${comp}" "${src##*:}"; then
         ok "  ${comp}:${src##*:} 已在 registry, 跳过"; return 0
     fi
-    # ① 本地 docker daemon 已有该镜像(按 名字:tag 匹配任意 registry 前缀)
+    # ① 本地 docker daemon 已有该镜像(按 名字:tag 精确匹配; 兼容无 registry 前缀的 maca:tag)
     #    → docker save 成临时 tar + skopeo docker-archive 推送(注: skopeo docker-daemon 传输在此 docker 上 API 版本过旧不可用)
-    docker_src="$(sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null | grep -E "/${comp}:${src##*:}$" | head -1 || true)"
+    docker_src=""
+    while IFS= read -r _ref; do
+        case "${_ref}" in
+            "${comp}:${src##*:}"|*/"${comp}:${src##*:}") docker_src="${_ref}"; break ;;
+        esac
+    done < <(sudo docker images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null || true)
     if [ -n "${docker_src}" ]; then
         _tmp="/tmp/metax-${comp}-${src##*:}.tar"
         say "  推 ${comp}:${src##*:} ← 本地 docker(${docker_src})"
@@ -662,12 +667,22 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
         rm -f "${_tmp}"
         warn "  ${comp} docker 推送失败, 尝试 tar/在线..."
     fi
-    # ② 离线 tar(METAX_OFFLINE_DIR + METAX_IMAGE_DIR)
+    # ② 离线 tar(METAX_OFFLINE_DIR + METAX_IMAGE_DIR): 按 tar 内 RepoTag 校验组件+tag,
+    #    跳过旧版 maca/driver tar(否则会把旧镜像复制成当前 tag, 内容与 tag 不符)
+    local _tar_ref _tar_comp _tar_tag
     for _td in "${METAX_OFFLINE_DIR}" "${METAX_IMAGE_DIR}"; do
         [ -d "${_td}" ] || continue
         for t in "${_td}"/*.tar; do
             [ -f "${t}" ] || continue
-            case "$(basename "${t}")" in *"${comp}"*) found="${t}"; break ;; esac
+            case "$(basename "${t}")" in *"${comp}"*) ;; *) continue ;; esac
+            _tar_ref="$(tar_first_image_tag "${t}")" || continue
+            [ -n "${_tar_ref}" ] || continue
+            _tar_comp="${_tar_ref%%:*}"; _tar_comp="${_tar_comp##*/}"
+            _tar_tag="${_tar_ref##*:}"
+            if [ "${_tar_comp}" = "${comp}" ] && [ "${_tar_tag}" = "${src##*:}" ]; then
+                found="${t}"; break
+            fi
+            say "  跳过不匹配的 tar: $(basename "${t}")(内容 ${_tar_ref})"
         done
         [ -n "${found}" ] && break
     done
