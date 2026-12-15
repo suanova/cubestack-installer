@@ -50,17 +50,25 @@ spec:
         - name: ppu-exporter
           image: "@@IMAGE@@"
           imagePullPolicy: IfNotPresent
-          # ★ 官方 ACK 镜像: vendor 自带 DCGM 3.0.41 全栈(libdcgm.so.3 +
-          #   nv-hostengine + modules), 只缺 libdcgm.so.4; dcgm-exporter 4.5.3
-          #   先跑 `/sbin/ldconfig -p` 检查 .4, 再 dlopen。vendor 库的 SONAME
-          #   是 .3, 单纯 ln .4→.3 不会进 ldconfig 缓存; 启动时复制一份 3.0.41
-          #   库、把 SONAME 等长改成 .4 作为 cache 锚点, 实际加载的仍是 3.0.41
-          #   (HGGC 适配层只兼容 3.x; 4.8.0 库会触发
+          # ★ exporter 镜像: 官方 ACK 镜像 vendor 自带 DCGM 3.0.41 全栈
+          #   (libdcgm.so.3 + nv-hostengine + modules), 只缺 libdcgm.so.4;
+          #   dcgm-exporter 4.5.3 先跑 `/sbin/ldconfig -p` 检查 .4, 再 dlopen。
+          #   vendor 库的 SONAME 是 .3, 单纯 ln .4→.3 不会进 ldconfig 缓存;
+          #   启动时复制一份 3.0.41 库、把 SONAME 等长改成 .4 作为 cache 锚点,
+          #   实际加载的仍是 3.0.41(HGGC 适配层只兼容 3.x; 4.8.0 库会触发
           #   nvmlSystemEventSetCreate unsupported, 2026-12-09 实测)。
+          #   当前 base 仍钉着手工叠加 DCGM 4.8.0 overlay 的镜像
+          #   (mirror pin 1451eda → digest 3cf973…), 所以启动脚本先移除
+          #   overlay 库, 否则 ldconfig 会把 .4 重新指回 4.8.0。
           command: [sh, -c]
           args:
             - |
               export PPU_SDK=/opt/PPU_SDK
+              # 当前 base 钉的镜像带 DCGM 4.8.0 overlay(libdcgm.so.4.8.0,
+              # SONAME .4); ldconfig 会按 SONAME 把 .4 重新指向它, 覆盖
+              # 下面的 .compat 链接。先移出 ldconfig 路径; 官方 ACK 镜像
+              # 没有该文件, rm -f 是 no-op。
+              rm -f /usr/lib/x86_64-linux-gnu/libdcgm.so.4.[0-9]*
               # ACK dcgm-exporter 用 ldconfig -p 找 libdcgm.so.4; vendor 的
               # libdcgm.so.3 SONAME 是 .3, ln 出来的 .4 不会进 cache。
               # 复制 3.0.41 库并把 SONAME 等长改成 .4 (只改字符串, 代码不变),
