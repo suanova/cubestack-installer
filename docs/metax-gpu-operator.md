@@ -71,9 +71,9 @@ sudo ./deployments/scripts/install-online.sh --with-metax   # 在线物化该组
 | `metax-k8s-driver-image.<ver>-x86_64.run` | 软件中心 → 驱动 | 内核驱动包(可选; PreferHost 用宿主机驱动则不需要) |
 | `cr.metax-tech.com/public-cloud-release/driver-image:<ver>` | 软件中心 → 镜像 → Cloud-Tools | 容器化驱动镜像(PreferCloud / driver.deploy=true 才需要) |
 
-> **MACA 默认不安装**: 模块不再推送 `cr.metax-tech.com/public-library/maca` 镜像,
-> helm 安装时显式 `maca.deploy=false`; 需要 MACA 的工作负载请使用自带 MXMACA 运行时的镜像
-> (如 dev-lab 的 `suanova/maca-pytorch`)。
+> **MACA 默认安装**(2026-12-14 起): 模块推送 `cr.metax-tech.com/public-library/maca:3.9.1.2-ubuntu24.04-amd64`
+> (`METAX_MACA_IMAGE`)到集群 registry, helm 安装 `maca.deploy=true`; metax-maca DS 负责分发 UMD 并维护
+> `metax-tech.com/maca.ready` 标签。`METAX_MACA_DEPLOY=false` 可关闭(此时由模块兜底补打标签)。
 
 ### 1.3 镜像离线 tar(推荐离线路径)
 
@@ -147,11 +147,12 @@ sudo ./deploy-cluster.sh --with-cubestack   # 全量: 基座 + cluster.conf 中�
    下载 master 的 admin.conf 合并进 `~/.kube/config`(宿主 helm/kubectl 可访问集群)、校验 registry/集群可达。
 2. **确认资源**: 修复版 chart(`METAX_CHART_DIR`) + 镜像 tar 来源。
 3. **加载镜像 → 集群 registry**: 从 `METAX_OFFLINE_DIR` 逐 tar `skopeo docker-archive → registry.cubestack.io:5000/metax/...`;
-   **只推当前 operator 需要的版本**(driver 只推 `METAX_DRIVER_VERSION`,
-   核心组件只推本机架构的 `METAX_VERSION`; 其他版本的 driver、operator-bundle/catalog 均跳过);
-   核心组件去架构后缀(`0.15.3-amd64 → 0.15.3`), 跳过非本机架构; driver 原样。
-   > MACA 镜像不再推送 (`maca.deploy=false`)。
-4. **清理残留**(CR/CRD/命名空间/default 旧资源/集群级 ClusterRole) → **helm upgrade --install**(修复版 chart, `maca.deploy=false`)。
+   **只推当前 operator 需要的版本**(driver 只推 `METAX_DRIVER_VERSION`, maca 只推
+   `METAX_MACA_IMAGE` 的 tag, 核心组件只推本机架构的 `METAX_VERSION`; 其他版本均跳过);
+   核心组件去架构后缀(`0.15.3-amd64 → 0.15.3`), 跳过非本机架构; driver/maca 原样。
+   > maca 镜像经 本地 docker → 离线 tar → 在线 逐级推送; `METAX_MACA_DEPLOY=true`(默认)时
+   > 未就绪即**硬失败**(fail-closed)。
+4. **清理残留**(CR/CRD/命名空间/default 旧资源/集群级 ClusterRole) → **helm upgrade --install**(修复版 chart, `maca.deploy=${METAX_MACA_DEPLOY}`, payload 指向集群 registry)。
 5. **等待就绪 + 验证**:
    - **先逐节点 `mx-smi` 检测 GPU**(`sudo mx-smi | grep "Attached GPUs"`, 检测放在镜像推送前):
      - **存在沐曦 GPU 节点** → 保持完整流程: 等 DaemonSet 就绪(container-runtime / driver / gpu-label / gpu-device) +
@@ -184,7 +185,7 @@ GPU 识别节点数: 9  总 GPU(allocatable): 69
 ```
 
 GPU 任务测试(参考沐曦官方文档 §5): 建 gpu-task.yaml 申请 `metax-tech.com/gpu: 1`;
-工作负载镜像需自带 MXMACA 运行时(平台默认不部署 `metax-maca`)。
+工作负载镜像需自带 MXMACA 运行时, 或挂载 metax-maca DS 分发的 `/opt/maca`(平台默认部署 `metax-maca`, 无需镜像内置)。
 
 > **权限探针(自动, §0.1 的判据)**: `verify-metax-gpu.sh` 在存在 GPU 节点时会起一个
 > `runAsUser:1000 + metax-tech.com/gpu:1` 的探测 Pod, 断言"**非 root 真实 open 设备**
@@ -204,7 +205,7 @@ GPU 任务测试(参考沐曦官方文档 §5): 建 gpu-task.yaml 申请 `metax-
 | skopeo `docker-daemon:` 报 API 版本过旧 | 此 docker 版本 | 改 `docker save` 成 tar + `skopeo docker-archive` 推送 |
 | 宿主机 `registry.cubestack.io`/`k8s-api` 连不通 | /etc/hosts 残留旧 IP(192.0.2.37) 或 DNAT 被旧规则遮蔽 | 模块每次部署修正 /etc/hosts 指向正确 IP |
 | driver-image 不在核心组件 tar 内 | 需单独推送 | 本地 docker(`docker save`+skopeo) / 离线 tar / 在线, 逐级尝试; 模块已实现 |
-| 需要 MACA 的工作负载镜像问题 | 平台默认 `maca.deploy=false`, 不装 `metax-maca` | 使用自带 MXMACA 运行时的镜像(如 `suanova/maca-pytorch`) |
+| MACA 镜像推送失败 | `maca:3.9.1.2-ubuntu24.04-amd64` 本地 docker/离线 tar/在线均未就绪 | 上传镜像到 Harbor `metax/maca` 并同步镜像组(或放离线 tar 到 `offline-files/metax-gpu/`); 或 `METAX_MACA_DEPLOY=false` 关闭 maca DS(由 maca.ready 兜底补打) |
 | master 无 `gpu.installed` 标签 | metax DS 无 control-plane 容忍, 调度不到 master | 部署时 mx-smi 检测到 GPU 的 master 自动移除污点+uncordon(见 §4.5) |
 
 > 更多通用故障见 `docs/troubleshooting.md`。

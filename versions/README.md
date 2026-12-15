@@ -89,7 +89,8 @@ files         # k8s 二进制等文件
 MetaX GPU operator 镜像使用 `catalog_id: metax/metax-<name>`；mirror 的
 `images/metax.yaml` 已钉 amd64 digest，`catalog_id + version` 从 `index.json`
 解析。升级 `METAX_VERSION` 时同步更新 mirror 的 manifest/index；pin 由
-`mirror-updated` 推进。
+`mirror-updated` 推进。MACA 镜像(`metax-maca`)也使用 `catalog_id`，tag 由
+`METAX_MACA_TAG` 选择（每个 tag 的 digest 由 mirror index 固定）。
 
 T-Head PPU 镜像使用 `catalog_id: thead/<name>`(`images/thead.yaml` 钉 amd64
 digest, metax 同模式)。device plugin 与 exporter 均使用官方 ACK 镜像; exporter
@@ -126,7 +127,7 @@ pin PR 还没合并，先等它合并再提交只改 `env` 的 PR，避免 pinne
 
 MetaX 的核心组件镜像(以及可选 driver-image / mx-exporter)属于 `metax-gpu-operator` 组：
 `install-online.sh --with-metax` 会通过 `--include-group metax-gpu-operator` 物化它们；
-`--include-optional` 包含所有 optional 镜像。MACA 镜像不再列入该组(平台默认不安装 maca)。
+`--include-optional` 包含所有 optional 镜像。MACA 镜像(`metax-maca`, 默认部署)也在该组。
 对照: `t-head-ppu` 组非 optional —— 开关默认开, 基础物化即包含; 商业 release
 不需要 --include-group。
 
