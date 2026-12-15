@@ -127,8 +127,10 @@ driver:
 
 # maca config
 maca:
-  # 平台默认不部署 MACA 组件(镜像不随版本树提供); 需要时显式 --set maca.deploy=true 并自备镜像。
-  deploy: false
+  # 平台默认部署 MACA 组件(2026-12-14): metax-maca DS 分发 UMD 并维护 maca.ready 标签;
+  # 镜像经集群 registry 分发(maca:3.9.1.2-ubuntu24.04-amd64, 见 METAX_MACA_IMAGE)。
+  # 关闭: --set maca.deploy=false(METAX_MACA_DEPLOY=false, 由安装器兜底补打 maca.ready)。
+  deploy: true
   # payload contains the UMD package
   payload:
     registry: cr.metax-tech.com/library
@@ -137,7 +139,7 @@ maca:
     # - Tag-based: <image-name>:<tag>
     # - Digest-based: <image-name>@sha256:<hash>
     images:
-    - "maca:3.8.1.2-ubuntu22.04-amd64" # DEFAULT_MACA_VERSION(已升级到 3.8)
+    - "maca:3.9.1.2-ubuntu24.04-amd64" # DEFAULT_MACA_VERSION
   # legacy fields (used when cmInit is not provided)
   cleanupConfig:
     threshold: 5

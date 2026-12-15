@@ -756,6 +756,8 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-gen-ssh-key-readonly.sh \
            test-multus-iface-detect.sh \
            test-netshoot-tar-select.sh \
+           test-metax-maca-fallback.sh \
+           test-materialize-docker-fallback.sh \
            test-nodeport-leak-preflight.sh test-sync-versions.sh \
            test-offline-addon-images.sh test-k8s-registry-storage.sh \
            test-deploy-enable-deploy.sh test-ceph-health-fast.sh \

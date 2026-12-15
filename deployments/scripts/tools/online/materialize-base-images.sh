@@ -149,7 +149,12 @@ while IFS= read -r item; do
         copied=$((copied + 1))
     elif docker pull --platform linux/amd64 --quiet "${ref}" >/dev/null 2>&1 \
          && docker inspect --format '{{.Architecture}}' "${ref}" 2>/dev/null | grep -qx amd64 \
-         && docker save "${ref}" -o "${part}"; then
+         && docker tag "${ref}" "${repo_tag}" \
+         && docker save "${repo_tag}" -o "${part}"; then
+        # ★ Docker 28.3+ 对 digest 引用 save 时不写 RepoTags(2026-12-15 实测 29.1.3
+        #   同样为 None)。先 tag 成 repo_tag 再 save, 让 docker-archive 自描述;
+        #   消费端(06_metax_gpu.sh 的 tar_first_image_tag)才能校验组件+tag, 否则
+        #   有效归档会被当成"无法读取源镜像名"跳过。
         # (pull 后核 Architecture: 多平台 index + arm64 宿主时 docker 默认选本机架构,
         #  会把错误平台的 archive 当成功记入并 skip; 核验不符则走失败分支)
         # ★ fallback(2026-12-09, t-head exporter 实测): 新版 skopeo 的
@@ -157,8 +162,8 @@ while IFS= read -r item; do
         #   layer mediaType, Harbor/preserve-digests 链会产生); docker 引擎
         #   与旧版 skopeo/消费端(containerd/集群)都宽松。docker pull + save
         #   输出 docker-format tar, 与模块消费方(skopeo docker-archive 推送)
-        #   兼容。tar 内容以 ref digest 为准, 不受 RepoTags 缺失影响
-        #   (find_offline_tar 文件名匹配 + 内容校验兜底)。
+        #   兼容。tar 内容以 ref digest 为准; 先 tag 成 repo_tag 保证 RepoTags
+        #   存在, 模块按 tar 内 RepoTag 校验组件+tag(文件名仅作候选过滤)。
         mv "${part}" "${target}"
         copied=$((copied + 1))
         echo "  [docker-save fallback] ${key}"

@@ -660,7 +660,7 @@ k8s-api.cubestack.io → API_ENTRY_IP(kube-vip 已绑 → VIP; 否则第一个 m
 
 #### 3.6 driver 镜像拉不到(`ErrImagePull: ... not found`)
 
-**根因** `driver-image` **不在**核心组件离线 tar 内, 需单独推送; 即使 PreferHost 驱动 DS 的 init 容器也要拉 `driver-image`(解包内核模块)。MACA 镜像已不再随版本树提供, 平台默认 `maca.deploy=false`, 不安装 `metax-maca`。
+**根因** `driver-image` **不在**核心组件离线 tar 内, 需单独推送; 即使 PreferHost 驱动 DS 的 init 容器也要拉 `driver-image`(解包内核模块)。MACA 镜像(`maca:3.9.1.2-ubuntu24.04-amd64`)同样不在核心组件 tar 内, 平台默认部署 `metax-maca`(`maca.deploy=true`), 需一并推送。
 
 **解法(根治)** 模块 `push_extra` 按 本地 docker(`docker save`+skopeo) → 离线 tar(METAX_OFFLINE_DIR) → 在线 逐级推送; `METAX_DRIVER_VERSION` 须与本地可用镜像匹配(如 `3.8.1.6-amd64`)。
 
