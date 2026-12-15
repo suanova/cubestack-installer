@@ -403,14 +403,22 @@ images:
 # and exports tars into offline-files/t-head-ppu, where the t_head_ppu module
 # resolves them via find_offline_tar (tar names = source ref with /,:, → _).
 # Not optional: T_HEAD_PPU_ENABLED defaults to true (same policy as nvidia).
+# The exporter is pinned by digest directly: mirror commit 8b1492a switched
+# this tag from the hand-built image with the DCGM 4.8.0 overlay to the
+# official ACK image, but the global mirror pin is still 1451eda, where
+# catalog_id resolution would return the old image. Do not replace this with
+# catalog_id until the mirror pin moves past 8b1492a.
 - key: t-head-ppu:registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin
   catalog_id: thead/ppu-device-plugin
   version: v1.4.0-8a13b6d4-topology-aliyun
   dest: offline-files/t-head-ppu
   tar: registry-cn-wulanchabu.ack.aliyuncs.com_acs_ppu-device-plugin_v1.4.0-8a13b6d4-topology-aliyun.tar
 - key: t-head-ppu:registry-cn-wulanchabu.ack.aliyuncs.com/acs/gpu-prometheus-exporter-ppu
-  catalog_id: thead/gpu-prometheus-exporter-ppu
+  # Official ACK exporter image (no DCGM 4.8.0 overlay); digest as mirrored
+  # by container-image-mirror at 8b1492a. See the block comment above.
+  source_ref: harbor.isuanova.com/mirrors/registry-cn-wulanchabu.ack.aliyuncs.com/acs/gpu-prometheus-exporter-ppu
   version: ppu-v4.5.3-1.12.16-4.8.2.1-2-0a7d2d1c-aliyun
+  digest: sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191
   dest: offline-files/t-head-ppu
   tar: registry-cn-wulanchabu.ack.aliyuncs.com_acs_gpu-prometheus-exporter-ppu_ppu-v4.5.3-1.12.16-4.8.2.1-2-0a7d2d1c-aliyun.tar
 # MetaX GPU operator images. The mirror carries both 0.15.3 and 0.15.3-amd64
