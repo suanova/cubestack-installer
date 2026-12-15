@@ -215,7 +215,7 @@ GPM(`ppu-smi gpm -s DISABLED -i <id>`)，采集完立即恢复(`-s ENABLED`)。
 |---|---|---|
 | device plugin Pod 未 Ready，日志报 `failed to initialize NVML: Driver Not Loaded` | KMD 未加载或与镜像内 `libuki` ABI 不匹配 | 检查 `/dev/alixpu*`、`ppu-smi -L`；安装与内核匹配的 KMD 后重跑 `--steps t_head_ppu` |
 | 节点无 `alibabacloud.com/ppu` allocatable | device plugin 未调度/启动失败；KMD 或设备节点异常 | 查 `kubectl -n thead-ppu logs ds/ppu-device-plugin`；检查节点标签与 KMD |
-| exporter Pod 未 Ready | 镜像推送失败、`/opt/PPU_SDK` 缺失、libdcgm 软链失败 | 查 Pod 日志与内置 registry；确认节点已安装 SAIL SDK |
+| exporter Pod 未 Ready | 镜像推送失败、`/opt/PPU_SDK` 缺失、libdcgm .4 兼容锚点失败 | 查 Pod 日志与内置 registry；确认节点已安装 SAIL SDK |
 | exporter 指标少于预期 | exporter 未正常采集或证书/网络问题 | `curl <节点>:9400/metrics`；查 Pod 日志；重跑 `--steps t_head_ppu`(exporter 随 device plugin 一起部署) |
 | Asight 报 `Device is not ready for profiling` | exporter 正在占用 GPM | 按 [Runbook](t-head-ppu-asight-runbook.md) 暂停目标卡后重试 |
 | Asight 报 `No kernels were profiled` | 编译架构不匹配(与 GPM 无关) | 用与目标卡匹配的架构重新编译测试程序 |
