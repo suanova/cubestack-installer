@@ -50,15 +50,25 @@ spec:
         - name: ppu-exporter
           image: "@@IMAGE@@"
           imagePullPolicy: IfNotPresent
-          # ★ libdcgm.so.4 symlink: 镜像自带 DCGM 3.0.41 全栈(libdcgm.so.3 +
-          #   nv-hostengine + modules), vendor 只漏了 .4 软链; dcgm-exporter 4.5.3
-          #   dlopen libdcgm.so.4 → 3.0.41 库(HGGC 适配层只兼容 3.x; 4.8.0 库会
-          #   触发 nvmlSystemEventSetCreate unsupported, 2026-12-09 实测)。
+          # ★ 官方 ACK 镜像: vendor 自带 DCGM 3.0.41 全栈(libdcgm.so.3 +
+          #   nv-hostengine + modules), 只缺 libdcgm.so.4; dcgm-exporter 4.5.3
+          #   先跑 `/sbin/ldconfig -p` 检查 .4, 再 dlopen。vendor 库的 SONAME
+          #   是 .3, 单纯 ln .4→.3 不会进 ldconfig 缓存; 启动时复制一份 3.0.41
+          #   库、把 SONAME 等长改成 .4 作为 cache 锚点, 实际加载的仍是 3.0.41
+          #   (HGGC 适配层只兼容 3.x; 4.8.0 库会触发
+          #   nvmlSystemEventSetCreate unsupported, 2026-12-09 实测)。
           command: [sh, -c]
           args:
             - |
               export PPU_SDK=/opt/PPU_SDK
-              ln -sf /usr/lib/x86_64-linux-gnu/libdcgm.so.3 /usr/lib/x86_64-linux-gnu/libdcgm.so.4
+              # ACK dcgm-exporter 用 ldconfig -p 找 libdcgm.so.4; vendor 的
+              # libdcgm.so.3 SONAME 是 .3, ln 出来的 .4 不会进 cache。
+              # 复制 3.0.41 库并把 SONAME 等长改成 .4 (只改字符串, 代码不变),
+              # 让 ldconfig 生成 .4 条目; dcgm-exporter 实际加载 3.0.41 代码。
+              cp /usr/lib/x86_64-linux-gnu/libdcgm.so.3.0.41 /usr/lib/x86_64-linux-gnu/libdcgm.so.4.compat
+              sed -i 's/libdcgm\.so\.3/libdcgm.so.4/' /usr/lib/x86_64-linux-gnu/libdcgm.so.4.compat
+              ln -sf libdcgm.so.4.compat /usr/lib/x86_64-linux-gnu/libdcgm.so.4
+              ldconfig
               exec /usr/local/dcgm/ppu-amperf-exporter-entrypoint.sh -f /etc/dcgm-exporter/ack-used-dcp-metrics.csv
           securityContext:
             privileged: true
