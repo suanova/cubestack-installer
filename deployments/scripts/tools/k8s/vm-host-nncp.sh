@@ -1,0 +1,346 @@
+#!/bin/bash
+# ============================================================
+# TOOL: vm-host-nncp
+# DESC: 为选中的 VM 宿主生成/应用 br0 NNCP; 串行、带备份/看门狗/健康检查。
+# 用法:
+#   vm-host-nncp.sh --generate [--nodes n1,n2] [--out DIR]
+#   vm-host-nncp.sh --apply    [--nodes n1,n2]
+#   vm-host-nncp.sh --rollback [--nodes n1,n2] [--yes]
+#   vm-host-nncp.sh --cleanup-stale [--yes]
+# 说明:
+#   · 只支持单默认路由 + 普通以太网口 + 静态 IPv4; bond/VLAN/DHCP/多路由需显式覆盖或失败。
+#   · OS 包/NetworkManager 由 OS 团队负责; 本工具只检查, 不安装。
+# ============================================================
+set -euo pipefail
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${TOOL_DIR}/../../../.." && pwd)"
+# shellcheck source=../../lib-common.sh
+source "${REPO_ROOT}/deployments/scripts/lib-common.sh"
+load_config
+init_remote_kubectl || exit 1
+
+ACTION="generate"
+NODES_ARG=""
+OUT_DIR="/tmp/cubestack-vm-host-nncp"
+ASSUME_YES=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --generate) ACTION=generate ;;
+        --apply) ACTION=apply ;;
+        --rollback) ACTION=rollback ;;
+        --cleanup-stale) ACTION=cleanup ;;
+        --nodes) NODES_ARG="${2:?--nodes 需要值}"; shift ;;
+        --node-name) NODES_ARG="${2:?--node-name 需要值}"; shift ;;
+        --out) OUT_DIR="${2:?--out 需要值}"; shift ;;
+        --yes|-y) ASSUME_YES=1 ;;
+        *) err "未知参数: $1"; exit 1 ;;
+    esac
+    shift
+done
+[ "${ASSUME_YES}" = "1" ] && export CUBESTACK_ASSUME_YES=1
+
+HOSTS=(); HOST_IPS=(); HOST_USERS=(); NODE_NAMES=()
+P_IFACE=(); P_IP=(); P_PREFIX=(); P_GW=(); P_MAC=()
+
+k8s_node_name_for_ip() {
+    SSH "${K}" get nodes -o wide --no-headers 2>/dev/null | awk -v ip="$1" '$6==ip{print $1; exit}'
+}
+
+matches_filter() { # <node> <hostname>
+    [ -n "${NODES_ARG}" ] || return 0
+    case ",${NODES_ARG}," in *",$1,"*|*",$2,"*) return 0 ;; *) return 1 ;; esac
+}
+
+build_targets() {
+    local h ip n
+    mapfile -t _hosts < <(VM_SUPPORT_ENABLED=true vm_hosts_resolve) || exit 1
+    for h in "${_hosts[@]:-}"; do
+        [ -n "${h}" ] || continue
+        ip="$(node_ip_by_hostname "${h}")" || { err "NODES 无 ${h}"; exit 1; }
+        n="$(k8s_node_name_for_ip "${ip}")"
+        [ -n "${n}" ] || { err "无法从 InternalIP=${ip} 反查 K8s node name(${h})"; exit 1; }
+        matches_filter "${n}" "${h}" || continue
+        HOSTS+=("${h}"); HOST_IPS+=("${ip}"); HOST_USERS+=("$(ssh_user_for_ip "${ip}")"); NODE_NAMES+=("${n}")
+    done
+    [ "${#HOSTS[@]}" -gt 0 ] || { err "没有匹配的 VM 宿主(检查 VM_HOSTS/--nodes)"; exit 1; }
+}
+
+probe_node() { # <host> <ip> <user> [uplink] -> key=value lines
+    local h="$1" ip="$2" u="$3" want="${4:-auto}"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- '${want}'" <<'REMOTE'
+set -u
+want="${1:-auto}"
+route="$(ip route show default 2>/dev/null | head -1)"
+echo "route=${route}"
+echo "ndef=$(ip route show default 2>/dev/null | wc -l)"
+gw="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')"
+iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+[ "${want}" = "auto" ] || [ -z "${want}" ] || iface="${want}"
+echo "gw=${gw}"
+echo "iface=${iface}"
+if [ -n "${iface}" ]; then
+  [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
+    [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
+      [ -d "/sys/class/net/${iface}/bridge" ] && echo "iftype=bridge" || echo "iftype=ethernet"; } }
+  echo "addr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{print $4; exit}')"
+  echo "naddr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | wc -l)"
+  echo "dynamic=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | grep -c dynamic)"
+  echo "mac=$(cat "/sys/class/net/${iface}/address" 2>/dev/null || true)"
+fi
+REMOTE
+}
+
+parse_override() { # <host> <node> -> key=value lines or 1
+    local h="$1" n="$2" entry val iface addr gw
+    [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ] || return 1
+    [ -n "${VM_HOST_NET_OVERRIDES:-}" ] || return 1
+    for entry in ${VM_HOST_NET_OVERRIDES//;/ }; do
+        case "${entry}" in "$h="*|"$n="*) ;; *) continue ;; esac
+        val="${entry#*=}"
+        iface="${val%%,*}"; val="${val#*,}"
+        addr="${val%%,*}"; gw="${val#*,}"
+        printf 'gw=%s\niface=%s\naddr=%s\nnaddr=1\ndynamic=0\niftype=ethernet\n' "${gw}" "${iface}" "${addr}"
+        return 0
+    done
+    return 1
+}
+
+validate_probe() { # <host> <raw>
+    local h="$1" raw="$2" ndef iftype dynamic naddr addr route
+    ndef="$(printf '%s\n' "${raw}" | sed -n 's/^ndef=//p' | head -1)"
+    iftype="$(printf '%s\n' "${raw}" | sed -n 's/^iftype=//p' | head -1)"
+    dynamic="$(printf '%s\n' "${raw}" | sed -n 's/^dynamic=//p' | head -1)"
+    naddr="$(printf '%s\n' "${raw}" | sed -n 's/^naddr=//p' | head -1)"
+    addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
+    route="$(printf '%s\n' "${raw}" | sed -n 's/^route=//p' | head -1)"
+    [ -n "${route}" ] || { err "${h}: 无默认路由"; return 1; }
+    [ "${ndef:-0}" = "1" ] || { err "${h}: 默认路由数量=${ndef:-0}, auto 只支持一条"; return 1; }
+    [ "${iftype}" = "ethernet" ] || { err "${h}: 默认路由网卡类型=${iftype}, 需显式覆盖"; return 1; }
+    [ "${dynamic:-0}" = "0" ] || { err "${h}: 使用 DHCP, auto 只支持静态 IPv4"; return 1; }
+    [ "${naddr:-0}" = "1" ] && [ -n "${addr}" ] && printf '%s' "${addr}" | grep -Eq '^[0-9.]+/[0-9]+$' \
+        || { err "${h}: 无法探测唯一静态 IPv4(naddr=${naddr:-0}, addr=${addr:-空})"; return 1; }
+    return 0
+}
+
+write_nncp() { # <node> <raw> <out>
+    local n="$1" raw="$2" out="$3"
+    local iface gw addr ip prefix dns_block="" s
+    iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
+    gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
+    addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
+    ip="${addr%/*}"; prefix="${addr#*/}"
+    local bridge="${VM_HOST_BRIDGE:-br0}"
+    local safe; safe="$(printf '%s' "${n}" | tr '/.' '--')"
+    local name="vm-host-${safe}"
+    {
+        echo "apiVersion: nmstate.io/v1"
+        echo "kind: NodeNetworkConfigurationPolicy"
+        echo "metadata:"
+        echo "  name: ${name}"
+        echo "  labels:"
+        echo "    app.kubernetes.io/managed-by: cubestack-installer"
+        echo "    ${VM_HOST_LABEL_KEY:-cubestack.io/vm-host}: \"${VM_HOST_LABEL_VALUE:-true}\""
+        echo "  annotations:"
+        echo "    cubestack.io/vm-host-uplink: \"${iface}\""
+        echo "spec:"
+        echo "  maxUnavailable: 1"
+        echo "  nodeSelector:"
+        echo "    kubernetes.io/hostname: ${n}"
+        echo "  desiredState:"
+        if [ -n "${VM_HOST_DNS:-}" ]; then
+            echo "    dns-resolver:"
+            echo "      config:"
+            echo "        search: []"
+            echo "        server:"
+            for s in ${VM_HOST_DNS//,/ }; do echo "        - ${s}"; done
+        fi
+        echo "    interfaces:"
+        echo "    - name: ${bridge}"
+        echo "      type: linux-bridge"
+        echo "      state: up"
+        echo "      copy-mac-from: ${iface}"
+        echo "      ipv4:"
+        echo "        enabled: true"
+        echo "        dhcp: false"
+        echo "        auto-dns: false"
+        echo "        address:"
+        echo "        - ip: ${ip}"
+        echo "          prefix-length: ${prefix}"
+        echo "      ipv6:"
+        echo "        enabled: false"
+        echo "      bridge:"
+        echo "        options:"
+        echo "          stp:"
+        echo "            enabled: false"
+        echo "        port:"
+        echo "        - name: ${iface}"
+        echo "    - name: ${iface}"
+        echo "      type: ethernet"
+        echo "      state: up"
+        echo "      ipv4:"
+        echo "        enabled: false"
+        echo "        auto-dns: false"
+        echo "      ipv6:"
+        echo "        enabled: false"
+        echo "    routes:"
+        echo "      config:"
+        echo "      - destination: 0.0.0.0/0"
+        echo "        next-hop-address: ${gw}"
+        echo "        next-hop-interface: ${bridge}"
+    } > "${out}"
+    printf '%s\n' "${name}"
+}
+
+prepare() { # fills P_*; prints per-node "<node> <yaml> <name>"
+    local i raw name
+    build_targets
+    mkdir -p "${OUT_DIR}"
+    for i in "${!HOSTS[@]}"; do
+        if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
+            raw="$(parse_override "${HOSTS[$i]}" "${NODE_NAMES[$i]}")" \
+                || { err "${HOSTS[$i]}: 无匹配 VM_HOST_NET_OVERRIDES"; return 1; }
+        else
+            raw="$(probe_node "${HOSTS[$i]}" "${HOST_IPS[$i]}" "${HOST_USERS[$i]}" "${VM_HOST_UPLINK:-auto}")"
+            if ! validate_probe "${HOSTS[$i]}" "${raw}"; then
+                raw="$(parse_override "${HOSTS[$i]}" "${NODE_NAMES[$i]}")" \
+                    || { err "${HOSTS[$i]}: 拓扑不支持 auto, 且无匹配 VM_HOST_NET_OVERRIDES"; return 1; }
+            fi
+        fi
+        name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")"
+        printf '%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}"
+    done
+}
+
+wait_available() { # <nncp> <node>
+    local name="$1" node="$2"
+    SSH "${K}" wait --for=condition=Available nncp/"${name}" --timeout=10m >/dev/null 2>&1 \
+        && return 0
+    err "${node}: NNCP ${name} 10m 内未 Available"
+    return 1
+}
+
+health_check() { # <node> <ip> <bridge>
+    local node="$1" ip="$2" bridge="$3" u
+    u="$(ssh_user_for_ip "${ip}")"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "ip route show default 2>/dev/null | grep -q 'dev ${bridge}'" </dev/null \
+        || { err "${node}: 默认路由未经过 ${bridge}"; return 1; }
+    SSH "${K}" wait --for=condition=Ready node/"${node}" --timeout=60s >/dev/null 2>&1 \
+        || { err "${node}: Node 未 Ready"; return 1; }
+    [ "$(SSH "${K}" get --raw='/healthz' 2>/dev/null)" = "ok" ] \
+        || { err "${node}: API /healthz 失败"; return 1; }
+    return 0
+}
+
+backup_and_watchdog() { # <host> <ip> <user> -> prints ts
+    local ip="$2" u="$3"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- '${VM_HOST_BACKUP_DIR}' '${VM_HOST_CONFIRM_TIMEOUT:-600}'" <<'REMOTE'
+set -e
+backup_root="$1"; timeout="$2"
+ts="$(date +%Y%m%d%H%M%S)"
+dir="${backup_root}/${ts}"
+mkdir -p "$dir"
+cp -a /etc/netplan "$dir/netplan"
+ip addr > "$dir/ip-addr.txt" 2>/dev/null || true
+ip route > "$dir/ip-route.txt" 2>/dev/null || true
+nmcli con show > "$dir/nmcli-con.txt" 2>/dev/null || true
+cat > /usr/local/sbin/cubestack-vmhost-rollback <<SH
+#!/bin/bash
+set -e
+ts="\$1"
+cp -a "${backup_root}/\${ts}/netplan/." /etc/netplan/
+netplan generate && netplan apply
+SH
+chmod 0755 /usr/local/sbin/cubestack-vmhost-rollback
+systemd-run --on-active="${timeout}" --unit=cubestack-vmhost-rollback \
+    /usr/local/sbin/cubestack-vmhost-rollback "$ts" >/dev/null
+echo "$ts"
+REMOTE
+}
+
+cancel_watchdog() { # <ip> <user>
+    local ip="$1" u="$2"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true; systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true" </dev/null || true
+}
+
+do_generate() {
+    local line rows
+    rows="$(prepare)" || exit 1
+    while IFS=$'\t' read -r node yaml name; do
+        [ -n "${node}" ] || continue
+        say "生成 ${node}: ${yaml}(NNCP ${name})"
+    done <<< "${rows}"
+}
+
+do_apply() {
+    local line node yaml name ts rows
+    local -a arr=()
+    rows="$(prepare)" || exit 1
+    while IFS= read -r line; do [ -n "${line}" ] && arr+=("${line}"); done <<< "${rows}"
+    [ "${VM_HOST_NETWORK_APPLY:-true}" = "true" ] || {
+        warn "VM_HOST_NETWORK_APPLY=false: 只生成, 不 apply"
+        for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name <<<"${line}"; say "生成 ${node}: ${yaml}"; done
+        return 0
+    }
+    confirm_yes_no "将逐台把 VM 宿主的默认路由迁移到 ${VM_HOST_BRIDGE:-br0}, 可能短暂断网" 0 || return 1
+    for line in "${arr[@]}"; do
+        IFS=$'\t' read -r node yaml name <<<"${line}"
+        say "应用 ${node}: ${name} ..."
+        local idx=-1 i
+        for i in "${!NODE_NAMES[@]}"; do [ "${NODE_NAMES[$i]}" = "${node}" ] && { idx=$i; break; }; done
+        [ "${idx}" -ge 0 ] || { err "内部错误: 找不到 ${node} 的 SSH 信息"; return 1; }
+        ts="$(backup_and_watchdog "${HOSTS[$idx]}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}")" \
+            || { err "${node}: 备份/看门狗创建失败"; return 1; }
+        SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
+        if wait_available "${name}" "${node}" && health_check "${node}" "${HOST_IPS[$idx]}" "${VM_HOST_BRIDGE:-br0}"; then
+            cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}"
+            ok "${node}: NNCP Available, 节点健康检查通过"
+        else
+            err "${node}: 应用失败, 执行节点侧回滚"
+            SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1 || true
+            ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$idx]}@${HOST_IPS[$idx]}" \
+                "bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null || true
+            return 1
+        fi
+    done
+}
+
+do_rollback() {
+    local line node yaml name i idx ts
+    build_targets
+    confirm_yes_no "将删除 NNCP 并用最近备份恢复网络; 这是第二次断网操作" 0 || return 1
+    for i in "${!NODE_NAMES[@]}"; do
+        node="${NODE_NAMES[$i]}"
+        SSH "${K}" delete nncp "vm-host-$(printf '%s' "${node}" | tr '/.' '--')" --ignore-not-found=true >/dev/null 2>&1 || true
+        ts="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
+            "ls -1dt '${VM_HOST_BACKUP_DIR}'/* 2>/dev/null | head -1 | xargs -r basename" </dev/null || true)"
+        [ -n "${ts}" ] || { warn "${node}: 无备份目录, 跳过节点侧恢复"; continue; }
+        ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
+            "bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null \
+            || { err "${node}: 备份恢复失败"; return 1; }
+        ok "${node}: 已恢复备份 ${ts}"
+    done
+}
+
+do_cleanup() {
+    local name expected
+    expected=" $(printf '%s ' "${NODE_NAMES[@]:-}") "
+    while IFS= read -r name; do
+        [ -n "${name}" ] || continue
+        case "${expected}" in *" ${name} "*) continue ;; esac
+        say "清理失效 NNCP: ${name}"
+        [ "${ASSUME_YES}" = "1" ] || confirm_yes_no "删除 ${name}?" 0 || continue
+        SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1 || true
+    done < <(SSH "${K}" get nncp -l app.kubernetes.io/managed-by=cubestack-installer --no-headers 2>/dev/null \
+             | awk '$2=="NoMatchingNode" || $3=="NoMatchingNode" {print $1}')
+}
+
+case "${ACTION}" in
+    generate) do_generate ;;
+    apply) do_apply ;;
+    rollback) do_rollback ;;
+    cleanup) do_cleanup ;;
+esac

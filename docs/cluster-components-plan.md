@@ -32,7 +32,7 @@
 |---|---|---|---|---|---|---|---|---|
 | 1 | Keycloak 统一认证 | 部署Keycloak服务,实现集群统一身份认证、用户权限管控,支持统一登录鉴权;兼容P1兜底认证方案平滑过渡 | 0% | 未开始 | - |  |  | `modules/03_addon/09_keycloak.sh` / `KEYCLOAK_ENABLED` |
 | 2 | Kueue 队列治理(DEV-29) | 部署Kueue组件,配置任务队列规则、资源配额与调度策略,实现集群任务排队、资源抢占管控、算力资源合理分配 | 0% | 未开始 | - |  |  | `modules/03_addon/10_kueue.sh` / `KUEUE_ENABLED` |
-| 3 | KubeVirt 虚拟机能力(DEV-35) | 部署KubeVirt虚拟化组件,完善集群虚拟化适配,支持虚拟机创建、启动、启停、管理,补齐集群VM形态业务交付能力 | 0% | 未开始 | - |  |  | `modules/03_addon/11_kubevirt.sh` / `KUBEVIRT_ENABLED` |
+| 3 | KubeVirt 虚拟机能力(DEV-35) | KubeVirt/CDI/VM 生命周期由 cubestack-operator 组件交付; installer 负责 CNAO(linuxBridge)、nmstate/NNCP、VM 宿主 label | 进行中 | CNAO/nmstate/NNCP 已实现 | - |  |  | `modules/03_addon/18_cnao.sh` / `19_nmstate.sh` / `20_vm_support.sh` / `VM_SUPPORT_ENABLED` |
 | 4 | Ceph 备份与恢复(DR,独立 Epic) | Ceph 集群数据保护与灾难恢复: 备份三件套(CR + rook-ceph-mon secret + mon store)自动留存, k8s/ceph 重装后经 `CEPH_PRE_CLEANUP_EXISTING=false` 自动认领恢复旧 OSD 数据, 恢复后集群 fsid 不变、OSD/池/数据完整, 集群内 registry 继续使用恢复的 ceph-block 后端 | 60% | 进行中 | 备份链路已实现并验证(三件套落盘); 恢复链路已实现(restore-secret + restore-monstore --force), 但**整链端到端验证未完成**: mon store 恢复存在 monmap 旧地址与新调度不一致问题(mon-c 自杀), 需 `ceph-monstore-tool rebuild` 同步 monmap 后重验证(见 `docs/ceph-backup-restore.md`) |  |  | `tools/k8s/ceph-backup.sh`(save/restore-secret/restore-monstore) + `modules/03_addon/02_ceph.sh` 认领分支 + `CEPH_PRE_CLEANUP_EXISTING=false` |
 
 **P2阶段特性说明:**
@@ -77,7 +77,7 @@
 | P1-7 | Ceph CSI | `03_addon/03_ceph_csi.sh` | `CEPH_CSI_ENABLED` | ✅ 已完成(RBD/cephfs/rgw 三存储卷实测读写) |
 | P2-1 | Keycloak 统一认证 | `03_addon/08_keycloak.sh` | `KEYCLOAK_ENABLED` | 🧩 伪代码占位 |
 | P2-2 | Kueue 队列治理 | `03_addon/09_kueue.sh` | `KUEUE_ENABLED` | 🧩 伪代码占位 |
-| P2-3 | KubeVirt 虚拟机能力 | `03_addon/10_kubevirt.sh` | `KUBEVIRT_ENABLED` | 🧩 伪代码占位 |
+| P2-3 | KubeVirt 虚拟机能力 | `03_addon/18_cnao.sh` / `19_nmstate.sh` / `20_vm_support.sh` | `VM_SUPPORT_ENABLED` | 🚧 CNAO/nmstate/NNCP 已实现; KubeVirt 由 operator 交付 |
 | P2-4 | Ceph 备份与恢复(DR,独立 Epic) | `tools/k8s/ceph-backup.sh`(save/restore-secret/restore-monstore)+ `03_addon/02_ceph.sh` 认领分支 | `CEPH_PRE_CLEANUP_EXISTING=false` | 🚧 备份已验证, 恢复待整链端到端验证(monmap rebuild 待实现; 见 `docs/ceph-backup-restore.md`) |
 | P3-1 | Lustre CSI | `03_addon/11_lustre_csi.sh` | `LUSTRE_CSI_ENABLED` | 🧩 伪代码占位 |
 

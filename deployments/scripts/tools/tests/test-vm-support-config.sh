@@ -1,0 +1,76 @@
+#!/bin/bash
+# test-vm-support-config.sh — VM 支持开关与节点选择校验(纯离线)
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+DEPLOY="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
+LIB="${REPO_ROOT}/deployments/scripts/lib-common.sh"
+TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
+fail=0
+chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$3] 实际[$2]"; fail=1; fi; }
+chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
+plan_has() { printf '%s\n' "$2" | sed -n 's/^.*本次执行模块: //p' | tr ' ' '\n' | grep -qx "$1"; }
+
+CONF="${TMP}/cluster.conf"
+cat > "${CONF}" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD="dummy"
+CEPH_MODE=none
+METAX_GPU_ENABLED=false
+NVIDIA_GPU_OPERATOR_ENABLED=false
+T_HEAD_PPU_ENABLED=false
+MULTUS_ENABLED=true
+NETSHOOT_ENABLED=false
+EOF
+run() { CLUSTER_CONF="${CONF}" bash "${DEPLOY}" "$@" 2>&1; }
+
+echo "== ① 默认关闭 =="
+out="$(run --list)"
+for m in cnao nmstate vm_support; do
+    if plan_has "$m" "$out"; then echo "  FAIL 默认计划不应含 $m"; fail=1; else echo "  ok  默认计划不含 $m"; fi
+done
+chk_contains "verbose 可见开关" "VM_SUPPORT_ENABLED" "$(run --list-steps --verbose)"
+
+echo "== ② 打开开关 =="
+cat >> "${CONF}" <<'EOF'
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+EOF
+out="$(run --list)"
+for m in cnao nmstate vm_support; do
+    if plan_has "$m" "$out"; then echo "  ok  计划含 $m"; else echo "  FAIL 计划缺 $m"; fail=1; fi
+done
+
+echo "== ③ vm_hosts_resolve 校验 =="
+resolve() {
+    CLUSTER_CONF="${CONF}" LOG_VERBOSE=0 bash -c 'source "$1"; load_config; vm_hosts_resolve' _ "${LIB}" 2>&1
+}
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS="nope"/' "${CONF}"
+out="$(resolve)"; rc=$?
+chk "未知节点退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示未知节点" "VM_HOSTS 含未知节点" "${out}"
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS=""/' "${CONF}"
+out="$(resolve)"; rc=$?
+chk "空列表退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示列表为空" "VM_HOSTS 为空" "${out}"
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS="m1"/' "${CONF}"
+out="$(resolve)"; rc=$?
+chk "control-plane 退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示 control-plane" "control-plane" "${out}"
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS="w1"/' "${CONF}"
+out="$(resolve)"; rc=$?
+chk "worker 解析退出 0" "${rc}" "0"
+chk "worker 解析结果" "$(printf '%s' "${out}" | tr -d '\n')" "w1"
+
+echo "== ④ CNAO merged manifest / module / pin =="
+CNAO_MAN="${REPO_ROOT}/deployments/cubestack-addon/cnao/cnao.yaml"
+CNAO_MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/18_cnao.sh"
+[ -f "${CNAO_MAN}" ] && echo "  ok  merged cnao.yaml" || { echo "  FAIL missing ${CNAO_MAN}"; fail=1; }
+chk_contains "CNAO CRD" "networkaddonsconfigs.networkaddonsoperator.network.kubevirt.io" "$(cat "${CNAO_MAN}" 2>/dev/null)"
+chk_contains "CNAO operator image" "cluster-network-addons-operator:v0.103.0" "$(cat "${CNAO_MAN}" 2>/dev/null)"
+chk_contains "module uses merged manifest" "cnao.yaml" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "module linuxBridge" "linuxBridge: {}" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "module checks Multus" "kube-multus-ds" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "base CNAO pin" "cluster-network-addons-operator" "$(cat "${REPO_ROOT}/versions/base.yaml")"
+chk_contains "base bridge marker pin" "bridge-marker" "$(cat "${REPO_ROOT}/versions/base.yaml")"
+
+exit "${fail}"

@@ -1,0 +1,127 @@
+#!/bin/bash
+# ============================================================
+# TOOL: vm-host-preflight (read-only)
+# DESC: 只读检查 VM 宿主的 OS 前置: KVM/嵌套/NetworkManager/网卡拓扑/包。
+#       不安装任何包、不改网络。OS 包由 OS 团队/手动包负责。
+# 用法: vm-host-preflight.sh [--check]
+# 退出: 0=可继续(含 warn); 1=存在 fail
+# ============================================================
+set -euo pipefail
+TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${TOOL_DIR}/../../../.." && pwd)"
+# shellcheck source=../../lib-common.sh
+source "${REPO_ROOT}/deployments/scripts/lib-common.sh"
+load_config
+init_remote_kubectl || exit 1
+
+case "${1:-}" in --check|"") ;; *) err "未知参数: $1"; exit 1 ;; esac
+
+mapfile -t HOSTS < <(vm_hosts_resolve) || exit 1
+[ "${#HOSTS[@]}" -gt 0 ] || { err "VM_HOSTS 未选出任何节点"; exit 1; }
+
+FAILED=0
+ROWS=()
+_add() { ROWS+=("$1|$2|$3|$4"); if [ "$3" = "fail" ]; then FAILED=1; fi; return 0; }
+
+for h in "${HOSTS[@]}"; do
+    ip="$(node_ip_by_hostname "${h}")" || { _add "$h" ssh fail "NODES 无该 hostname"; continue; }
+    u="$(ssh_user_for_ip "${ip}")"
+    out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" 'bash -s' <<'REMOTE' 2>/dev/null || true
+set -u
+. /etc/os-release 2>/dev/null || true
+echo "os=${VERSION_ID:-unknown}"
+flags="$(awk -F: '/^flags/{print $2; exit}' /proc/cpuinfo)"
+if echo "${flags}" | grep -qw vmx; then echo "virt=intel"
+elif echo "${flags}" | grep -qw svm; then echo "virt=amd"
+else echo "virt=none"; fi
+[ -e /dev/kvm ] && echo "kvm=yes" || echo "kvm=no"
+if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --quiet; then echo "vmt=vm"; else echo "vmt=bare"; fi
+if grep -qw vmx /proc/cpuinfo 2>/dev/null; then
+  echo "nested=$(cat /sys/module/kvm_intel/parameters/nested 2>/dev/null || echo unknown)"
+elif grep -qw svm /proc/cpuinfo 2>/dev/null; then
+  echo "nested=$(cat /sys/module/kvm_amd/parameters/nested 2>/dev/null || echo unknown)"
+else
+  echo "nested=unknown"
+fi
+if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then echo "nm=active"
+elif dpkg -s network-manager >/dev/null 2>&1; then echo "nm=installed-inactive"
+else echo "nm=absent"; fi
+if command -v virsh >/dev/null 2>&1 || dpkg -s libvirt-daemon-system >/dev/null 2>&1; then echo "libvirt=present"; else echo "libvirt=absent"; fi
+if command -v qemu-kvm >/dev/null 2>&1 || dpkg -s qemu-kvm >/dev/null 2>&1; then echo "qemu=present"; else echo "qemu=absent"; fi
+route="$(ip route show default 2>/dev/null | head -1)"
+echo "route=${route}"
+echo "ndef=$(ip route show default 2>/dev/null | wc -l)"
+iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+echo "iface=${iface}"
+if [ -n "${iface}" ]; then
+  [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
+    [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
+      [ -d "/sys/class/net/${iface}/bridge" ] && echo "iftype=bridge" || echo "iftype=ethernet"; } }
+  echo "addr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{print $4; exit}')"
+  echo "naddr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | wc -l)"
+  echo "dynamic=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | grep -c dynamic)"
+  if command -v nmcli >/dev/null 2>&1; then
+    echo "nm_iface=$(nmcli -t -f DEVICE,STATE device status 2>/dev/null | awk -F: -v i="${iface}" '$1==i{print $2; exit}')"
+  fi
+fi
+echo "cgroup=$(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
+REMOTE
+)"
+    get() { printf '%s\n' "${out}" | sed -n "s/^$1=//p" | head -1; }
+    os="$(get os)"; virt="$(get virt)"; kvm="$(get kvm)"; vmt="$(get vmt)"; nested="$(get nested)"
+    nm="$(get nm)"; libvirt="$(get libvirt)"; qemu="$(get qemu)"
+    route="$(get route)"; iface="$(get iface)"; iftype="$(get iftype)"; addr="$(get addr)"
+    naddr="$(get naddr)"; dynamic="$(get dynamic)"; ndef="$(get ndef)"; cgroup="$(get cgroup)"
+    nm_iface="$(get nm_iface)"
+
+    case "${os}" in
+        22.04|24.04) _add "$h" os ok "${os}" ;;
+        unknown|"") _add "$h" os warn "无法读取 /etc/os-release" ;;
+        *) _add "$h" os warn "${os}(当前支持矩阵为 22.04/24.04)" ;;
+    esac
+    [ "${libvirt}" = "absent" ] && _add "$h" libvirt ok "absent" \
+        || _add "$h" libvirt warn "检测到 libvirt; KubeVirt 不需要宿主 libvirt, 建议移除/停用"
+    [ "${qemu}" = "absent" ] && _add "$h" qemu ok "absent" \
+        || _add "$h" qemu warn "检测到 qemu-kvm; KubeVirt 由 virt-launcher 自带 qemu, 建议移除"
+    [ "${virt}" = "none" ] && _add "$h" virtualization fail "CPU 无 vmx/svm: BIOS 未开虚拟化, 或节点是未开启 nested 的 VM" \
+        || _add "$h" virtualization ok "${virt}"
+    [ "${kvm}" = "yes" ] && _add "$h" kvm ok "/dev/kvm" || _add "$h" kvm fail "/dev/kvm 不存在"
+    if [ "${vmt}" = "vm" ] && [ "${virt}" != "none" ]; then
+        case "${nested}" in Y|1) _add "$h" nested ok "${nested}" ;;
+            *) _add "$h" nested fail "节点是 VM 且 nested=${nested}: 必须在宿主机开启 nested KVM" ;; esac
+    elif [ "${vmt}" = "vm" ]; then
+        _add "$h" nested fail "节点是 VM 但 CPU 未暴露 vmx/svm: 宿主机需 nested=1 且 CPU host-passthrough"
+    else
+        _add "$h" nested ok "bare-metal(不要求 nested)"
+    fi
+    if [ "${nm}" = "active" ]; then
+        _add "$h" networkmanager ok active
+    else
+        _add "$h" networkmanager fail "${nm}: 需要 OS 团队/手动包安装并启动 NetworkManager(installer 不装 OS 包)"
+    fi
+    case "${nm_iface}" in
+        *unmanaged*) _add "$h" netplan fail "${iface} 由 NM 标记 unmanaged; netplan renderer 需切到 NetworkManager(OS 团队负责)" ;;
+        "") : ;;
+        *) _add "$h" netplan ok "${iface}=${nm_iface}" ;;
+    esac
+    [ -n "${route}" ] && _add "$h" route ok "${route}" || _add "$h" route fail "无默认路由"
+    if [ "${ndef:-0}" != "1" ]; then
+        _add "$h" uplink fail "默认路由数量=${ndef:-0}; auto 模式只支持恰好一条, 请用 VM_HOST_NET_OVERRIDES"
+    elif [ "${iftype}" != "ethernet" ]; then
+        _add "$h" uplink fail "默认路由网卡 ${iface} 是 ${iftype}; 不支持自动迁移, 请用 VM_HOST_NET_OVERRIDES"
+    elif [ "${dynamic:-0}" != "0" ]; then
+        _add "$h" uplink fail "${iface} 使用 DHCP; auto 模式只支持静态 IPv4"
+    elif [ "${naddr:-0}" != "1" ] || [ -z "${addr}" ] || ! printf '%s' "${addr}" | grep -Eq '^[0-9.]+/[0-9]+$'; then
+        _add "$h" uplink fail "无法探测唯一静态 IPv4(数量=${naddr:-0}, 当前: ${addr:-空}); 请显式覆盖"
+    else
+        _add "$h" uplink ok "${iface} ${addr}"
+    fi
+    case "${cgroup}" in cgroup2fs) _add "$h" cgroup ok v2 ;; *) _add "$h" cgroup warn "${cgroup}(建议 cgroup v2)" ;; esac
+done
+
+for r in "${ROWS[@]}"; do
+    IFS='|' read -r h c s d <<<"${r}"
+    printf '%-18s %-16s %-5s %s\n' "${h}" "${c}" "${s}" "${d}"
+done
+[ "${FAILED}" = "0" ] || { err "VM 宿主预检存在 fail 项; 修复后重跑(本工具不会安装 OS 包)"; exit 1; }
+ok "VM 宿主预检通过(只读; OS 包由 OS 团队负责)"

@@ -1,0 +1,61 @@
+#!/bin/bash
+# test-vm-host-nncp.sh — NNCP 生成字段/拓扑校验(纯离线, 假 ssh)
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+TOOL="${REPO_ROOT}/deployments/scripts/tools/k8s/vm-host-nncp.sh"
+TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
+fail=0
+chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
+
+mkdir -p "${TMP}/bin"
+cat > "${TMP}/bin/ssh" <<'FAKE'
+#!/bin/bash
+case "$*" in
+  *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
+  *"bash -s"*)
+    cat >/dev/null 2>&1 || true
+    cat <<'OUT'
+route=default via 192.0.2.1 dev ens3 proto static
+ndef=1
+gw=192.0.2.1
+iface=ens3
+iftype=ethernet
+addr=192.0.2.2/24
+naddr=1
+dynamic=0
+mac=02:00:00:00:00:02
+OUT
+    ;;
+  *) echo "ok" ;;
+esac
+FAKE
+chmod +x "${TMP}/bin/ssh"
+cat > "${TMP}/cluster.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD=dummy
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+VM_HOST_BRIDGE=br0
+LOG_VERBOSE=0
+EOF
+PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out" >/dev/null 2>&1
+y="${TMP}/out/w1.yaml"
+[ -f "${y}" ] && echo "  ok  生成文件" || { echo "  FAIL 未生成 ${y}"; exit 1; }
+body="$(cat "${y}")"
+chk_contains "NNCP 名" "name: vm-host-w1" "${body}"
+chk_contains "maxUnavailable=1" "maxUnavailable: 1" "${body}"
+chk_contains "nodeSelector" "kubernetes.io/hostname: w1" "${body}"
+chk_contains "br0" "name: br0" "${body}"
+chk_contains "copy-mac-from" "copy-mac-from: ens3" "${body}"
+chk_contains "IP" "ip: 192.0.2.2" "${body}"
+chk_contains "prefix" "prefix-length: 24" "${body}"
+chk_contains "gateway" "next-hop-address: 192.0.2.1" "${body}"
+chk_contains "uplink" "name: ens3" "${body}"
+if grep -qE 'last-applied-configuration|webhook-mutating-timestamp|resourceVersion|uid:' "${y}"; then
+    echo "  FAIL 生成物含运行时字段"; fail=1
+else
+    echo "  ok  无运行时字段"
+fi
+
+exit "${fail}"

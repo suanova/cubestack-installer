@@ -107,8 +107,12 @@ deployments/scripts/
 │       ├── 08_nvidia_gpu.sh   #    NVIDIA GPU Operator(NVIDIA_GPU_OPERATOR_ENABLED)
 │       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)
-│       ├── 13_kubevirt.sh     #    KubeVirt 虚拟机能力(P2-3 DEV-35, KUBEVIRT_ENABLED)
+│       ├── 13_kubevirt.sh     #    [已弃用] KubeVirt 由 cubestack-operator 组件交付
 │       ├── 14_lustre_csi.sh   #    Lustre CSI(P3-1 DEV-26, LUSTRE_CSI_ENABLED)
+│       ├── 18_cnao.sh         #    CNAO linuxBridge(cnv-bridge + bridge-marker; VM_SUPPORT_ENABLED)
+│       ├── 19_nmstate.sh      #    kubernetes-nmstate(operator/handler; VM_SUPPORT_ENABLED)
+│       ├── 20_vm_support.sh   #    VM 宿主 label + NNCP(OS 预检; VM_SUPPORT_ENABLED)
+│       ├── 31_verify_vm_support.sh # VM 支持端到端验证(--steps verify_vm_support)
 │       └── 2x_verify_*.sh     #    端到端验证(verify_metallb / verify_registry_storage / verify_metax_gpu
 │                              #    / verify_ceph 等; --steps verify 全跑)
 ├── tools/                     # ★ 工具脚本(模块的底层实现, 按领域分目录)
