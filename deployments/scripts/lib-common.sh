@@ -1352,6 +1352,7 @@ load_config() {
         METAX_PKG_DIR="${METAX_OFFLINE_DIR}"
         CUBESTACK_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/cubestack-operator"
         MULTUS_SAVE_DIR="${OFFLINE_FILES_ROOT}/multus"
+        VM_SUPPORT_SAVE_DIR="${OFFLINE_FILES_ROOT}/vm-support"
         NVIDIA_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/nvidia-gpu-operator"
         RDMA_SAVE_DIR="${OFFLINE_FILES_ROOT}/rdma"
         NETSHOOT_SAVE_DIR="${OFFLINE_FILES_ROOT}/netshoot"
@@ -1360,6 +1361,7 @@ load_config() {
         CEPH_IMAGE_DIR="${OFFLINE_FILES_ROOT}/kubespray/${KUBESPRAY_VERSION}/images"
         export CUBESTACK_RELEASE_ROOT METAX_OFFLINE_DIR METAX_PKG_DIR \
                CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR \
+               VM_SUPPORT_SAVE_DIR \
                NVIDIA_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
                NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR \
                MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
@@ -2779,6 +2781,35 @@ ceph_storage_hosts() {
         fi
     done
     return 0
+}
+
+# ---------------- VM 宿主选择(唯一实现) ----------------
+# 输出: 规范化 hostname，每行一个。失败返回非 0 并 err 说明。
+# VM_SUPPORT_ENABLED=false 时直接返回 0(空输出)，便于模块在开关关闭时 no-op。
+vm_hosts_resolve() {
+    local _h _line _hit _role _seen=" "
+    [ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || return 0
+    [ -n "${VM_HOSTS:-}" ] || { err "VM_SUPPORT_ENABLED=true 但 VM_HOSTS 为空; 请显式选择 VM 宿主(hostname 或 IP, 逗号分隔)"; return 1; }
+    for _h in ${VM_HOSTS//,/ }; do
+        [ -n "${_h}" ] || continue
+        _hit=""; _role=""
+        for _line in "${NODES[@]:-}"; do
+            [ -z "${_line}" ] && continue
+            node_parse "${_line}"
+            if [ "${NODE_HOSTNAME}" = "${_h}" ] || [ "${NODE_IP}" = "${_h}" ]; then
+                _hit="${NODE_HOSTNAME}"; _role="${NODE_ROLE}"; break
+            fi
+        done
+        [ -n "${_hit}" ] || { err "VM_HOSTS 含未知节点: ${_h}(只写 hostname 或 IP, 不要写角色前缀)"; return 1; }
+        if [ "${_role}" = "master" ] && [ "${VM_HOST_ALLOW_CONTROL_PLANE:-false}" != "true" ]; then
+            err "VM_HOSTS 含 control-plane 节点 ${_hit}; 默认禁止(会迁移 API/etcd 网络)"
+            err "  确认要选 master 时显式设置 VM_HOST_ALLOW_CONTROL_PLANE=true"
+            return 1
+        fi
+        case "${_seen}" in *" ${_hit} "*) continue ;; esac
+        _seen="${_seen}${_hit} "
+        printf '%s\n' "${_hit}"
+    done
 }
 
 # 规范化 Ceph 磁盘设备名: 兼容裸名(nvme0n1)、/dev/ 前缀、尾部斜杠(/dev/nvme0n1/)。

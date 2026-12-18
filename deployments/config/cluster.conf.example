@@ -109,6 +109,18 @@ NFD_NAMESPACE="${NFD_NAMESPACE:-nfd-operator}"          # NFD 命名空间(2026-
 LUSTRE_CSI_ENABLED="${LUSTRE_CSI_ENABLED:-false}"       # Lustre CSI(占位; 见 4.5)
 RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插件(见 4.8)
 T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU 设备插件(默认启用, 2026-12-08 用户口径; --enable t_head_ppu; 见 4.8c)
+# ---- 虚拟机支持(默认关; OS 包由 OS 团队/手动包负责, installer 只做 K8s 前置) ----
+VM_SUPPORT_ENABLED="${VM_SUPPORT_ENABLED:-false}"
+CNAO_ENABLED="${CNAO_ENABLED:-${VM_SUPPORT_ENABLED}}"
+NMSTATE_ENABLED="${NMSTATE_ENABLED:-${VM_SUPPORT_ENABLED}}"
+# 默认离线(offline); 在线安装显式设 online, 可选 VM_SUPPORT_ONLINE_IMAGE_BASE=upstream 直连上游。
+VM_SUPPORT_DEPLOY_MODE="${VM_SUPPORT_DEPLOY_MODE:-offline}"
+# KUBEVIRT_ENABLED 已弃用: KubeVirt 由 cubestack-operator 组件交付, 仅保留旧配置兼容。
+KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"
+# VM_HOSTS="worker01,worker02"        # 必填(hostname 或 IP); 默认拒绝 master
+# VM_HOST_BRIDGE="br0"                # 所有 VM 宿主必须同名网桥(NAD 是集群级)
+# VM_HOST_DNS=""                      # 空=不改节点 DNS
+# CNAO_VERSION / NMSTATE_VERSION 默认使用实测组合, 见 cluster.defaults.conf §4.5
 # 仅官方 ACK 镜像方案(registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin);
 # 自研 device-plugin 已移出 installer 单独测试。细节见 cluster.defaults.conf §4.8c 与 docs/t-head-ppu.md。
 # PPU Prometheus exporter(官方 ACK gpu-prometheus-exporter-ppu; DS 端口 9400, 指标含 8 卡

@@ -31,6 +31,11 @@ env:
   METAX_MACA_TAG: 3.9.1.2-ubuntu24.04-amd64
   METRICS_SERVER_VERSION: v0.9.1
   MULTUS_IMAGE_TAG: v4.2.2-thick
+  # VM support (CNAO linuxBridge + kubernetes-nmstate); verified against a live cluster.
+  CNAO_VERSION: v0.103.0
+  CNAO_CNI_DEFAULT_PLUGINS_TAG: v1.5.1
+  CNAO_BRIDGE_MARKER_TAG: 0.13.0
+  NMSTATE_VERSION: v0.87.0
   NFD_VERSION: 0.20.1
   NVIDIA_GPU_DRIVER_BRANCH: '595'
   NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL: 5.15.0-186-generic
@@ -319,6 +324,39 @@ images:
   version: ${MULTUS_IMAGE_TAG}
   dest: offline-files/multus
   tar: ghcr.io_k8snetworkplumbingwg_multus-cni_${MULTUS_IMAGE_TAG}.tar
+# VM support images (CNAO linuxBridge + nmstate). source_ref + digest is used
+# until container-image-mirror publishes catalog entries for these repositories;
+# the Harbor mirror path must exist for materialize/offline-sync.
+- key: vm-support:quay.io/kubevirt/cluster-network-addons-operator
+  source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/cluster-network-addons-operator
+  version: ${CNAO_VERSION}
+  digest: sha256:aa4807c1635af19091804e01ce4512e6c3dd1b8b408f92f0ac1c7a2c5a8a80a6
+  dest: offline-files/vm-support
+  tar: quay.io_kubevirt_cluster-network-addons-operator_${CNAO_VERSION}.tar
+- key: vm-support:quay.io/kubevirt/cni-default-plugins
+  source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/cni-default-plugins
+  version: ${CNAO_CNI_DEFAULT_PLUGINS_TAG}
+  digest: sha256:976a24392c2a096c38c2663d234b2d3131f5c24558889196d30b9ac1b6716788
+  dest: offline-files/vm-support
+  tar: quay.io_kubevirt_cni-default-plugins_${CNAO_CNI_DEFAULT_PLUGINS_TAG}.tar
+- key: vm-support:quay.io/kubevirt/bridge-marker
+  source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/bridge-marker
+  version: ${CNAO_BRIDGE_MARKER_TAG}
+  digest: sha256:f9611ec10bb4aec44b0ec19f9b9d748a36255c089a1f59bc76e5fc37acc0fed2
+  dest: offline-files/vm-support
+  tar: quay.io_kubevirt_bridge-marker_${CNAO_BRIDGE_MARKER_TAG}.tar
+- key: vm-support:quay.io/nmstate/kubernetes-nmstate-operator
+  source_ref: harbor.isuanova.com/mirrors/quay.io/nmstate/kubernetes-nmstate-operator
+  version: ${NMSTATE_VERSION}
+  digest: sha256:4dce694f01ea9e80caccd9c85638050013aa67580c0e7290cd485b20fe0f5142
+  dest: offline-files/vm-support
+  tar: quay.io_nmstate_kubernetes-nmstate-operator_${NMSTATE_VERSION}.tar
+- key: vm-support:quay.io/nmstate/kubernetes-nmstate-handler
+  source_ref: harbor.isuanova.com/mirrors/quay.io/nmstate/kubernetes-nmstate-handler
+  version: ${NMSTATE_VERSION}
+  digest: sha256:2ddb7fdee22b91bc64f631eb3389bf8877e209355438d1abe51a90fc52604566
+  dest: offline-files/vm-support
+  tar: quay.io_nmstate_kubernetes-nmstate-handler_${NMSTATE_VERSION}.tar
 - key: rdma:ghcr.io/mellanox/k8s-rdma-shared-dev-plugin
   catalog_id: gpu/rdma-shared-dev-plugin
   version: ${RDMA_IMAGE_TAG}

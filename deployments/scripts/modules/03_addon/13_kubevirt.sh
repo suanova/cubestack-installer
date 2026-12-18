@@ -1,18 +1,15 @@
 #!/bin/bash
 # ============================================================
 # MODULE: kubevirt
-# DESC: KubeVirt 虚拟机能力(VM 形态业务交付, P2 能力增强)
+# DESC: [DEPRECATED shim] KubeVirt 已由 cubestack-operator 的 kubevirt 组件交付, 本模块不再安装任何资源。
 # PHASE: addon
 # DEFAULT: 0
-# REPEAT: 0
+# REPEAT: 1
 # TOGGLE: KUBEVIRT_ENABLED
-# REQUIRES: k8s_deploy k8s_registry
 # 说明:
-#   【P2-3 规划模块·伪代码占位(DEV-35)】KubeVirt:
-#   · 部署 KubeVirt 虚拟化组件, 完善集群虚拟化适配
-#   · 支持虚拟机创建、启动、启停、管理, 补齐 VM 形态业务交付
-#   · 接入方法: 将下方 STEPS 伪代码替换为真实命令, 或 ADDON_STUB_EXEC=1 试执行
-# 数据源: cluster.conf (KUBEVIRT_ENABLED / NODES)
+#   · 真正的 KubeVirt 由版本树 cubestack-operator 组件管理(25-kubevirt.yaml)。
+#   · 本模块保留仅为旧配置兼容; 不会 apply 任何 KubeVirt manifest。
+#   · 启用 VM 支持请用 VM_SUPPORT_ENABLED=true(CNAO/nmstate/VM 宿主) + operator CR 联动。
 # ============================================================
 set -euo pipefail
 
@@ -20,19 +17,7 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-if [ "${KUBEVIRT_ENABLED:-false}" != "true" ]; then
-    say "跳过 KubeVirt(配置 KUBEVIRT_ENABLED=true 可启用)"
-    exit 0
-fi
-
-init_remote_kubectl || exit 1
-
-# ── 伪代码步骤(占位): 替换为真实实现 ──
-KUBEVIRT_STEPS=(
-  "部署 KubeVirt operator(离线 manifest)|${SSH_CMD} \"${K} apply -f /opt/cubestack/addons/kubevirt-operator.yaml 2>/dev/null || true\""
-  "创建 KubeVirt CR(启用虚拟化)|${SSH_CMD} \"${K} apply -f /opt/cubestack/addons/kubevirt-cr.yaml 2>/dev/null || true\""
-  "等待 virt-controller/virt-api 就绪|${SSH_CMD} \"${K} -n kubevirt rollout status deploy/virt-controller --timeout=5m 2>/dev/null || true\""
-  "创建测试虚拟机(VM CR)|${SSH_CMD} \"${K} apply -f /opt/cubestack/addons/kubevirt-smoke-vm.yaml 2>/dev/null || true\""
-  "验证虚拟机创建/启动|${SSH_CMD} \"${K} get vmi -o wide 2>/dev/null || true\""
-)
-addon_stub "kubevirt" KUBEVIRT_STEPS
+warn "13_kubevirt.sh 已弃用: KubeVirt 由 cubestack-operator 组件管理"
+warn "  正确方式: VM_SUPPORT_ENABLED=true 时自动启用 kubevirt/cdi; 或 kubectl patch csc 改 spec.components.kubevirt.enabled"
+warn "  本模块不执行任何安装/卸载, 直接退出"
+exit 0

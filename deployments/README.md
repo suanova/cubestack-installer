@@ -61,8 +61,9 @@
 | P1-6/7 | Ceph 存储集群 + Ceph CSI(RBD/RGW/CephFS) | `CEPH_ENABLED` / `CEPH_CSI_ENABLED` | `03_addon/06_ceph.sh` / `07_ceph_csi.sh` |
 | P2-1 | Keycloak 统一认证 | `KEYCLOAK_ENABLED` | `03_addon/09_keycloak.sh` |
 | P2-2 | Kueue 队列治理(DEV-29) | `KUEUE_ENABLED` | `03_addon/10_kueue.sh` |
-| P2-3 | KubeVirt 虚拟机能力(DEV-35) | `KUBEVIRT_ENABLED` | `03_addon/11_kubevirt.sh` |
-| P3-1 | Lustre CSI 并行文件存储(DEV-26) | `LUSTRE_CSI_ENABLED` | `03_addon/12_lustre_csi.sh` |
+| P2-3 | KubeVirt 虚拟机能力(DEV-35) | 由 cubestack-operator 组件交付 | `03_addon/13_kubevirt.sh`(弃用 shim) |
+| P2-3b | VM 支持前置(CNAO + nmstate + NNCP) | `VM_SUPPORT_ENABLED` | `03_addon/18_cnao.sh` / `19_nmstate.sh` / `20_vm_support.sh` |
+| P3-1 | Lustre CSI 并行文件存储(DEV-26) | `LUSTRE_CSI_ENABLED` | `03_addon/14_lustre_csi.sh` |
 
 > 镜像仓库双定位:**集群外** = Harbor(`HARBOR_ENABLED`);**集群内** = kubespray registry addon(`REGISTRY_ENABLED`, **默认不部署**)。
 > 未实现组件均为**伪代码占位**(`addon_stub` 框架, 见 `docs/scripts-development-spec.md` §4.1), 按各模块头部 TODO 替换真实命令即可。
@@ -190,7 +191,7 @@ sudo bash deployments/scripts/modules/03_addon/05_harbor.sh
 sudo ./deployments/scripts/deploy-cluster.sh --with-scale
 ```
 
-**组件开关**(`cluster.conf` 中 `true/false`):`HARBOR_ENABLED` / `CEPH_ENABLED` / `CEPH_CSI_ENABLED` / `METAX_GPU_ENABLED` / `KEYCLOAK_ENABLED` / `KUEUE_ENABLED` / `KUBEVIRT_ENABLED` / `LUSTRE_CSI_ENABLED` / `LOCAL_PATH_ENABLED`(默认 false) / `REGISTRY_ENABLED`(默认 0) 等(K8s 基座 `k8s_deploy` 恒随全量部署、扩容 `k8s_scale` 仅命令行触发, 均无开关)。
+**组件开关**(`cluster.conf` 中 `true/false`):`HARBOR_ENABLED` / `CEPH_ENABLED` / `CEPH_CSI_ENABLED` / `METAX_GPU_ENABLED` / `KEYCLOAK_ENABLED` / `KUEUE_ENABLED` / `VM_SUPPORT_ENABLED` / `LUSTRE_CSI_ENABLED` / `LOCAL_PATH_ENABLED`(默认 false) / `REGISTRY_ENABLED`(默认 0) 等(K8s 基座 `k8s_deploy` 恒随全量部署、扩容 `k8s_scale` 仅命令行触发, 均无开关)。
 
 ---
 
