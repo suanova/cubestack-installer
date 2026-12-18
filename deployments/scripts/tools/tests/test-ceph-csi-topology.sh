@@ -125,7 +125,7 @@ chk_contains "status host-network 直连判定" 'host-network 直连' "$(cat "${
 echo "== ⑫ 磁盘探测 stdout 纯净(防预检误回退) =="
 DETECT="${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-detect-disks.sh"
 chk_contains "load_config 输出走 stderr" '{ load_config; } >&2' "$(cat "${DETECT}")"
-chk_contains "预检只解析本节点机器行" 'grep -E "^${_hn}:"' "$(cat "${REPO_ROOT}/deployments/scripts/lib-common.sh")"
+chk_contains "预检只解析本节点机器行" 'grep -E "^${_hn}"$' "$(cat "${REPO_ROOT}/deployments/scripts/lib-common.sh")"
 
 echo "== ⑬ .mgr 池纠正行为: 成功置 size/min_size, 失败/超时返回非 0, ENOENT 才跳过 =="
 sed -n '/_ceph_ensure_osd_crush_default() {/,/^    }$/p' "${CEPH_MOD}" > "${TMP}/mgr.sh"

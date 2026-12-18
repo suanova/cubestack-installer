@@ -245,12 +245,13 @@ else
     echo "  ok  fallback 不清理 backup 组"
 fi
 
-echo "== ⑤ 擦盘健壮性: 变量初始化/盘名规范化/force 开关(2026-11-24) =="
+echo "== ⑤ 擦盘健壮性: 变量初始化/盘名规范化/force 开关(2026-11-24; 2026-12-18 安全护栏) =="
 chk_contains "_WIPE_FAIL 已初始化" '_WIPE_FAIL=""' "${CEPH}"
 chk_contains "擦盘失败硬中止(不再 unbound)" "以下磁盘 bluestore 擦除校验失败" "${CEPH}"
 chk_contains "CEPH_WIPE_FORCE 开关" "CEPH_WIPE_FORCE" "${CEPH}"
-chk_contains "force 透传给 ceph-cleanup" '_cleanup_args+=(--force)' "${CEPH}"
-if grep -B3 -F '_cleanup_args+=(--force)' "${CEPH}" | grep -qF 'CEPH_DATA_DISKS'; then
+chk_not_contains "explicit 不再默认推导 --force" "显式盘策略(CEPH_DATA_DISK_POLICY=explicit)→ 默认 --force" "${CEPH}"
+chk_contains "force 透传给 ceph-cleanup(仅显式开启+显式盘)" '_cleanup_args+=(--force)' "${CEPH}"
+if grep -B4 -F '_cleanup_args+=(--force)' "${CEPH}" | grep -qF 'CEPH_DATA_DISKS'; then
     echo "  ok  force 仅在显式 CEPH_DATA_DISKS 时启用"
 else
     echo "  FAIL force 未限制为显式 CEPH_DATA_DISKS"; fail=1
@@ -258,6 +259,8 @@ fi
 chk_contains "无显式盘时忽略 force 并告警" "CEPH_DATA_DISKS 未显式配置" "${CEPH}"
 chk_contains "护栏拒绝时返回 2(不擦任何盘)" "拒绝整批(不会擦任何盘)" "${CLEANUP}"
 chk_contains "护栏拒绝时 cleanup 返回 2" 'return 2' "${CLEANUP}"
+chk_contains "在用/混合/未知盘不可被 --force 越过" "不再越过在用/混合/未知盘护栏" "${CLEANUP}"
+chk_not_contains "--force 不再把拒绝盘加入 allowed" 'for _r in "${refused[@]:-}" "${unknown[@]:-}"; do [ -n "${_r}" ] && allowed+=("${_r}"); done' "${CLEANUP}"
 chk_contains "模块识别 rc=2 并跳过 7a-②" '"${_cleanup_rc}" -eq 2' "${CEPH}"
 chk_contains "模块维护 7a-② 跳过节点列表" "_WIPE_SKIP_NODES" "${CEPH}"
 chk_contains "7a-② 跳过护栏拒绝节点" "7a-① 分类护栏拒绝, 跳过 7a-② 兜底擦除" "${CEPH}"
@@ -292,6 +295,33 @@ chk "无 CephCluster → 0" "0" "$(_guard_rc 0 '')"
 chk "external CR 不算存活 → 0" "0" "$(_guard_rc 0 'rook-ceph-external true')"
 chk "internal 存活 → 拒绝 2" "2" "$(_guard_rc 0 'rook-ceph false')"
 chk "查询失败 → 拒绝 2" "2" "$(_guard_rc 0 'FAIL')"
+
+echo "== ⑨ wipe_node_guarded: --force 也不能清理 inuse/mixed 盘(2026-12-18) =="
+_WIPE_BLOCK="$(sed -n '/^wipe_node_guarded() {/,/^}/p' "${CLEANUP}")"
+[ -n "${_WIPE_BLOCK}" ] || { echo "  FAIL 无法抽取 wipe_node_guarded"; fail=1; }
+_wipe_guard_case() {  # <cls> <force> → "rc|wipe调用次数"
+    local _cls="$1" _force="$2" _log="${TMP}/wipe-$$-${1}-${2}.log"
+    : > "${_log}"
+    WIPE_LOG="${_log}" WIPE_CLS="${_cls}" WIPE_FORCE="${_force}" _BLOCK="${_WIPE_BLOCK}" bash -c '
+        set +u
+        warn() { :; }
+        err()  { :; }
+        say()  { :; }
+        _hostname_of_ip() { echo n1; }
+        _resolve_host() { return 1; }
+        ceph_norm_dev() { printf "%s\n" "$1"; }
+        classify_all_hosts() { printf "n1\t/dev/vdb\t%s\tvdb: 已挂载 /data（ext4）\n" "${WIPE_CLS}"; }
+        wipe_node() { echo "WIPE $*" >> "${WIPE_LOG}"; }
+        eval "${_BLOCK}"
+        FORCE="${WIPE_FORCE}"
+        wipe_node_guarded 10.0.0.1 /dev/vdb >/dev/null 2>&1
+        _rc=$?
+        echo "${_rc}|$(grep -c . "${WIPE_LOG}" || true)"
+    '
+}
+chk "inuse + --force → 拒绝 rc=2 且未调用 wipe" "$(_wipe_guard_case inuse 1)" "2|0"
+chk "mixed + --force → 拒绝 rc=2 且未调用 wipe" "$(_wipe_guard_case mixed 1)" "2|0"
+chk "free → 允许 rc=0 且调用 wipe" "$(_wipe_guard_case free 0)" "0|1"
 
 echo ""
 if [ "${fail}" = "0" ]; then

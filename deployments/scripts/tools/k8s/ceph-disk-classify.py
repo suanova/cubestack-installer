@@ -8,6 +8,7 @@
 #         free  = 未使用裸盘, 可直接作新 OSD
 #         inuse = 被别的方式占用(挂载/非 ceph 文件系统/非 ceph LVM/系统盘), 绝不可碰
 #         mixed = 同一块盘上 ceph 物证与非 ceph 数据并存 → 调用方必须跳过, 人工判断
+#         excluded = 匹配 CEPH_DETECT_EXCLUDE 的物理盘(系统盘等) → 仅供日志完整列出, 不参与 OSD/清理
 # ============================================================
 # 判定原则: **只认强证据**(可复核的物证), 不做启发式猜测。
 #   早期版本直接把"有分区 + 未挂载"当典型 OSD 盘 —— 这类猜测会误伤"刚分区还没
@@ -199,13 +200,17 @@ def classify(doc, exclude=None):
             continue
         if name.startswith(PSEUDO_PREFIX):
             continue
-        if exclude and exclude.search(name):
-            continue
-
         # nbd: 判定为"在用"(不是跳过 —— 要让人看见), 理由写清楚, 绝不参与清理/CR
+        # (先于 exclude 判断: 即使 exclude 正则意外含 nbd, 也必须显式暴露为 inuse)
         if name.startswith(NBD_PREFIX):
             results.append(("/dev/%s" % name, "inuse",
                             "网络块设备(nbd), 很可能是 ceph rbd-nbd 映射; 用 rbd unmap 或重启节点解除; 绝不作 OSD/不清理"))
+            continue
+        # 被 CEPH_DETECT_EXCLUDE 排除的物理盘(如系统盘 vda): 输出为 excluded 以便预检
+        # 在"未检测到可用裸盘"时完整列出当前磁盘与占用状态, 绝不参与 OSD/清理。
+        if exclude and exclude.search(name):
+            results.append(("/dev/%s" % name, "excluded",
+                            "匹配 CEPH_DETECT_EXCLUDE(%s) → 系统盘/排除盘(不参与 OSD)" % exclude.pattern))
             continue
 
         ceph_ev, other_ev, neutral_ev = [], [], []
