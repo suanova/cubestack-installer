@@ -596,7 +596,10 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   **只认强证据**(bluestore 签名 / ceph 分区 GUID 或分区名 / `ceph-*` VG·`ceph.*` 标签 / `ceph--` dm 名),
   判定实现在同目录 `ceph-disk-classify.py`(纯函数, 可离线单测) —— 改判定口径只改这一处。
   ⚠ 有 LVM 签名但认不出归属时判 `inuse`(**宁可不擦**); `nbd*` 恒 `inuse`(可能是 rbd-nbd 映射, 擦它会写穿 RBD 卷)。
-  清理走 `tools/k8s/ceph-cleanup.sh --list`(只读计划)/`--wipe-disks`/`--all`, 显式 `--wipe-node` 默认拒清 `inuse`/`mixed` 盘。
+  清理走 `tools/k8s/ceph-cleanup.sh --list`(只读计划)/`--wipe-disks`/`--all`, 显式 `--wipe-node` 拒清 `inuse`/`mixed`/未知盘。
+  ⚠ 2026-12-18 起护栏**不可被 `--force` 越过**; 显式 `CEPH_DATA_DISKS` 同样经 `ceph_installable_check --probe`
+  分类校验, 任意指定盘在用/混合/缺失 → 条件不足回退 local-path; 回退/启用 local-path 时
+  `localpath_check_root_disk` 检查根盘 >= `LOCAL_PATH_MIN_ROOT_DISK_GB`(默认 200GiB), 不足红底告警(不阻断)。
   部署前**红底按四类分组 + 判定证据列出节点与盘, 询问 yes/no(CEPH_CONFIRM_SLEEP=0 可跳过)** double-check。
 - **镜像同步**: `tools/images/ceph-sync-images.sh`(复制 tar 到全部节点 + `ctr -n k8s.io images import --no-unpack`)。
 - **清理恢复状态**: 停机方(ceph-cleanup.sh ⓪ / 05_k8s_registry 卸载分支)在 scale 0 前给对象打注解 `cubestack.io/pre-stop-replicas=原副本数`(stop_mark_replicas, 仅首次不覆盖); 恢复方(02_ceph.sh 7.9 成功路径 + deploy-cluster.sh 异常退出 EXIT 钩子, 共用 stop_restore_known_consumers)**只恢复带注解的对象**并清除注解, 无注解=从未停机一律不动。⚠ registry 是 kubespray 建的**裸 ReplicaSet**(`rs/registry`, 非 Deployment), operator 是 Deployment。

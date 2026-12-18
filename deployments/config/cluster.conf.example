@@ -63,7 +63,7 @@ CEPH_MODE="${CEPH_MODE:-internal}"
 # 拓扑(大小写不敏感): auto=存储节点 1 台走单节点、>=3 台走多节点 | single | multi
 CEPH_TOPOLOGY="${CEPH_TOPOLOGY:-auto}"
 # 裸盘(OSD)策略: auto=自动检测未使用裸盘(默认, 排除系统盘见 CEPH_DETECT_EXCLUDE);
-#   explicit=在 CEPH_DATA_DISKS 逐盘手工指定(默认 --force 越过分类护栏, 见 CEPH_WIPE_FORCE)
+#   explicit=在 CEPH_DATA_DISKS 逐盘手工指定(在用/混合盘仍触发回退 local-path, 不会清理)
 CEPH_DATA_DISK_POLICY="${CEPH_DATA_DISK_POLICY:-auto}"
 CEPH_DATA_DISKS="${CEPH_DATA_DISKS:-}"            # explicit 策略: "节点:/dev/vdb,/dev/vdc;节点2:/dev/vdb"(磁盘清单与 policy 同处配置)
 

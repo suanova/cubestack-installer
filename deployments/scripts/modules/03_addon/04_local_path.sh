@@ -34,6 +34,14 @@ fi
 
 init_remote_kubectl || exit 1
 
+# local-path 根盘容量检查: 任一节点根盘 < LOCAL_PATH_MIN_ROOT_DISK_GB(默认 200GiB)
+# → 红底警告"不满足条件, 有磁盘不足的风险"(只告警不阻断; 回退路径已在预检阶段检查过则跳过)。
+if [ "${CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED:-0}" != "1" ]; then
+    localpath_check_root_disk || true
+    CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED=1
+    export CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED
+fi
+
 say "检查 local-path-provisioner 就绪(registry 等本地 PVC 组件的前置依赖)..."
 SC="$(SSH "${K} get sc 2>/dev/null" || true)"
 if ! grep -q '^local-path ' <<<"${SC}"; then

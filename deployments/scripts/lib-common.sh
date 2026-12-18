@@ -1726,8 +1726,9 @@ load_config() {
 #   · external: external-ceph.env(或默认文件)含 FSID/MON_DATA/USERNAME/USER_SECRET;
 #     手填路径要求 CEPH_MONITORS/CEPH_USER/CEPH_KEYRING, CephFS 凭据成对。
 #   · internal: rook manifest(operator.yaml/csi-operator.yaml)存在; 拓扑节点数满足;
-#     --probe 时逐节点 SSH 探测: 可作 OSD 的盘(free ∪ ceph)、lvm2、根盘可用空间。
-#     CEPH_DATA_DISKS 显式指定时跳过磁盘探测(仍做格式/节点校验)。
+#     --probe 时逐节点 SSH 探测: 磁盘分类(free/ceph/inuse/mixed)、lvm2、根盘可用空间。
+#     显式 CEPH_DATA_DISKS 同样逐盘校验分类: 任意指定盘为 inuse/mixed/缺失 → 不具备
+#     (触发回退 local-path; 绝不允许擦除在用盘)。
 # ceph_preflight_node_ssh <ip> <remote-cmd>
 #   ⚠ ConnectTimeout 只约束建连/握手; 远端命令自身卡住(df/lvs hang)时调用方会一直等。
 #   用 wall-clock timeout 包住整条 SSH 命令, 超时按"探测失败"返回非 0, 由调用方走回退判定。
@@ -1750,7 +1751,7 @@ _ceph_host_ip() {   # <hostname> → stdout IP; 未找到返回 1
 }
 
 ceph_installable_check() {
-    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _avail_kb _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc=""
+    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _avail_kb _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
     [ "${1:-}" = "--probe" ] && _probe=1
     # ---------------- external ----------------
     if [ "${CEPH_MODE:-internal}" = "external" ]; then
@@ -1827,33 +1828,62 @@ ceph_installable_check() {
         echo "未显式指定 CEPH_DATA_DISKS(自动检测需 --probe 节点 SSH 探测)"
         return 1
     fi
-    # 逐节点探测: 可作 OSD 的盘(free ∪ ceph, 显式磁盘时跳过) + lvm2 + 根盘可用空间
+    # 逐节点探测: 磁盘分类(显式盘校验是否为在用/混合/缺失; 自动模式取 free ∪ ceph)
+    #   + lvm2 + 根盘可用空间
     _min_free="${CEPH_NODE_MIN_FREE_GB:-20}"
     case "${_min_free}" in ''|*[!0-9]*) _min_free=20 ;; esac
     while IFS= read -r _hn; do
         [ -n "${_hn}" ] || continue
         _ip="$(_ceph_host_ip "${_hn}" || true)"
         if [ -z "${_ip}" ]; then _miss="${_miss} 节点IP未找到@${_hn}"; continue; fi
-        if [ "${_skip_disk}" = "0" ]; then
-            # ⚠ </dev/null 必须加: ceph-detect-disks.sh 内部会调用 ssh, 而 ssh 默认读取 stdin;
-            #   否则第一次探测会吞掉 while 循环的剩余 host 列表, 只统计第一台 →
-            #   多节点被误判"有盘主机 1 < 副本数"并错误回退 local-path(2026-11-21 24.04 实机)。
-            _out="$(timeout 60 bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-detect-disks.sh" \
-                        --node "${_hn}" -m 2>/dev/null </dev/null || true)"
+        # ⚠ </dev/null 必须加: ceph-detect-disks.sh 内部会调用 ssh, 而 ssh 默认读取 stdin;
+        #   否则第一次探测会吞掉 while 循环的剩余 host 列表, 只统计第一台 →
+        #   多节点被误判"有盘主机 1 < 副本数"并错误回退 local-path(2026-11-21 24.04 实机)。
+        # 2026-12-18: 显式 CEPH_DATA_DISKS 也必须探测分类(旧逻辑 _skip_disk=1 完全跳过 →
+        #   显式盘实际挂载在 /data 仍判"具备", 不触发回退, 随后 --force 擦掉了在用盘)。
+        _out="$(timeout 60 bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-detect-disks.sh" \
+                    --node "${_hn}" -m --classify 2>/dev/null </dev/null || true)"
+        # 节点磁盘清单(设备[分类: 证据]): 探测失败/无可用裸盘时原样打进日志,
+        # 让人看到当前存在哪些盘、哪些被占用(挂载/非 ceph fs/系统盘/旧 Ceph 盘等)。
+        _inv_line="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" '
+            $1==h {
+                ev=$4; gsub(/[[:space:]]+/," ",ev);
+                if (length(ev) > 120) ev=substr(ev,1,117) "...";
+                s = s (s ? "; " : "") $2 "[" $3 ": " ev "]"
+            }
+            END { if (s) print s }')"
+        _inv_all="${_inv_all}  ${_hn}: ${_inv_line:-<无物理磁盘/探测失败>}"$'\n'
+        if [ "${_skip_disk}" = "1" ]; then
+            _exp_disks="$(ceph_explicit_disks_for_host "${_hn}")"
+            if [ -n "${_exp_disks}" ]; then
+                if ! printf '%s\n' "${_out}" | grep -qE "^${_hn}"$'\t'; then
+                    _miss="${_miss} 显式盘探测失败@${_hn}"
+                else
+                    for _d in ${_exp_disks//,/ }; do
+                        _cls="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" -v dev="${_d}" '$1==h && $2==dev {print $3; exit}')"
+                        _ev="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" -v dev="${_d}" '$1==h && $2==dev {print $4; exit}')"
+                        case "${_cls}" in
+                            free|ceph) : ;;
+                            "") _miss="${_miss} 显式盘不存在/无法确认@${_hn}:${_d}" ;;
+                            *)  _miss="${_miss} 显式盘在用/不可用@${_hn}:${_d}(${_cls}${_ev:+: ${_ev}})" ;;
+                        esac
+                    done
+                fi
+            fi
+        else
             # 只认本节点的机器行, 防任何诊断/弃用告警污染(2026-11-20 多节点误回退根因)
-            _out_line="$(printf '%s\n' "${_out}" | grep -E "^${_hn}:" | head -1 || true)"
-            case "${_out_line}" in
-                *":") : ;;                               # host:  = 无可用盘
-                *:?*)
-                    _n="$(printf '%s\n' "${_out_line}" | head -1 | awk -F: '{print split($2,a,",")}' || true)"
-                    case "${_n}" in ''|*[!0-9]*) _n=0 ;; esac
-                    if [ "${_n}" -gt 0 ]; then
-                        _disk_nodes=$((_disk_nodes + 1))
-                        _osd_total=$((_osd_total + _n))
-                    fi
-                    ;;
-                *) _miss="${_miss} 磁盘探测失败@${_hn}" ;;
-            esac
+            _out_line="$(printf '%s\n' "${_out}" | grep -E "^${_hn}"$'\t' | head -1 || true)"
+            if [ -z "${_out_line}" ]; then
+                _miss="${_miss} 磁盘探测失败@${_hn}"
+            else
+                _n="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" \
+                        '$1==h && ($3=="free" || $3=="ceph") {n++} END{print n+0}')"
+                case "${_n}" in ''|*[!0-9]*) _n=0 ;; esac
+                if [ "${_n}" -gt 0 ]; then
+                    _disk_nodes=$((_disk_nodes + 1))
+                    _osd_total=$((_osd_total + _n))
+                fi
+            fi
         fi
         ceph_preflight_node_ssh "${_ip}" 'command -v lvs >/dev/null 2>&1 || [ -x /usr/sbin/lvs ] || [ -x /sbin/lvs ]' >/dev/null 2>&1 \
             || _miss="${_miss} lvm2@${_hn}"
@@ -1865,7 +1895,11 @@ ceph_installable_check() {
         esac
     done < <(ceph_storage_hosts)
     if [ "${_skip_disk}" = "0" ]; then
-        [ "${_disk_nodes}" -gt 0 ] || { echo "未检测到空闲/旧 Ceph 裸盘(或磁盘探测失败)"; return 1; }
+        [ "${_disk_nodes}" -gt 0 ] || {
+            echo "未检测到空闲/旧 Ceph 裸盘(在用/混合盘不可用或磁盘探测失败)${_miss:+:${_miss}}"
+            [ -n "${_inv_all}" ] && printf '当前磁盘分类:\n%s' "${_inv_all}"
+            return 1
+        }
         if [ "${_topo}" = "multi" ]; then
             # 容量必须按有效故障域计量: host 看有盘主机数, osd 看可用 OSD 总数
             # (3 台主机、3 块盘分在 2 台 = osd 域可满足 3 副本, 不应按主机数误拒)。
@@ -1885,9 +1919,51 @@ ceph_installable_check() {
     fi
     if [ -n "${_miss}" ]; then
         echo "缺失:${_miss}"
+        [ -n "${_inv_all}" ] && printf '当前磁盘分类:\n%s' "${_inv_all}"
         return 1
     fi
     return 0
+}
+
+# localpath_check_root_disk
+# local-path 根盘容量检查: 逐 NODES 节点读取根文件系统总容量(df -Pk /), 要求 >=
+# LOCAL_PATH_MIN_ROOT_DISK_GB(默认 200GiB)。低于阈值或无法探测 → 红底警告
+# "不满足条件 / 有磁盘不足的风险"(不中止: local-path 是回退后的最后存储方案)。
+# 返回: 0=全部满足; 1=存在低于阈值或无法确认(调用方只告警, 不阻断)。
+localpath_check_root_disk() {
+    local _min="${LOCAL_PATH_MIN_ROOT_DISK_GB:-200}" _line _entry _hn _ip _out
+    local _total_kb _avail_kb _total_gb _avail_gb _bad=0
+    case "${_min}" in ''|*[!0-9]*) _min=200 ;; esac
+    local -a _nodes=()
+    while IFS= read -r _line; do
+        [ -n "${_line}" ] || continue
+        node_parse "${_line}"
+        [ -n "${NODE_HOSTNAME}" ] && _nodes+=("${NODE_HOSTNAME}|${NODE_IP}")
+    done < <(for _l in "${NODES[@]:-}"; do [ -n "${_l}" ] && printf '%s\n' "${_l}"; done)
+    for _entry in "${_nodes[@]:-}"; do
+        [ -n "${_entry}" ] || continue
+        _hn="${_entry%%|*}"; _ip="${_entry#*|}"
+        _out="$(ceph_preflight_node_ssh "${_ip}" "df -Pk / | awk 'NR==2{print \$2, \$4}'" 2>/dev/null || true)"
+        _total_kb=""; _avail_kb=""
+        read -r _total_kb _avail_kb <<< "${_out}" || true
+        case "${_total_kb:-}" in
+            ''|*[!0-9]*)
+                echo -e "\033[41m\033[97m ⚠⚠⚠  local-path 条件不满足: ${_hn}(${_ip}) 根盘容量未知(SSH/df 探测失败) —— 有磁盘不足的风险  ⚠⚠⚠\033[0m"
+                _bad=1
+                continue
+                ;;
+        esac
+        _total_gb=$(( _total_kb / 1048576 ))
+        _avail_gb=0
+        case "${_avail_kb:-}" in ''|*[!0-9]*) : ;; *) _avail_gb=$(( _avail_kb / 1048576 )) ;; esac
+        if [ "${_total_kb}" -lt $(( _min * 1024 * 1024 )) ]; then
+            echo -e "\033[41m\033[97m ⚠⚠⚠  local-path 条件不满足: ${_hn} 根盘容量 ${_total_gb}GiB(可用 ${_avail_gb}GiB) < ${_min}GiB —— 有磁盘不足的风险  ⚠⚠⚠\033[0m"
+            _bad=1
+        else
+            say "  local-path 根盘容量检查通过: ${_hn} 根盘 ${_total_gb}GiB(可用 ${_avail_gb}GiB) >= ${_min}GiB"
+        fi
+    done
+    return "${_bad}"
 }
 
 # ceph_apply_fallback_decision
@@ -1930,6 +2006,13 @@ ceph_apply_fallback_decision() {
     CUBESTACK_CEPH_FALLBACK=1
     export CEPH_MODE CEPHFS_ENABLED CEPH_RGW_ENABLED CEPHFS_MOUNT_ENABLED \
            REGISTRY_STORAGE_CLASS LOCAL_PATH_ENABLED CUBESTACK_CEPH_FALLBACK
+    # 回退 local-path 前检查根盘容量: < LOCAL_PATH_MIN_ROOT_DISK_GB(默认 200GiB) 红底警告
+    # "不满足条件 / 有磁盘不足的风险"; 只告警不阻断(回退是最后可用存储方案)。
+    if [ "${CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED:-0}" != "1" ]; then
+        localpath_check_root_disk || true
+        CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED=1
+        export CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED
+    fi
     return 10
 }
 
@@ -3154,27 +3237,45 @@ ceph_validate_explicit_config() {
     return 0
 }
 
-# ceph_explicit_disk_count <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中显式列出的盘数。
-# 支持两种写法:
-#   · `/dev/vdb,/dev/vdc`                —— 全节点同盘, 对所有存储节点生效;
-#   · `node0:/dev/vdb;node1:/dev/vdc`    —— 按节点列出(节点间分号, 同节点多盘逗号)。
-ceph_explicit_disk_count() {
-    local _host="${1:-}" _grp _hn _ds _d _n=0
-    [ -n "${CEPH_DATA_DISKS:-}" ] || { echo 0; return 0; }
+# ceph_explicit_disks_for_host <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中生效的盘
+# (逗号分隔, 规范化 /dev/<name>; 无则空)。语义与 02_ceph.sh 显式解析一致:
+# 具体节点条目优先, 全节点条目(无 hostname)仅填充尚未指定的节点。
+ceph_explicit_disks_for_host() {
+    local _host="${1:-}" _grp _hn _ds _d _dn _norm _specific="" _global=""
+    [ -n "${CEPH_DATA_DISKS:-}" ] || return 0
     local -a _grps
     while IFS=';' read -ra _grps; do
         for _grp in "${_grps[@]:-}"; do
             [ -n "${_grp}" ] || continue
             _hn="${_grp%%:*}"; _ds="${_grp#*:}"
-            if [ "${_hn}" != "${_ds}" ] && [ "${_hn}" != "${_host}" ]; then
+            if [ -n "${_hn}" ] && [ "${_hn}" != "${_ds}" ] && [ "${_hn}" != "${_host}" ]; then
                 continue
             fi
+            _norm=""
             for _d in ${_ds//,/ }; do
-                [ -n "${_d}" ] && _n=$((_n + 1))
+                [ -n "${_d}" ] || continue
+                _dn="$(ceph_norm_dev "${_d}")" || continue
+                _norm="${_norm:+${_norm},}${_dn}"
             done
+            if [ -z "${_hn}" ] || [ "${_hn}" = "${_ds}" ]; then
+                [ -n "${_global}" ] || _global="${_norm}"   # 全节点条目: 首个生效(与 02_ceph 一致)
+            else
+                _specific="${_norm}"                        # 具体节点条目: 覆盖全节点条目
+            fi
         done
     done <<< "${CEPH_DATA_DISKS}"
-    echo "${_n}"
+    if [ -n "${_specific}" ]; then printf '%s' "${_specific}"; else printf '%s' "${_global}"; fi
+}
+
+# ceph_explicit_disk_count <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中显式列出的盘数。
+# 支持两种写法:
+#   · `/dev/vdb,/dev/vdc`                —— 全节点同盘, 对所有存储节点生效;
+#   · `node0:/dev/vdb;node1:/dev/vdc`    —— 按节点列出(节点间分号, 同节点多盘逗号)。
+ceph_explicit_disk_count() {
+    local _disks
+    _disks="$(ceph_explicit_disks_for_host "${1:-}")"
+    [ -n "${_disks}" ] || { echo 0; return 0; }
+    printf '%s' "${_disks}" | tr ',' '\n' | grep -c . || true
 }
 
 # Ceph 存储节点数量(复用上面的选择规则; 供预检/提示用)

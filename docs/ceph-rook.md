@@ -467,12 +467,13 @@ Rook 官方 import 流程 —— 消费者侧 apply `cluster-external.yaml`(`Cep
 
 **清理(退役/重装前)**: `tools/k8s/ceph-cleanup.sh --list`(只读计划)→ `--wipe-disks`
 (只清 `ceph` 类盘)/ `--all`(先删 CephCluster 再清)。显式指定盘时 `--wipe-node <ip> --disks "..."`
-默认会**拒绝**被判为 `inuse`/`mixed` 的盘, 需 `--force` 才越过。
+**拒绝**被判为 `inuse`/`mixed`/未知的盘(整批不擦, 返回 2); **`--force` 也不能越过该护栏**
+(2026-12-18 起, 防止显式盘误指数据盘时被擦毁)。
 
-> 部署模块 7a 的标准清理默认拒绝 `inuse`/`mixed`; **`CEPH_DATA_DISK_POLICY=explicit` 时
-> 默认给 `ceph-cleanup.sh` 传 `--force`**(逐盘列出 = 已确认数据可销毁; 2026-12-08 口径,
-> 曾实测 GPFS 残留分区导致 explicit 六盘全被护栏卡死 0 擦除)—— 显式 `CEPH_WIPE_FORCE=false`
-> 可关, `auto` 策略保持护栏。盘名支持裸名或 `/dev/<name>`, 尾部 `/` 会自动规范化;
+> 部署模块 7a 的标准清理只清 `free`/`ceph` 类盘; 在用/混合盘永不清理。
+> 显式 `CEPH_DATA_DISKS` 若指向在用盘, 由预检回退 local-path(2026-12-18 口径), 不再按
+> `CEPH_DATA_DISK_POLICY=explicit` 默认透传 `--force`(旧口径已废弃; `CEPH_WIPE_FORCE` 仅兼容)。
+> 盘名支持裸名或 `/dev/<name>`, 尾部 `/` 会自动规范化;
 > 显式盘仍会在 7a-② 做 bluestore label 残留校验, 校验失败即中止部署(不再带残留进入 CR)。
 >
 > ⚠ `--wipe-node`/`--wipe-disks` 在集群内仍有 **internal CephCluster** 时会直接拒绝
@@ -574,7 +575,16 @@ kubectl delete -f deployments/cubestack-addon/rook/operator.yaml  # 完全卸载
 - 预检阶段(在优雅覆盖/teardown **之前**)真实探测:
   - internal: rook manifest / 拓扑节点数(单节点 1 台、多节点 ≥`CEPH_MIN_NODES`)/
     逐节点 SSH 磁盘分类(空闲 ∪ 旧 Ceph 盘)/ lvm2 / 根盘可用空间
+  - **显式 `CEPH_DATA_DISKS` 同样逐盘分类校验**: 任意指定盘为 `inuse`(挂载中/非 ceph 文件系统等)或
+    `mixed`, 或设备不存在/无法确认 → 条件不足(触发回退), **不会清理在用盘**;
+    类 `ceph`(上次 Ceph 占用的盘)仍允许覆盖安装(清空复用); 预检失败日志会列出各节点当前
+    全部磁盘及占用分类/证据(如 `/dev/vda[excluded: ...]; /dev/vdb[inuse: 已挂载 /data（ext4）]`)
+  - 自动检测无 `free`/`ceph` 可用盘(全为 `inuse`/`mixed` 或探测失败) → 条件不足(触发回退),
+    日志同样列出当前磁盘与占用
   - external: `external-ceph.env` 必填项,或手填 `CEPH_MONITORS` + `CEPH_USER` + `CEPH_KEYRING`
+- **local-path 根盘容量检查**: 回退/启用 local-path 时逐节点检查根文件系统总容量
+  (`df -Pk /`) ≥ `LOCAL_PATH_MIN_ROOT_DISK_GB`(默认 **200GiB**); 不足或无法探测时输出
+  **红底警告**「local-path 条件不满足 / 有磁盘不足的风险」(只告警, 不阻断回退)
 - 不足 → 红底横幅列出不满足项,本次运行置 `CEPH_MODE=none` +
   `REGISTRY_STORAGE_CLASS=local-path` + `LOCAL_PATH_ENABLED=true`,
   重新解析执行计划(移除 ceph 相关模块、纳入 local_path)
