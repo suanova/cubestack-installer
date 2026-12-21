@@ -147,7 +147,15 @@ say "⑥ 安全测试 NNCP(dummy + linux-bridge) ..."
 FIRST="${NODE_NAMES[0]}"
 SAFE_FIRST="$(printf '%s' "${FIRST}" | tr '/.' '--')"
 TEST="nmstate-verify-${SAFE_FIRST}"
-# 接口名必须 <=15 字符(Linux IFNAMSIZ 限制), 否则 nmstate/NetworkManager 拒绝创建。
+# 测试接口名必须与宿主网桥隔离; 且 <=15 字符(Linux IFNAMSIZ 限制), 否则 nmstate/NetworkManager 拒绝创建。
+TEST_DUMMY="nmverify-d0"
+TEST_BRIDGE="nmverify-br0"
+_i=0
+while [ "${TEST_DUMMY}" = "${BRIDGE}" ] || [ "${TEST_BRIDGE}" = "${BRIDGE}" ]; do
+    _i=$((_i + 1))
+    TEST_DUMMY="nmvtest-d${_i}"
+    TEST_BRIDGE="nmvtest-b${_i}"
+done
 SSH "${K} apply -f -" >/dev/null <<EOF
 apiVersion: nmstate.io/v1
 kind: NodeNetworkConfigurationPolicy
@@ -159,10 +167,10 @@ spec:
     kubernetes.io/hostname: ${FIRST}
   desiredState:
     interfaces:
-    - name: nmverify-d0
+    - name: ${TEST_DUMMY}
       type: dummy
       state: up
-    - name: nmverify-br0
+    - name: ${TEST_BRIDGE}
       type: linux-bridge
       state: up
       bridge:
@@ -170,7 +178,7 @@ spec:
           stp:
             enabled: false
         port:
-        - name: nmverify-d0
+        - name: ${TEST_DUMMY}
 EOF
 SSH "${K}" wait --for=condition=Available nncp/"${TEST}" --timeout=5m >/dev/null 2>&1 \
     || { err "测试 NNCP 未 Available"; exit 1; }
@@ -188,10 +196,10 @@ spec:
     kubernetes.io/hostname: ${FIRST}
   desiredState:
     interfaces:
-    - name: nmverify-br0
+    - name: ${TEST_BRIDGE}
       type: linux-bridge
       state: absent
-    - name: nmverify-d0
+    - name: ${TEST_DUMMY}
       type: dummy
       state: absent
 EOF

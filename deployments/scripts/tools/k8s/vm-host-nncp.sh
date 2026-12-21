@@ -122,8 +122,16 @@ route="$(ip route show default 2>/dev/null | head -1)"
 echo "route=${route}"
 echo "ndef=$(ip route show default 2>/dev/null | wc -l)"
 gw="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="via"){print $(i+1); exit}}')"
-iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
-[ "${want}" = "auto" ] || [ -z "${want}" ] || iface="${want}"
+route_iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+iface="${route_iface}"
+if [ "${want}" != "auto" ] && [ -n "${want}" ]; then
+  # 默认路由已在网桥上(已迁移节点): 先探测网桥以便恢复, 再由 validate_probe 比对 brports 与 VM_HOST_UPLINK
+  if [ -n "${route_iface}" ] && [ -d "/sys/class/net/${route_iface}/bridge" ]; then
+    iface="${route_iface}"
+  else
+    iface="${want}"
+  fi
+fi
 echo "gw=${gw}"
 echo "iface=${iface}"
 _nm_gd=no
@@ -144,6 +152,27 @@ if [ -n "${iface}" ]; then
   echo "naddr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | wc -l)"
   echo "dynamic=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | grep -c dynamic)"
   echo "mac=$(cat "/sys/class/net/${iface}/address" 2>/dev/null || true)"
+fi
+REMOTE
+}
+
+probe_node_state() { # <host> <ip> <user> -> key=value lines (nm_global_dns/recovered)
+    local h="$1" ip="$2" u="$3"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- 'state' '${BRIDGE_NAME}'" <<'REMOTE'
+set -u
+bridge="${2:-br0}"
+_nm_gd=no
+if [ "$(id -u)" -eq 0 ]; then
+  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+else
+  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+fi
+echo "nm_global_dns=${_nm_gd}"
+_route_devs="$(ip route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1)}}')"
+if [ -d "/sys/class/net/${bridge}/bridge" ] \
+   && printf '%s\n' "${_route_devs}" | grep -qx "${bridge}"; then
+  echo "recovered=1"
 fi
 REMOTE
 }
@@ -303,19 +332,28 @@ write_nncp() { # <node> <raw> <out>
 }
 
 prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>"
-    local i raw name
+    local i raw name state from_override
     vm_host_nncp_names_validate "${NODE_NAMES[@]}" || return 1
     mkdir -p "${OUT_DIR}"
     for i in "${!HOSTS[@]}"; do
+        from_override=0
         if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
             raw="$(parse_override "${HOSTS[$i]}" "${NODE_NAMES[$i]}")" \
                 || { err "${HOSTS[$i]}: 无匹配 VM_HOST_NET_OVERRIDES"; return 1; }
+            from_override=1
         else
             raw="$(probe_node "${HOSTS[$i]}" "${HOST_IPS[$i]}" "${HOST_USERS[$i]}" "${VM_HOST_UPLINK:-auto}")"
             if ! validate_probe "${HOSTS[$i]}" "${raw}"; then
                 raw="$(parse_override "${HOSTS[$i]}" "${NODE_NAMES[$i]}")" \
                     || { err "${HOSTS[$i]}: 拓扑不支持 auto, 且无匹配 VM_HOST_NET_OVERRIDES"; return 1; }
+                from_override=1
             fi
+        fi
+        if [ "${from_override}" = "1" ]; then
+            # override 不探测节点拓扑, 但 DNS(global-dns)与恢复状态仍须独立采集并随 raw 传给渲染
+            state="$(probe_node_state "${HOSTS[$i]}" "${HOST_IPS[$i]}" "${HOST_USERS[$i]}")" \
+                || { err "${HOSTS[$i]}: 无法探测节点 DNS/恢复状态"; return 1; }
+            [ -z "${state}" ] || raw="${raw}"$'\n'"${state}"
         fi
         raw="$(normalize_probe "${raw}")"
         name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")" || return 1

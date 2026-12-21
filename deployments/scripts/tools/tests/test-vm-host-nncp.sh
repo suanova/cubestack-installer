@@ -12,6 +12,17 @@ cat > "${TMP}/bin/ssh" <<'FAKE'
 #!/bin/bash
 case "$*" in
   *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
+  *"bash -s -- 'state'"*)
+    cat >/dev/null 2>&1 || true
+    if [ "${FAKE_GLOBAL_DNS:-0}" = "1" ]; then
+      echo "nm_global_dns=yes"
+    else
+      echo "nm_global_dns=no"
+    fi
+    if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
+      echo "recovered=1"
+    fi
+    ;;
   *"bash -s"*)
     cat >/dev/null 2>&1 || true
     if [ "${FAKE_GLOBAL_DNS:-0}" = "1" ]; then
@@ -123,6 +134,37 @@ if grep -q 'dns-resolver:' "${TMP}/out-gdns/w1.yaml" 2>/dev/null; then
     echo "  FAIL global-dns 配置下不应写 dns-resolver"; fail=1
 else
     echo "  ok  global-dns 配置下省略 dns-resolver"
+fi
+
+# explicit 模式同样采集节点 DNS/恢复状态并用于渲染
+cat > "${TMP}/cluster-explicit.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD=dummy
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+VM_HOST_BRIDGE=br0
+VM_HOST_NET_MODE=explicit
+VM_HOST_NET_OVERRIDES="w1=ens3,192.0.2.2/24,192.0.2.1"
+VM_HOST_DNS="223.5.5.5"
+LOG_VERBOSE=0
+EOF
+PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-explicit" >/dev/null 2>&1
+chk_contains "explicit 全新节点写 dns-resolver" "dns-resolver:" "$(cat "${TMP}/out-explicit/w1.yaml" 2>/dev/null)"
+chk_contains "explicit 保留 override uplink" "copy-mac-from: ens3" "$(cat "${TMP}/out-explicit/w1.yaml" 2>/dev/null)"
+FAKE_GLOBAL_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-explicit-gdns" >/dev/null 2>&1
+if grep -q 'dns-resolver:' "${TMP}/out-explicit-gdns/w1.yaml" 2>/dev/null; then
+    echo "  FAIL explicit global-dns 配置下不应写 dns-resolver"; fail=1
+else
+    echo "  ok  explicit global-dns 配置下省略 dns-resolver"
+fi
+FAKE_BRIDGE=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-explicit-recover" >/dev/null 2>&1
+if grep -q 'dns-resolver:' "${TMP}/out-explicit-recover/w1.yaml" 2>/dev/null; then
+    echo "  FAIL explicit 已恢复节点不应写 dns-resolver"; fail=1
+else
+    echo "  ok  explicit 已恢复节点省略 dns-resolver"
 fi
 
 # 显式输出目录若是符号链接必须拒绝
