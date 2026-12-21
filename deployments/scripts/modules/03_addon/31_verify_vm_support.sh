@@ -108,6 +108,7 @@ say "⑥ 安全测试 NNCP(dummy + linux-bridge) ..."
 FIRST="${NODE_NAMES[0]}"
 SAFE_FIRST="$(printf '%s' "${FIRST}" | tr '/.' '--')"
 TEST="nmstate-verify-${SAFE_FIRST}"
+# 接口名必须 <=15 字符(Linux IFNAMSIZ 限制), 否则 nmstate/NetworkManager 拒绝创建。
 SSH "${K} apply -f -" >/dev/null <<EOF
 apiVersion: nmstate.io/v1
 kind: NodeNetworkConfigurationPolicy
@@ -119,10 +120,10 @@ spec:
     kubernetes.io/hostname: ${FIRST}
   desiredState:
     interfaces:
-    - name: nmstate-verify-dummy0
+    - name: nmverify-d0
       type: dummy
       state: up
-    - name: nmstate-verify-br0
+    - name: nmverify-br0
       type: linux-bridge
       state: up
       bridge:
@@ -130,7 +131,7 @@ spec:
           stp:
             enabled: false
         port:
-        - name: nmstate-verify-dummy0
+        - name: nmverify-d0
 EOF
 SSH "${K}" wait --for=condition=Available nncp/"${TEST}" --timeout=5m >/dev/null 2>&1 \
     || { err "测试 NNCP 未 Available"; exit 1; }
@@ -148,10 +149,10 @@ spec:
     kubernetes.io/hostname: ${FIRST}
   desiredState:
     interfaces:
-    - name: nmstate-verify-br0
+    - name: nmverify-br0
       type: linux-bridge
       state: absent
-    - name: nmstate-verify-dummy0
+    - name: nmverify-d0
       type: dummy
       state: absent
 EOF
