@@ -263,6 +263,13 @@ _sec_amd_driver_policy() (
     _del_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'delete ns ${_ns}' | head -1 | cut -d: -f1)"
     chk "归属校验在删除命名空间之前" "1" \
         "$([ -n "${_rec_line}" ] && [ -n "${_del_line}" ] && [ "${_rec_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
+    # 前缀纠偏必须用对账后的复核快照(CodeRabbit 2026-12-21 Major)
+    chk "前缀纠偏引用对账后复核快照" "1" "$(printf '%s\n' "${MODTXT}" | grep -qF '_dc_fresh_json' && echo 1 || echo 0)"
+    chk "复核读取失败跳过(不回退旧快照)" "1" "$(printf '%s\n' "${MODTXT}" | grep -qF '不使用对账前快照' && echo 1 || echo 0)"
+    _fresh_line="$(printf '%s\n' "${MODTXT}" | grep -nF '_dc_fresh_json="$( (SSH' | head -1 | cut -d: -f1)"
+    _prefix_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'if [ -n "${_MIRROR}" ] && [ -n "${_dc_fresh_json}" ]' | head -1 | cut -d: -f1)"
+    chk "复核读取在前缀纠偏之前" "1" \
+        "$([ -n "${_fresh_line}" ] && [ -n "${_prefix_line}" ] && [ "${_fresh_line}" -lt "${_prefix_line}" ] && echo 1 || echo 0)"
     exit "${fail}"
 )
 

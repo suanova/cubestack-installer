@@ -821,6 +821,15 @@ PY
     fi
     rm -f "${_dc_live_tmp}" "${_dc_patch_tmp}"
 fi
+# ★ 前缀纠偏必须基于对账后的最新 CR(2026-12-21 CodeRabbit Major): 对账前快照的 image tag
+#   可能是旧值; 升级同时改镜像前缀+tag 时, 用旧快照会重建出"新前缀+旧 tag"并写回, 模块却报成功。
+#   这里复核读取; 读取失败则跳过前缀纠偏(绝不回退过期快照)。
+_dc_fresh_json=""
+if [ -n "${_dc_json}" ]; then
+    _dc_fresh_json="$( (SSH "${K}" -n "${NS}" get deviceconfig "${_dc_name}" -o json 2>/dev/null) || true )"
+    [ -n "${_dc_fresh_json}" ] \
+        || warn "  DeviceConfig 复核读取失败 → 跳过镜像前缀自检(不使用对账前快照)"
+fi
 _dc_state=""
 _dc_errmsg=""
 if [ -n "${_dc_json}" ]; then
@@ -860,12 +869,13 @@ else
 fi
 
 # 活体 CR 镜像前缀自检 + 纠偏(在线↔离线切换后 CR 可能残留旧前缀)
-if [ -n "${_MIRROR}" ] && [ -n "${_dc_json}" ]; then
+# 基于对账后的复核快照 _dc_fresh_json; 复核失败时为空 → 跳过(不用对账前旧快照)。
+if [ -n "${_MIRROR}" ] && [ -n "${_dc_fresh_json}" ]; then
     _patch_file="$(mktemp)" || _patch_file=""
     if [ -z "${_patch_file}" ]; then
         warn "  无法创建临时 patch 文件(mktemp 失败); 跳过 CR 镜像前缀自检"
     else
-    _changed="$(printf '%s' "${_dc_json}" | python3 -c '
+    _changed="$(printf '%s' "${_dc_fresh_json}" | python3 -c '
 import copy
 import json
 import sys
