@@ -26,15 +26,20 @@ init_remote_kubectl || exit 1
 
 NS="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
+# 直连端点(NodePort 模式下端口是 REGISTRY_NODEPORT 而非 5000; 部署机预检必须走直连端点)
+REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
 ROCM_TERM_TAG="${AMD_GPU_ROCM_TERMINAL_TAG:-6.4}"
+SAMPLE_INSPECT_REF=""
 if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" = "true" ]; then
     if [ -n "${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
         SAMPLE_REF="${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE%/}/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
     else
         SAMPLE_REF="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
     fi
+    SAMPLE_INSPECT_REF="${SAMPLE_REF}"
 else
     SAMPLE_REF="${REG_BASE}/mirrors/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+    SAMPLE_INSPECT_REF="${REG_DIRECT}/mirrors/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
 fi
 POD="amd-rocm-vectoradd-$$"
 
@@ -199,8 +204,8 @@ if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" != "true" ] \
    || [ -n "${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}" ]; then
     if ! command -v skopeo >/dev/null 2>&1; then
         warn "  本机无 skopeo, 跳过样例镜像预检(直接尝试拉取; 失败会以 Pod 结果裁决)"
-    elif ! skopeo inspect --tls-verify=false --no-creds "docker://${SAMPLE_REF}" >/dev/null 2>&1; then
-        warn "  验证样例镜像未就绪(跳过端到端样例): ${SAMPLE_REF}"
+    elif ! skopeo inspect --tls-verify=false --no-creds "docker://${SAMPLE_INSPECT_REF:-${SAMPLE_REF}}" >/dev/null 2>&1; then
+        warn "  验证样例镜像未就绪(跳过端到端样例): ${SAMPLE_INSPECT_REF:-${SAMPLE_REF}}"
         if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" = "true" ]; then
             warn "    在线模式: 确认 Harbor 前缀 ${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE} 已同步该镜像"
         else
