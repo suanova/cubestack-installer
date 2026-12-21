@@ -21,7 +21,7 @@ chk_contains "base operator pin" "kubernetes-nmstate-operator" "$(cat "${REPO_RO
 chk_contains "base handler pin" "kubernetes-nmstate-handler" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "module offline dir nmstate" "offline-files/nmstate" "$(cat "${MOD}")"
 chk_contains "base nmstate offline dir" "dest: offline-files/nmstate" "$(cat "${REPO_ROOT}/versions/base.yaml")"
-chk_contains "group" "vm-support:" "$(cat "${REPO_ROOT}/versions/groups.yaml")"
+chk_contains "group" "vm-host-net:" "$(cat "${REPO_ROOT}/versions/groups.yaml")"
 
 CONF="${TMP}/cluster.conf"
 cat > "${CONF}" <<'EOF'
