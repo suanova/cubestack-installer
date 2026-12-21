@@ -102,25 +102,36 @@ fi
 # ---------------- 渲染 + apply ----------------
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 render() { # <src> <dst>
+    local op_ver="${CNAO_VERSION#v}"
     if [ "${ONLINE}" = "1" ]; then
         if [ -n "${ONLINE_BASE}" ]; then
+            # 顺序: 先把 digest 引用转成上游 tag、把 operator tag 换成配置版本(仍为上游地址),
+            # 最后统一加一次 mirror 前缀(避免 prefix 被二次叠加)。
             sed -E \
-              -e "s|quay\.io/kubevirt/cni-default-plugins@sha256:[0-9a-f]+|${ONLINE_BASE}/quay.io/kubevirt/cni-default-plugins:${CNAO_CNI_DEFAULT_PLUGINS_TAG}|g" \
-              -e "s|quay\.io/kubevirt/bridge-marker@sha256:[0-9a-f]+|${ONLINE_BASE}/quay.io/kubevirt/bridge-marker:${CNAO_BRIDGE_MARKER_TAG}|g" \
+              -e "s|quay\.io/kubevirt/cluster-network-addons-operator:[A-Za-z0-9._-]+|quay.io/kubevirt/cluster-network-addons-operator:${CNAO_VERSION}|g" \
+              -e "s|quay\.io/kubevirt/cni-default-plugins@sha256:[0-9a-f]+|quay.io/kubevirt/cni-default-plugins:${CNAO_CNI_DEFAULT_PLUGINS_TAG}|g" \
+              -e "s|quay\.io/kubevirt/bridge-marker@sha256:[0-9a-f]+|quay.io/kubevirt/bridge-marker:${CNAO_BRIDGE_MARKER_TAG}|g" \
+              -e "s|(networkaddonsoperator\.network\.kubevirt\.io/version: )[A-Za-z0-9._-]+|\1${op_ver}|g" \
+              -e "/name: OPERATOR_VERSION$/,/value:/ s|^([[:space:]]*value: ).*|\1${op_ver}|" \
               -e "s|quay\.io/kubevirt/|${ONLINE_BASE}/quay.io/kubevirt/|g" \
               -e "s|ghcr\.io/k8snetworkplumbingwg/|${ONLINE_BASE}/ghcr.io/k8snetworkplumbingwg/|g" \
               "$1" > "$2"
         else
             sed -E \
+              -e "s|quay\.io/kubevirt/cluster-network-addons-operator:[A-Za-z0-9._-]+|quay.io/kubevirt/cluster-network-addons-operator:${CNAO_VERSION}|g" \
               -e "s|quay\.io/kubevirt/cni-default-plugins@sha256:[0-9a-f]+|quay.io/kubevirt/cni-default-plugins:${CNAO_CNI_DEFAULT_PLUGINS_TAG}|g" \
               -e "s|quay\.io/kubevirt/bridge-marker@sha256:[0-9a-f]+|quay.io/kubevirt/bridge-marker:${CNAO_BRIDGE_MARKER_TAG}|g" \
+              -e "s|(networkaddonsoperator\.network\.kubevirt\.io/version: )[A-Za-z0-9._-]+|\1${op_ver}|g" \
+              -e "/name: OPERATOR_VERSION$/,/value:/ s|^([[:space:]]*value: ).*|\1${op_ver}|" \
               "$1" > "$2"
         fi
     else
         sed -E \
-          -e "s|quay\.io/kubevirt/cluster-network-addons-operator:${CNAO_VERSION}|${REG_BASE}/kubevirt/cluster-network-addons-operator:${CNAO_VERSION}|g" \
+          -e "s|quay\.io/kubevirt/cluster-network-addons-operator:[A-Za-z0-9._-]+|${REG_BASE}/kubevirt/cluster-network-addons-operator:${CNAO_VERSION}|g" \
           -e "s|quay\.io/kubevirt/cni-default-plugins@sha256:[0-9a-f]+|${REG_BASE}/kubevirt/cni-default-plugins:${CNAO_CNI_DEFAULT_PLUGINS_TAG}|g" \
           -e "s|quay\.io/kubevirt/bridge-marker@sha256:[0-9a-f]+|${REG_BASE}/kubevirt/bridge-marker:${CNAO_BRIDGE_MARKER_TAG}|g" \
+          -e "s|(networkaddonsoperator\.network\.kubevirt\.io/version: )[A-Za-z0-9._-]+|\1${op_ver}|g" \
+          -e "/name: OPERATOR_VERSION$/,/value:/ s|^([[:space:]]*value: ).*|\1${op_ver}|" \
           "$1" > "$2"
     fi
 }

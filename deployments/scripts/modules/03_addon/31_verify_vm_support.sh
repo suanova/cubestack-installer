@@ -23,7 +23,9 @@ if ! SSH "${K}" get networkaddonsconfig cluster >/dev/null 2>&1 \
     exit 0
 fi
 
-mapfile -t HOSTS < <(VM_SUPPORT_ENABLED=true vm_hosts_resolve) || exit 1
+if ! _hosts_out="$(VM_SUPPORT_ENABLED=true vm_hosts_resolve)"; then exit 1; fi
+HOSTS=()
+if [ -n "${_hosts_out}" ]; then mapfile -t HOSTS <<< "${_hosts_out}"; fi
 [ "${#HOSTS[@]}" -gt 0 ] || { err "VM_HOSTS 未选出节点"; exit 1; }
 
 k8s_node_name_for_ip() {
@@ -36,6 +38,7 @@ for h in "${HOSTS[@]}"; do
     [ -n "${n}" ] || { err "无法反查 ${h} 的 K8s node name"; exit 1; }
     NODE_NAMES+=("${n}"); IPS+=("${ip}"); USERS+=("$(ssh_user_for_ip "${ip}")")
 done
+vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
 
 cleanup() {
     SSH "${K}" delete nncp "nmstate-verify-$(printf '%s' "${NODE_NAMES[0]}" | tr '/.' '--')" --ignore-not-found=true >/dev/null 2>&1 || true
@@ -114,7 +117,12 @@ else
 fi
 
 say "⑤ 共享 cnv-bridge NAD ..."
-SSH "${K} apply -f -" < "${REPO_ROOT}/deployments/cubestack-addon/vm-support/cnv-bridge-nad.yaml" >/dev/null
+# 按 VM_HOST_BRIDGE 渲染 NAD(默认 br0): 资源注解与 CNI bridge 字段必须与 NNCP 网桥一致
+sed -E \
+  -e "s|bridge\.network\.kubevirt\.io/br0|bridge.network.kubevirt.io/${BRIDGE}|g" \
+  -e "s|\"bridge\":\"br0\"|\"bridge\":\"${BRIDGE}\"|g" \
+  "${REPO_ROOT}/deployments/cubestack-addon/vm-support/cnv-bridge-nad.yaml" \
+  | SSH "${K} apply -f -" >/dev/null
 _nad_json="$(SSH "${K}" -n default get network-attachment-definitions cnv-bridge -o json 2>/dev/null || true)"
 [ -n "${_nad_json}" ] || { err "cnv-bridge NAD 读取失败"; exit 1; }
 _ann="$(printf '%s' "${_nad_json}" | python3 -c '
@@ -124,6 +132,15 @@ print((d.get("metadata", {}).get("annotations") or {}).get("k8s.v1.cni.cncf.io/r
 ' 2>/dev/null || true)"
 [ "${_ann}" = "bridge.network.kubevirt.io/${BRIDGE}" ] \
     || { err "cnv-bridge NAD 缺少资源注解 k8s.v1.cni.cncf.io/resourceName=bridge.network.kubevirt.io/${BRIDGE}(当前: ${_ann:-空})"; exit 1; }
+_cfg="$(printf '%s' "${_nad_json}" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print((d.get("spec") or {}).get("config", ""))
+' 2>/dev/null || true)"
+case "${_cfg}" in
+    *"\"bridge\":\"${BRIDGE}\""*) : ;;
+    *) err "cnv-bridge NAD config 的 bridge 字段与 VM_HOST_BRIDGE=${BRIDGE} 不一致: ${_cfg}"; exit 1 ;;
+esac
 ok "共享 cnv-bridge NAD 已创建(资源 ${_ann})"
 
 say "⑥ 安全测试 NNCP(dummy + linux-bridge) ..."

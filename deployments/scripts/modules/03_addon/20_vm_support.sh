@@ -32,7 +32,9 @@ fi
 [ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || { say "VM_SUPPORT_ENABLED=false, 跳过 VM 宿主准备"; exit 0; }
 
 init_remote_kubectl || exit 1
-mapfile -t HOSTS < <(vm_hosts_resolve)
+if ! _hosts_out="$(vm_hosts_resolve)"; then exit 1; fi
+HOSTS=()
+if [ -n "${_hosts_out}" ]; then mapfile -t HOSTS <<< "${_hosts_out}"; fi
 [ "${#HOSTS[@]}" -gt 0 ] || { err "VM_HOSTS 未选出任何节点"; exit 1; }
 
 k8s_node_name_for_ip() {
@@ -46,6 +48,7 @@ for h in "${HOSTS[@]}"; do
     [ -n "${n}" ] || { err "无法从 InternalIP=${ip} 反查 K8s node name(${h})"; exit 1; }
     NODE_NAMES+=("${n}")
 done
+vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
 
 say "[1/4] OS 预检(只读; OS 包由 OS 团队/手动包负责) ..."
 bash "${SCRIPT_DIR}/tools/node/vm-host-preflight.sh" --check

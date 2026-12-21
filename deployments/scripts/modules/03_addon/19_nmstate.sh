@@ -92,14 +92,22 @@ fi
 
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 render() { # <src> <dst>
-    if [ "${ONLINE}" = "1" ] && [ -n "${ONLINE_BASE}" ]; then
-        sed -E "s|quay\.io/nmstate/|${ONLINE_BASE}/quay.io/nmstate/|g" "$1" > "$2"
-    elif [ "${ONLINE}" = "1" ]; then
-        cp -f "$1" "$2"
+    local -a tag_rules=(
+      -e "s|quay\.io/nmstate/kubernetes-nmstate-operator:[A-Za-z0-9._-]+|quay.io/nmstate/kubernetes-nmstate-operator:${NMSTATE_VERSION}|g"
+      -e "s|quay\.io/nmstate/kubernetes-nmstate-handler:[A-Za-z0-9._-]+|quay.io/nmstate/kubernetes-nmstate-handler:${NMSTATE_VERSION}|g"
+    )
+    if [ "${ONLINE}" = "1" ]; then
+        if [ -n "${ONLINE_BASE}" ]; then
+            # 先写入选定版本(仍为上游地址), 再统一加 mirror 前缀
+            sed -E "${tag_rules[@]}" \
+              -e "s|quay\.io/nmstate/|${ONLINE_BASE}/quay.io/nmstate/|g" "$1" > "$2"
+        else
+            sed -E "${tag_rules[@]}" "$1" > "$2"
+        fi
     else
         sed -E \
-          -e "s|quay\.io/nmstate/kubernetes-nmstate-operator:${NMSTATE_VERSION}|${REG_BASE}/nmstate/kubernetes-nmstate-operator:${NMSTATE_VERSION}|g" \
-          -e "s|quay\.io/nmstate/kubernetes-nmstate-handler:${NMSTATE_VERSION}|${REG_BASE}/nmstate/kubernetes-nmstate-handler:${NMSTATE_VERSION}|g" \
+          -e "s|quay\.io/nmstate/kubernetes-nmstate-operator:[A-Za-z0-9._-]+|${REG_BASE}/nmstate/kubernetes-nmstate-operator:${NMSTATE_VERSION}|g" \
+          -e "s|quay\.io/nmstate/kubernetes-nmstate-handler:[A-Za-z0-9._-]+|${REG_BASE}/nmstate/kubernetes-nmstate-handler:${NMSTATE_VERSION}|g" \
           "$1" > "$2"
     fi
 }

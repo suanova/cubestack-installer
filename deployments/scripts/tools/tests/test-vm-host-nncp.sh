@@ -14,7 +14,21 @@ case "$*" in
   *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
   *"bash -s"*)
     cat >/dev/null 2>&1 || true
-    cat <<'OUT'
+    if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
+      cat <<'OUT'
+route=default via 192.0.2.1 dev br0 proto static
+ndef=1
+gw=192.0.2.1
+iface=br0
+iftype=bridge
+brports=ens3
+addr=192.0.2.2/24
+naddr=1
+dynamic=0
+mac=02:00:00:00:00:02
+OUT
+    else
+      cat <<'OUT'
 route=default via 192.0.2.1 dev ens3 proto static
 ndef=1
 gw=192.0.2.1
@@ -25,6 +39,7 @@ naddr=1
 dynamic=0
 mac=02:00:00:00:00:02
 OUT
+    fi
     ;;
   *) echo "ok" ;;
 esac
@@ -72,5 +87,23 @@ sed 's/^VM_HOST_BRIDGE=br0/VM_HOST_BRIDGE=br1/' "${TMP}/cluster.conf" > "${TMP}/
 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-br1.conf" LOG_VERBOSE=0 \
     bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-br1" >/dev/null 2>&1
 chk_contains "桥名参与 NNCP 名" "name: br1-w1" "$(cat "${TMP}/out-br1/w1.yaml" 2>/dev/null)"
+
+# 已应用 NNCP 的节点(default route dev br0): 从 brports 恢复 uplink 并生成同构 NNCP
+FAKE_BRIDGE=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-recover" >/dev/null 2>&1
+rec="$(cat "${TMP}/out-recover/w1.yaml" 2>/dev/null)"
+chk_contains "恢复: 网桥名" "name: br0" "${rec}"
+chk_contains "恢复: uplink 从 brports 恢复" "copy-mac-from: ens3" "${rec}"
+chk_contains "恢复: uplink ethernet" "      type: ethernet" "${rec}"
+chk_contains "恢复: 网桥 port" "- name: ens3" "${rec}"
+
+# 显式输出目录若是符号链接必须拒绝
+ln -s "${TMP}/target" "${TMP}/out-link"
+if PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-link" >/dev/null 2>&1; then
+    echo "  FAIL 符号链接输出目录未被拒绝"; fail=1
+else
+    echo "  ok  符号链接输出目录被拒绝"
+fi
 
 exit "${fail}"

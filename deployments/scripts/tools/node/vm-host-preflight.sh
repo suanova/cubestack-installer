@@ -16,7 +16,9 @@ init_remote_kubectl || exit 1
 
 case "${1:-}" in --check|"") ;; *) err "未知参数: $1"; exit 1 ;; esac
 
-mapfile -t HOSTS < <(vm_hosts_resolve) || exit 1
+if ! _hosts_out="$(vm_hosts_resolve)"; then exit 1; fi
+HOSTS=()
+if [ -n "${_hosts_out}" ]; then mapfile -t HOSTS <<< "${_hosts_out}"; fi
 [ "${#HOSTS[@]}" -gt 0 ] || { err "VM_HOSTS 未选出任何节点"; exit 1; }
 
 FAILED=0
@@ -74,6 +76,9 @@ if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
     [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
       [ -d "/sys/class/net/${iface}/bridge" ] && echo "iftype=bridge" || echo "iftype=ethernet"; } }
+  if [ -d "/sys/class/net/${iface}/bridge" ]; then
+    echo "brports=$(ls -1 "/sys/class/net/${iface}/brif" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+  fi
   echo "addr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{print $4; exit}')"
   echo "naddr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | wc -l)"
   echo "dynamic=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | grep -c dynamic)"
@@ -89,7 +94,7 @@ REMOTE
     nm="$(get nm)"; libvirt="$(get libvirt)"; qemu="$(get qemu)"
     route="$(get route)"; iface="$(get iface)"; iftype="$(get iftype)"; addr="$(get addr)"
     naddr="$(get naddr)"; dynamic="$(get dynamic)"; ndef="$(get ndef)"; cgroup="$(get cgroup)"
-    nm_iface="$(get nm_iface)"
+    nm_iface="$(get nm_iface)"; brports="$(get brports)"
 
     case "${os}" in
         22.04|24.04) _add "$h" os ok "${os}" ;;
@@ -139,6 +144,20 @@ REMOTE
         fi
     elif [ "${ndef:-0}" != "1" ]; then
         _add "$h" uplink fail "默认路由数量=${ndef:-0}; auto 模式只支持恰好一条, 请用 VM_HOST_NET_OVERRIDES"
+    elif [ "${iftype}" = "bridge" ] && [ "${iface}" = "${VM_HOST_BRIDGE:-br0}" ]; then
+        _ports="${brports:-}"
+        if [ -z "${_ports}" ]; then
+            _add "$h" uplink fail "配置网桥 ${iface} 没有 slave port"
+        elif ! vm_iface_name_valid "${_ports}"; then
+            _add "$h" uplink fail "配置网桥 ${iface} 的 port 非法或非单一(${_ports}); 仅支持单 uplink"
+        elif [ "${VM_HOST_UPLINK:-auto}" != "auto" ] && [ -n "${VM_HOST_UPLINK:-}" ] && [ "${_ports}" != "${VM_HOST_UPLINK}" ]; then
+            _add "$h" uplink fail "配置网桥 ${iface} port=${_ports} 与 VM_HOST_UPLINK=${VM_HOST_UPLINK} 不一致"
+        elif [ "${dynamic:-0}" != "0" ] || [ "${naddr:-0}" != "1" ] || [ -z "${addr}" ] \
+             || ! printf '%s' "${addr}" | grep -Eq '^[0-9.]+/[0-9]+$'; then
+            _add "$h" uplink fail "配置网桥 ${iface} 非唯一静态 IPv4(数量=${naddr:-0}, 当前: ${addr:-空})"
+        else
+            _add "$h" uplink ok "configured bridge ${iface} port=${_ports} ${addr}"
+        fi
     elif [ "${iftype}" != "ethernet" ]; then
         _add "$h" uplink fail "默认路由网卡 ${iface} 是 ${iftype}; 不支持自动迁移, 请用 VM_HOST_NET_OVERRIDES"
     elif [ "${dynamic:-0}" != "0" ]; then

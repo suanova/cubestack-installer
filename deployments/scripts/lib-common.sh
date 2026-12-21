@@ -1284,6 +1284,23 @@ load_config() {
         export "${_k}"
     done
     unset _pair _k _d _v
+    # VM 支持开关归一化(与 module_default_on 的 true/1/yes/on 一致): 调度器按
+    # true/1/yes/on 选中模块时, 模块内 `[ "$VAR" = true ]` 也必须成立; CNAO/NMSTATE
+    # 子开关缺省跟随 VM_SUPPORT_ENABLED 再统一归一化。
+    _vm_sup="${VM_SUPPORT_ENABLED:-false}"
+    CNAO_ENABLED="${CNAO_ENABLED:-${_vm_sup}}"
+    NMSTATE_ENABLED="${NMSTATE_ENABLED:-${_vm_sup}}"
+    KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"
+    for _k in VM_SUPPORT_ENABLED CNAO_ENABLED NMSTATE_ENABLED KUBEVIRT_ENABLED; do
+        _v="$(eval "printf '%s' \"\${${_k}:-false}\"")"
+        _v="${_v//[[:space:]]/}"
+        case "${_v,,}" in
+            true|1|yes|on) printf -v "${_k}" '%s' "true" ;;
+            *)             printf -v "${_k}" '%s' "false" ;;
+        esac
+        export "${_k}"
+    done
+    unset _vm_sup _k _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -2789,6 +2806,7 @@ ceph_storage_hosts() {
 # VM_SUPPORT_ENABLED=false 时直接返回 0(空输出)，便于模块在开关关闭时 no-op。
 vm_hosts_resolve() {
     local _h _line _hit _role _seen=" "
+    local -a _out=()
     [ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || return 0
     [ -n "${VM_HOSTS:-}" ] || { err "VM_SUPPORT_ENABLED=true 但 VM_HOSTS 为空; 请显式选择 VM 宿主(hostname 或 IP, 逗号分隔)"; return 1; }
     for _h in ${VM_HOSTS//,/ }; do
@@ -2809,8 +2827,11 @@ vm_hosts_resolve() {
         fi
         case "${_seen}" in *" ${_hit} "*) continue ;; esac
         _seen="${_seen}${_hit} "
-        printf '%s\n' "${_hit}"
+        _out+=("${_hit}")
     done
+    # 完整校验通过后才输出: 防止 mapfile < <(...) 忽略进程替换退出码时消费到部分前缀
+    [ "${#_out[@]}" -gt 0 ] && printf '%s\n' "${_out[@]}"
+    return 0
 }
 
 # ---------------- VM 宿主网络命名校验(唯一实现) ----------------
@@ -2842,6 +2863,25 @@ vm_nncp_name_valid() {
     local n="${1:-}"
     [ "${#n}" -ge 1 ] && [ "${#n}" -le 253 ] || return 1
     [[ "${n}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || return 1
+    return 0
+}
+
+# 校验一组节点生成的 NNCP 名互不冲突(如 worker.a 与 worker-a 都会归一成 br0-worker-a)。
+# 用法: vm_host_nncp_names_validate <node>...
+vm_host_nncp_names_validate() {
+    local i j n1 n2 name1 name2
+    local -a _nodes=("$@")
+    for i in "${!_nodes[@]}"; do
+        name1="$(vm_host_nncp_name "${_nodes[$i]}")"
+        for ((j = i + 1; j < ${#_nodes[@]}; j++)); do
+            n1="${_nodes[$i]}"; n2="${_nodes[$j]}"
+            name2="$(vm_host_nncp_name "${n2}")"
+            if [ "${name1}" = "${name2}" ]; then
+                err "NNCP 名冲突: 节点 ${n1} 与 ${n2} 均生成 '${name1}'; 请避免仅靠 . _ 等字符区分的节点名"
+                return 1
+            fi
+        done
+    done
     return 0
 }
 

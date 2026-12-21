@@ -108,6 +108,46 @@ dynamic=0
 cgroup=cgroup2fs
 OUT
   ;;
+  bridge_ok) cat <<'OUT'
+os=22.04
+virt=intel
+kvm=yes
+vmt=bare
+nested=Y
+nm=active
+libvirt=absent
+qemu=absent
+route=default via 192.0.2.1 dev br0 proto static
+ndef=1
+iface=br0
+iftype=bridge
+brports=ens3
+addr=192.0.2.2/24
+naddr=1
+dynamic=0
+cgroup=cgroup2fs
+OUT
+  ;;
+  bridge_bad) cat <<'OUT'
+os=22.04
+virt=intel
+kvm=yes
+vmt=bare
+nested=Y
+nm=active
+libvirt=absent
+qemu=absent
+route=default via 192.0.2.1 dev br9 proto static
+ndef=1
+iface=br9
+iftype=bridge
+brports=ens3
+addr=192.0.2.2/24
+naddr=1
+dynamic=0
+cgroup=cgroup2fs
+OUT
+  ;;
 esac
 FAKE
 chmod +x "${TMP}/bin/ssh"
@@ -161,5 +201,13 @@ sed 's|w1=bond0,|w1=bond0-very-long-name,|' "${TMP}/cluster-explicit.conf" > "${
 out="$(PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit-bad.conf" FAKE_MODE="bond" LOG_VERBOSE=0 bash "${TOOL}" --check 2>&1)"; rc=$?
 chk "explicit 过长接口名退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
 chk_contains "提示接口名非法" "接口名非法" "${out}"
+
+# 已应用 NNCP 的配置网桥 br0 可恢复通过; 未纳管 bridge(br9)仍失败
+out="$(run bridge_ok)"; rc=$?
+chk "已配置网桥恢复退出 0" "${rc}" "0"
+chk_contains "报告 configured bridge" "configured bridge br0 port=ens3" "${out}"
+out="$(run bridge_bad)"; rc=$?
+chk "未纳管 bridge 退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示未纳管 bridge" "默认路由网卡 br9 是 bridge" "${out}"
 
 exit "${fail}"

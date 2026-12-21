@@ -28,7 +28,8 @@ vm_iface_name_valid "${BRIDGE_NAME}" || {
 
 ACTION="generate"
 NODES_ARG=""
-OUT_DIR="/tmp/cubestack-vm-host-nncp"
+OUT_DIR=""
+OUT_DIR_EXPLICIT=0
 ASSUME_YES=0
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -38,13 +39,49 @@ while [ $# -gt 0 ]; do
         --cleanup-stale) ACTION=cleanup ;;
         --nodes) NODES_ARG="${2:?--nodes 需要值}"; shift ;;
         --node-name) NODES_ARG="${2:?--node-name 需要值}"; shift ;;
-        --out) OUT_DIR="${2:?--out 需要值}"; shift ;;
+        --out) OUT_DIR="${2:?--out 需要值}"; OUT_DIR_EXPLICIT=1; shift ;;
         --yes|-y) ASSUME_YES=1 ;;
         *) err "未知参数: $1"; exit 1 ;;
     esac
     shift
 done
 [ "${ASSUME_YES}" = "1" ] && export CUBESTACK_ASSUME_YES=1
+
+# 输出目录安全: 未显式 --out 时用独占私有临时目录并在退出时清理; 显式目录拒绝符号链接、
+# 非当前属主或组/其他可写的目录(防预置路径/符号链接把特权写入重定向到任意目标)。
+CLEANUP_OUT_DIR=0
+cleanup_out_dir() {
+    if [ "${CLEANUP_OUT_DIR}" = "1" ] && [ -n "${OUT_DIR:-}" ] && [ -d "${OUT_DIR}" ]; then
+        rm -rf -- "${OUT_DIR}"
+    fi
+    return 0
+}
+trap cleanup_out_dir EXIT
+if [ "${OUT_DIR_EXPLICIT}" = "0" ]; then
+    OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/cubestack-vm-host-nncp.XXXXXX")" \
+        || { err "无法创建私有临时输出目录"; exit 1; }
+    chmod 0700 -- "${OUT_DIR}" 2>/dev/null || true
+    CLEANUP_OUT_DIR=1
+else
+    [ -L "${OUT_DIR}" ] && { err "输出目录不能是符号链接: ${OUT_DIR}"; exit 1; }
+    if [ -e "${OUT_DIR}" ]; then
+        [ -d "${OUT_DIR}" ] || { err "输出路径不是目录: ${OUT_DIR}"; exit 1; }
+    else
+        mkdir -p -- "${OUT_DIR}" || { err "无法创建输出目录: ${OUT_DIR}"; exit 1; }
+        chmod 0700 -- "${OUT_DIR}" 2>/dev/null || true
+    fi
+    _out_uid="$(stat -c '%u' "${OUT_DIR}" 2>/dev/null || true)"
+    _out_mode="$(stat -c '%a' "${OUT_DIR}" 2>/dev/null || true)"
+    [ "${_out_uid}" = "$(id -u)" ] || {
+        err "输出目录属主不安全(需当前 uid=$(id -u)): ${OUT_DIR}(属主=${_out_uid:-未知})"; exit 1; }
+    case "${_out_mode}" in
+        ''|*[!0-7]*) err "无法读取输出目录权限: ${OUT_DIR}"; exit 1 ;;
+    esac
+    if (( (8#${_out_mode} & 022) != 0 )); then
+        err "输出目录对组/其他用户可写(不安全): ${OUT_DIR}(mode=${_out_mode})"; exit 1
+    fi
+    unset _out_uid _out_mode
+fi
 
 HOSTS=(); HOST_IPS=(); HOST_USERS=(); NODE_NAMES=()
 P_IFACE=(); P_IP=(); P_PREFIX=(); P_GW=(); P_MAC=()
@@ -59,8 +96,10 @@ matches_filter() { # <node> <hostname>
 }
 
 build_targets() {
-    local h ip n
-    mapfile -t _hosts < <(VM_SUPPORT_ENABLED=true vm_hosts_resolve) || exit 1
+    local h ip n _hosts_out
+    if ! _hosts_out="$(VM_SUPPORT_ENABLED=true vm_hosts_resolve)"; then exit 1; fi
+    local -a _hosts=()
+    if [ -n "${_hosts_out}" ]; then mapfile -t _hosts <<< "${_hosts_out}"; fi
     for h in "${_hosts[@]:-}"; do
         [ -n "${h}" ] || continue
         ip="$(node_ip_by_hostname "${h}")" || { err "NODES 无 ${h}"; exit 1; }
@@ -70,6 +109,7 @@ build_targets() {
         HOSTS+=("${h}"); HOST_IPS+=("${ip}"); HOST_USERS+=("$(ssh_user_for_ip "${ip}")"); NODE_NAMES+=("${n}")
     done
     [ "${#HOSTS[@]}" -gt 0 ] || { err "没有匹配的 VM 宿主(检查 VM_HOSTS/--nodes)"; exit 1; }
+    vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
 }
 
 probe_node() { # <host> <ip> <user> [uplink] -> key=value lines
@@ -90,6 +130,9 @@ if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
     [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
       [ -d "/sys/class/net/${iface}/bridge" ] && echo "iftype=bridge" || echo "iftype=ethernet"; } }
+  if [ -d "/sys/class/net/${iface}/bridge" ]; then
+    echo "brports=$(ls -1 "/sys/class/net/${iface}/brif" 2>/dev/null | tr '\n' ',' | sed 's/,$//')"
+  fi
   echo "addr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | awk '{print $4; exit}')"
   echo "naddr=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | wc -l)"
   echo "dynamic=$(ip -4 -o addr show dev "${iface}" 2>/dev/null | grep -c dynamic)"
@@ -124,7 +167,7 @@ parse_override() { # <host> <node> -> key=value lines or 1
 }
 
 validate_probe() { # <host> <raw>
-    local h="$1" raw="$2" ndef iftype dynamic naddr addr route iface
+    local h="$1" raw="$2" ndef iftype dynamic naddr addr route iface brports
     ndef="$(printf '%s\n' "${raw}" | sed -n 's/^ndef=//p' | head -1)"
     iftype="$(printf '%s\n' "${raw}" | sed -n 's/^iftype=//p' | head -1)"
     dynamic="$(printf '%s\n' "${raw}" | sed -n 's/^dynamic=//p' | head -1)"
@@ -132,8 +175,24 @@ validate_probe() { # <host> <raw>
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
     route="$(printf '%s\n' "${raw}" | sed -n 's/^route=//p' | head -1)"
     iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
+    brports="$(printf '%s\n' "${raw}" | sed -n 's/^brports=//p' | head -1)"
     [ -n "${route}" ] || { err "${h}: 无默认路由"; return 1; }
     [ "${ndef:-0}" = "1" ] || { err "${h}: 默认路由数量=${ndef:-0}, auto 只支持一条"; return 1; }
+    vm_iface_name_valid "${iface}" || { err "${h}: 默认路由/配置网桥接口名非法: '${iface}'"; return 1; }
+    if [ "${iftype}" = "bridge" ]; then
+        # 已应用过 NNCP 的节点: 默认路由走配置网桥; 校验单 port 与静态地址后可安全重放
+        [ "${iface}" = "${BRIDGE_NAME}" ] || {
+            err "${h}: 默认路由网卡 ${iface} 是未纳管 bridge(仅已配置的 ${BRIDGE_NAME} 可恢复)"; return 1; }
+        vm_iface_name_valid "${brports}" || {
+            err "${h}: 配置网桥 ${iface} 的 port 非法或非单一('${brports:-空}'); 仅支持单 uplink"; return 1; }
+        if [ "${VM_HOST_UPLINK:-auto}" != "auto" ] && [ -n "${VM_HOST_UPLINK:-}" ] && [ "${brports}" != "${VM_HOST_UPLINK}" ]; then
+            err "${h}: 配置网桥 ${iface} port=${brports} 与 VM_HOST_UPLINK=${VM_HOST_UPLINK} 不一致"; return 1
+        fi
+        [ "${dynamic:-0}" = "0" ] || { err "${h}: 配置网桥 ${iface} 使用 DHCP, 只支持静态 IPv4"; return 1; }
+        [ "${naddr:-0}" = "1" ] && [ -n "${addr}" ] && printf '%s' "${addr}" | grep -Eq '^[0-9.]+/[0-9]+$' \
+            || { err "${h}: 配置网桥 ${iface} 无法探测唯一静态 IPv4(naddr=${naddr:-0}, addr=${addr:-空})"; return 1; }
+        return 0
+    fi
     [ "${iftype}" = "ethernet" ] || { err "${h}: 默认路由网卡类型=${iftype}, 需显式覆盖"; return 1; }
     vm_iface_name_valid "${iface}" || { err "${h}: uplink 接口名非法: '${iface}'"; return 1; }
     [ "${dynamic:-0}" = "0" ] || { err "${h}: 使用 DHCP, auto 只支持静态 IPv4"; return 1; }
@@ -142,9 +201,22 @@ validate_probe() { # <host> <raw>
     return 0
 }
 
+normalize_probe() { # <raw> -> 默认路由在已配置网桥上时, 从 brports 恢复单 uplink 以生成同构 NNCP
+    local raw="$1" iftype brports
+    iftype="$(printf '%s\n' "${raw}" | sed -n 's/^iftype=//p' | head -1)"
+    if [ "${iftype}" = "bridge" ]; then
+        brports="$(printf '%s\n' "${raw}" | sed -n 's/^brports=//p' | head -1)"
+        printf '%s\n' "${raw}" | sed -E \
+          -e "s|^iface=.*|iface=${brports}|" \
+          -e "s|^iftype=.*|iftype=ethernet|"
+    else
+        printf '%s\n' "${raw}"
+    fi
+}
+
 write_nncp() { # <node> <raw> <out>
     local n="$1" raw="$2" out="$3"
-    local iface gw addr ip prefix s
+    local iface gw addr ip prefix s tmp_out
     iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
     gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
@@ -154,6 +226,8 @@ write_nncp() { # <node> <raw> <out>
     [ "${iface}" != "${bridge}" ] || { err "${n}: uplink 与 bridge 不能同名: '${iface}'"; return 1; }
     local name; name="$(vm_host_nncp_name "${n}" "${bridge}")"
     vm_nncp_name_valid "${name}" || { err "${n}: 生成的 NNCP 名非法: '${name}'"; return 1; }
+    # 独占创建临时文件再原子替换, 避免跟随预置符号链接写任意目标
+    tmp_out="$(mktemp "${out}.tmp.XXXXXX")" || { err "${n}: 无法创建临时输出文件: ${out}"; return 1; }
     {
         echo "apiVersion: nmstate.io/v1"
         echo "kind: NodeNetworkConfigurationPolicy"
@@ -209,12 +283,14 @@ write_nncp() { # <node> <raw> <out>
         echo "      - destination: 0.0.0.0/0"
         echo "        next-hop-address: ${gw}"
         echo "        next-hop-interface: ${bridge}"
-    } > "${out}"
+    } > "${tmp_out}"
+    mv -f -- "${tmp_out}" "${out}" || { rm -f -- "${tmp_out}"; err "${n}: 写入 NNCP 文件失败: ${out}"; return 1; }
     printf '%s\n' "${name}"
 }
 
 prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>"
     local i raw name
+    vm_host_nncp_names_validate "${NODE_NAMES[@]}" || return 1
     mkdir -p "${OUT_DIR}"
     for i in "${!HOSTS[@]}"; do
         if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
@@ -227,7 +303,8 @@ prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<
                     || { err "${HOSTS[$i]}: 拓扑不支持 auto, 且无匹配 VM_HOST_NET_OVERRIDES"; return 1; }
             fi
         fi
-        name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")"
+        raw="$(normalize_probe "${raw}")"
+        name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")" || return 1
         printf '%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}"
     done
 }
@@ -248,13 +325,14 @@ wait_available() { # <nncp> <node>
 health_check() { # <node> <ip> <bridge>
     local node="$1" ip="$2" bridge="$3" u
     u="$(ssh_user_for_ip "${ip}")"
-    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "ip route show default 2>/dev/null | grep -q 'dev ${bridge}'" </dev/null \
-        || { err "${node}: 默认路由未经过 ${bridge}"; return 1; }
     SSH "${K}" wait --for=condition=Ready node/"${node}" --timeout=60s >/dev/null 2>&1 \
         || { err "${node}: Node 未 Ready"; return 1; }
     [ "$(SSH "${K}" get --raw='/healthz' 2>/dev/null)" = "ok" ] \
         || { err "${node}: API /healthz 失败"; return 1; }
+    # 路由复核放在 Ready / healthz 之后, 覆盖检查期间被看门狗回滚的窗口
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "ip route show default 2>/dev/null | grep -q 'dev ${bridge}'" </dev/null \
+        || { err "${node}: 默认路由未经过 ${bridge}"; return 1; }
     return 0
 }
 
@@ -278,6 +356,7 @@ cat > /usr/local/sbin/cubestack-vmhost-rollback <<SH
 #!/bin/bash
 set -e
 ts="\$1"
+touch "${backup_root}/\${ts}/rollback-applied"
 cp -a "${backup_root}/\${ts}/netplan/." /etc/netplan/
 if [ -d "${backup_root}/\${ts}/nm-system-connections" ]; then
     mkdir -p /etc/NetworkManager/system-connections
@@ -295,10 +374,28 @@ echo "$ts"
 REMOTE
 }
 
-cancel_watchdog() { # <ip> <user>
-    local ip="$1" u="$2"
+cancel_watchdog() { # <ip> <user> <backup-case-dir>
+    local ip="$1" u="$2" case_dir="$3"
     ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "sudo -n systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true; sudo -n systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true" </dev/null || true
+        "sudo -n bash -s -- '${case_dir}'" <<'REMOTE'
+set -e
+case_dir="$1"
+if [ -e "${case_dir}/rollback-applied" ]; then
+    echo "ROLLBACK_ALREADY_RAN: ${case_dir}/rollback-applied" >&2
+    exit 1
+fi
+systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true
+systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true
+if [ -e "${case_dir}/rollback-applied" ]; then
+    echo "ROLLBACK_ALREADY_RAN: ${case_dir}/rollback-applied" >&2
+    exit 1
+fi
+if systemctl is-active --quiet cubestack-vmhost-rollback.timer; then
+    echo "WATCHDOG_STILL_ACTIVE" >&2
+    exit 1
+fi
+exit 0
+REMOTE
 }
 
 do_generate() {
@@ -333,11 +430,12 @@ do_apply() {
         ts="$(backup_and_watchdog "${HOSTS[$idx]}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}")" \
             || { err "${node}: 备份/看门狗创建失败"; return 1; }
         SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
-        if wait_available "${name}" "${node}" && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}"; then
-            cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}"
+        if wait_available "${name}" "${node}" \
+           && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" \
+           && cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${VM_HOST_BACKUP_DIR}/${ts}"; then
             ok "${node}: NNCP Available, 节点健康检查通过"
         else
-            err "${node}: 应用失败, 执行节点侧回滚"
+            err "${node}: 应用失败或看门狗已触发, 执行节点侧回滚"
             SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1 || true
             ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$idx]}@${HOST_IPS[$idx]}" \
                 "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null || true
@@ -349,6 +447,7 @@ do_apply() {
 do_rollback() {
     local line node yaml name i idx ts
     build_targets
+    vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
     confirm_yes_no "将删除 NNCP 并用最近备份恢复网络; 这是第二次断网操作" 0 || return 1
     for i in "${!NODE_NAMES[@]}"; do
         node="${NODE_NAMES[$i]}"
@@ -366,6 +465,7 @@ do_rollback() {
 do_cleanup() {
     local name expected=" " node
     build_targets
+    vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
     for node in "${NODE_NAMES[@]}"; do expected+="$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}") "; done
     while IFS= read -r name; do
         [ -n "${name}" ] || continue

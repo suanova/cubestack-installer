@@ -60,6 +60,12 @@ sed -i 's/^VM_HOSTS=.*/VM_HOSTS="w1"/' "${CONF}"
 out="$(resolve)"; rc=$?
 chk "worker 解析退出 0" "${rc}" "0"
 chk "worker 解析结果" "$(printf '%s' "${out}" | tr -d '\n')" "w1"
+# 部分非法列表: 不得输出已解析的前缀(防 mapfile 忽略进程替换失败后只处理 w1)
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS="w1,nope"/' "${CONF}"
+out="$(CLUSTER_CONF="${CONF}" LOG_VERBOSE=0 bash -c 'source "$1"; load_config; vm_hosts_resolve' _ "${LIB}" 2>/dev/null)"; rc=$?
+chk "部分非法列表退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk "部分非法列表无部分输出" "${out}" ""
+sed -i 's/^VM_HOSTS=.*/VM_HOSTS="w1"/' "${CONF}"
 
 echo "== ④ CNAO merged manifest / module / pin =="
 CNAO_MAN="${REPO_ROOT}/deployments/cubestack-addon/cnao/cnao.yaml"
@@ -87,5 +93,26 @@ chk "NNCP 名合法" "$(name_eval 'vm_nncp_name_valid br0-10-66-3-43 && echo yes
 chk "非法 NNCP 名" "$(name_eval 'vm_nncp_name_valid Br0_bad && echo yes || echo no')" "no"
 chk_contains "NAD 资源注解" "k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0" "$(cat "${REPO_ROOT}/deployments/cubestack-addon/vm-support/cnv-bridge-nad.yaml")"
 chk_contains "verify 使用统一 NNCP 命名" "vm_host_nncp_name" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
+# NNCP 名冲突检测(worker.a 与 worker-a 归一后同名)
+out="$(name_eval 'vm_host_nncp_names_validate worker.a worker-a')"; rc=$?
+chk "NNCP 名冲突退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示 NNCP 名冲突" "NNCP 名冲突" "${out}"
+chk "NNCP 名唯一通过" "$(name_eval 'vm_host_nncp_names_validate worker.a worker-b && echo ok')" "ok"
+
+echo "== ⑥ 布尔开关归一化 =="
+cat > "${TMP}/bool.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+VM_SUPPORT_ENABLED=1
+EOF
+out="$(CLUSTER_CONF="${TMP}/bool.conf" LOG_VERBOSE=0 bash -c 'source "$1"; load_config; echo "$VM_SUPPORT_ENABLED $CNAO_ENABLED $NMSTATE_ENABLED"' _ "${LIB}" 2>&1 | tail -1)"
+chk "VM_SUPPORT_ENABLED=1 归一化并联动子开关" "$out" "true true true"
+cat > "${TMP}/bool2.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+VM_SUPPORT_ENABLED=false
+CNAO_ENABLED=yes
+NMSTATE_ENABLED=on
+EOF
+out="$(CLUSTER_CONF="${TMP}/bool2.conf" LOG_VERBOSE=0 bash -c 'source "$1"; load_config; echo "$VM_SUPPORT_ENABLED $CNAO_ENABLED $NMSTATE_ENABLED"' _ "${LIB}" 2>&1 | tail -1)"
+chk "子开关 yes/on 归一化" "$out" "false true true"
 
 exit "${fail}"
