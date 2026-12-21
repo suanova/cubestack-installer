@@ -142,8 +142,12 @@ _sec_offline_only_guard() (
     else
         echo "  ok  非 git 工作区(部署容器) → 跳过跟踪检查"
     fi
-    chk ".dockerignore 排除 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.dockerignore" && echo 1 || echo 0)"
-    chk ".gitignore 忽略 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.gitignore" && echo 1 || echo 0)"
+    if [ -f "${REPO_ROOT}/.dockerignore" ] && [ -f "${REPO_ROOT}/.gitignore" ]; then
+        chk ".dockerignore 排除 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.dockerignore" && echo 1 || echo 0)"
+        chk ".gitignore 忽略 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.gitignore" && echo 1 || echo 0)"
+    else
+        echo "  ok  镜像运行态(无 .dockerignore/.gitignore) → 跳过忽略规则检查"
+    fi
     _run_sync() {
         local mod="$1" var="$2" onl="$3" mode="$4" prc="$5" errf="$6" block
         block="$(sed -n "/^case \"\${${var}}\" in/,/^esac$/p" "${mod}")"
