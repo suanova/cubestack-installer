@@ -289,7 +289,7 @@ def classify(doc, exclude=None):
             # ★ 有 LVM 签名却一条物证都没认出来(VG 未激活 + pvs 取不到, 或 VG 无名字)。
             #   这正是"整盘 PV 的业务数据盘"的样子 —— **宁可判 inuse 漏清, 也绝不判 free 误擦**。
             #   (旧版把 LVM2_member 整盘 PV 直接排除在候选外, 语义等价于 inuse。)
-            cls, ev = "inuse", ["有 LVM 签名但认不出归属(VG 未激活/pvs 不可得) → 宁可不擦; 人工核对后可 --force"]
+            cls, ev = "inuse", ["有 LVM 签名但认不出归属(VG 未激活/pvs 不可得) → 宁可不擦; 请人工核查 LVM 归属(pvs/vgs/lsblk)后再决定"]
         elif disk.get("children"):
             # 有子设备但认不出是什么 → 宁可不碰
             cls, ev = "inuse", (neutral_ev or ["有分区但无 Ceph 物证"])

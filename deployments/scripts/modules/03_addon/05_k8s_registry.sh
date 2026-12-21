@@ -187,6 +187,16 @@ _ensure_registry_pvc() {
         _cur_sc="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.spec.storageClassName}' 2>/dev/null || true)"
         _want_sc="${REGISTRY_STORAGE_CLASS:-local-path}"
         if [ -n "${_cur_sc}" ] && [ "${_cur_sc}" != "${_want_sc}" ]; then
+            # ★ 回退运行是**临时降级**, 不是迁移授权(2026-12-21 CodeRabbit Major):
+            #   Ceph 预检瞬时失败 → CUBESTACK_CEPH_FALLBACK=1 把后端改成 local-path;
+            #   若存量 PVC 仍 Bound 在 Ceph 卷上, 删旧重建会丢 registry 镜像(Delete 策略
+            #   下旧卷不可恢复)。回退只应影响新建/未绑定声明 —— 保留现有 Bound 卷。
+            _cur_phase="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+            if [ "${CUBESTACK_CEPH_FALLBACK:-0}" = "1" ] && [ "${_cur_phase}" = "Bound" ] \
+                && [ "${_cur_sc}" != "local-path" ]; then
+                warn "  Ceph 回退为临时降级(本次派生后端=${_want_sc}); registry-pvc 仍 Bound 在 ${_cur_sc}"
+                warn "    → 保留现有卷, 不迁移(删除重建会丢失 registry 镜像); Ceph 条件恢复后重跑即可"
+            else
             # ⑥ 目标 SC 必须先存在(不存在时删 Bound PVC → 新 PVC 永远 Pending)
             _sc_exists="$(SSH "${K}" get sc "${_want_sc}" -o name 2>/dev/null || true)"
             [ -n "${_sc_exists}" ] || { err "目标 SC ${_want_sc} 不存在, 无法迁移 registry-pvc(现挂 ${_cur_sc}); 先布 ceph_csi 或显式 REGISTRY_STORAGE_CLASS"; return 1; }
@@ -220,6 +230,18 @@ _ensure_registry_pvc() {
                 [ "${_reg_pod:-0}" -eq 0 ] && break
                 sleep 5
             done
+            # ★ 迁移前把旧 PV 置 Retain(2026-12-21 CodeRabbit Major): 迁移是删 PVC 重建,
+            #   Delete 回收策略会连带删除旧卷(local-path 目录/Ceph RBD 镜像) → 镜像不可恢复。
+            #   Retain 只多留一份旧数据, 由人工在确认新卷可用后清理; 失败仅告警不阻断迁移。
+            _reg_pv_name="$(SSH "${K}" -n kube-system get pvc registry-pvc -o jsonpath='{.spec.volumeName}' 2>/dev/null || true)"
+            if [ -n "${_reg_pv_name}" ]; then
+                if SSH "${K}" patch pv "${_reg_pv_name}" --type=merge \
+                        -p '{"spec":{"persistentVolumeReclaimPolicy":"Retain"}}' >/dev/null 2>&1; then
+                    say "  旧 PV ${_reg_pv_name} 已置 Retain(迁移后旧数据保留, 确认新卷可用后可手工清理)"
+                else
+                    warn "  未能把旧 PV ${_reg_pv_name} 置 Retain(回收策略可能删除旧卷; 请先手工备份 registry 数据)"
+                fi
+            fi
             SSH "${K} -n kube-system delete pvc registry-pvc --wait=false >/dev/null 2>&1" || true
             _pvc_uid_left=""
             for _i in $(seq 1 24); do
@@ -241,6 +263,7 @@ _ensure_registry_pvc() {
             _exists=""
             # ★ 迁移成功后的副本恢复统一交给下方共享恢复路径(PVC 重建就位后 scale 回
             #   并清记录; apply 失败时记录保留, 重跑续恢复)。
+            fi
         fi
     fi
     # ★ 存量 PVC(SC 匹配)不再提前 return 0 绕过恢复(CodeRabbit Major 2026-12-09):

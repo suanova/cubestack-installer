@@ -589,6 +589,10 @@ kubectl delete -f deployments/cubestack-addon/rook/operator.yaml  # 完全卸载
   `REGISTRY_STORAGE_CLASS=local-path` + `LOCAL_PATH_ENABLED=true`,
   重新解析执行计划(移除 ceph 相关模块、纳入 local_path)
 - registry 等下游用 local-path 正常部署, 部署不中断
+- **存量 registry 卷保护**: 回退是临时降级, 不是"替换已有 registry 存储"的授权 —— 若
+  `registry-pvc` 仍 Bound 在 Ceph 后端, registry 模块**保留现有卷不迁移**(删旧重建会丢镜像);
+  确需迁移时(`REGISTRY_STORAGE_CLASS` 显式变更), 迁移前会尽量把旧 PV 置 `Retain`,
+  旧数据保留供人工恢复/清理
 - 条件备齐后: 把 cluster.conf 改回 `CEPH_MODE=internal`(或 external)重跑即可
 
 > ⚠ 回退在 k8s_deploy **之前**的预检阶段生效, 保证 local-path-provisioner 随 k8s 一起部署;
