@@ -228,3 +228,88 @@ spec:
 `verify_vm_support` 会检查每台 VM 宿主 NNCP `Available=True`、节点广告
 `bridge.network.kubevirt.io/<bridge>` 及 NAD 资源注解；KubeVirt 已安装时还会检查
 `devices.kubevirt.io/kvm` 资源。
+
+## 10. OS 团队预安装与 NetworkManager 配置要求
+
+installer **假设 NetworkManager 已由 OS 团队安装并配置好**，不再安装 OS 包；预检只读且
+fail-closed，以下任一项不满足都会在 `vm_support` 预检阶段失败（不会进入打 label/NNCP）。
+
+### 10.1 基础前提
+
+- OS：Ubuntu 22.04 / 24.04 amd64；节点无 `libvirt*`/`qemu-kvm`/`virtinst`（`virt-launcher`
+  Pod 自带 qemu/libvirt）。
+- KVM：`/dev/kvm` 存在、CPU 支持 `vmx/svm`；节点本身是 VM 时需宿主开启 nested
+  (`/sys/module/kvm_intel/parameters/nested=Y`)。
+- 账号：`NODES` 中的 SSH 用户（默认 `ubuntu`）可免密登录且具备 `sudo -n`（安装器配置
+  备份/看门狗/回滚及 `nmcli` 检查需要）。
+- 软件：`network-manager` 包已安装，`NetworkManager.service` 为 `enabled` + `active`，
+  `nmcli` 可用（安装后不要保持 disabled/masked）。
+
+### 10.2 NetworkManager 必须接管物理网卡
+
+Ubuntu stock `/usr/lib/NetworkManager/conf.d/10-globally-managed-devices.conf` 默认
+`unmanaged-devices=*,except:type:wifi,except:type:gsm,except:type:cdma`，会把物理网卡也
+标记为 unmanaged。OS 团队需在 `/etc/NetworkManager/conf.d/` 用**同名文件覆盖**
+（只排除 K8s 虚拟接口，物理 uplink/网桥必须由 NM 管理）：
+
+```bash
+install -d -m 0755 /etc/NetworkManager/conf.d
+cat > /etc/NetworkManager/conf.d/10-globally-managed-devices.conf <<'EOF'
+[keyfile]
+unmanaged-devices=interface-name:cali*;interface-name:tunl*;interface-name:vxlan.calico;interface-name:vxlan-v6.calico;interface-name:kube-ipvs0;interface-name:nodelocaldns
+EOF
+```
+
+（`calico.conf` / `k8s.conf` 可保留同样排除项；不要包含物理网卡名。）
+
+### 10.3 netplan 配置
+
+目标 uplink 的 netplan 必须 `renderer: NetworkManager`，并保持单默认路由、普通以太网口、
+唯一静态 IPv4（`auto` 模式要求；DHCP/bond/VLAN/多路由需改用
+`VM_HOST_NET_MODE=explicit` + `VM_HOST_NET_OVERRIDES`）：
+
+```yaml
+# /etc/netplan/50-cloud-init.yaml（示例）
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    enp1s0:
+      dhcp4: false
+      addresses: ["10.66.3.161/24"]
+      routes:
+        - to: default
+          via: 10.66.3.254
+      nameservers:
+        addresses: [223.5.5.5, 114.114.114.114]
+```
+
+切换后执行 `netplan generate && netplan apply`。OS 团队**不要预创建 `br0`**：br0 由
+installer 的 NNCP 创建（`copy-mac-from <uplink>`、IP/默认路由迁到 br0、uplink 关闭 IPv4）；
+若节点已完成迁移（存在 `${VM_HOST_BRIDGE}` 且为单 port + 唯一静态 IPv4），installer 会
+识别并幂等重放 NNCP。
+
+### 10.4 DNS 与 `[global-dns]` 注意
+
+- `VM_HOST_DNS` 为空（默认）时 installer 不改节点 DNS，由 OS/netplan/NetworkManager/
+  systemd-resolved 配置。
+- 若配置 `VM_HOST_DNS` 让 NNCP 写 `dns-resolver`，前提是节点
+  `/etc/NetworkManager/conf.d/` 中**没有** `[global-dns]` 配置（包括 kubespray 在 NM
+  active 时写入的 `dns.conf`）；否则 NetworkManager 会报
+  `Global DNS configuration already set via configuration file`。检测到 `[global-dns]`
+  时 installer 会跳过 NNCP 的 `dns-resolver` 并告警，DNS 需由 OS 团队通过 NM 配置文件/
+  systemd-resolved/netplan 统一配置。
+
+### 10.5 OS 团队验收命令
+
+```bash
+systemctl is-active NetworkManager                              # active
+nmcli -t -f DEVICE,STATE device status | grep '^enp1s0:connected'   # 非 unmanaged/disconnected
+ip -4 -o addr show dev enp1s0                                   # 唯一静态 IPv4
+ip route show default                                           # 单默认路由
+ls /dev/kvm                                                     # 存在
+test ! -e /usr/sbin/libvirtd && ! command -v virsh && ! command -v qemu-kvm
+```
+
+满足以上条件后 installer 侧重复执行 `deploy-cluster.sh --steps vm_support --yes` 是幂等的
+（label 覆盖、handler 等待、NNCP apply/replay、看门狗取消均可重复执行）。

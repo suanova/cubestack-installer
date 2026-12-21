@@ -126,6 +126,13 @@ iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(
 [ "${want}" = "auto" ] || [ -z "${want}" ] || iface="${want}"
 echo "gw=${gw}"
 echo "iface=${iface}"
+_nm_gd=no
+if [ "$(id -u)" -eq 0 ]; then
+  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+else
+  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+fi
+echo "nm_global_dns=${_nm_gd}"
 if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
     [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
@@ -219,11 +226,12 @@ normalize_probe() { # <raw> -> 默认路由在已配置网桥上时, 从 brports
 
 write_nncp() { # <node> <raw> <out>
     local n="$1" raw="$2" out="$3"
-    local iface gw addr ip prefix s tmp_out recovered
+    local iface gw addr ip prefix s tmp_out recovered nm_global_dns
     iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
     gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
     recovered="$(printf '%s\n' "${raw}" | sed -n 's/^recovered=//p' | head -1)"
+    nm_global_dns="$(printf '%s\n' "${raw}" | sed -n 's/^nm_global_dns=//p' | head -1)"
     ip="${addr%/*}"; prefix="${addr#*/}"
     local bridge="${BRIDGE_NAME}"
     vm_iface_name_valid "${iface}" || { err "${n}: uplink 接口名非法: '${iface}'(需 1-15 字符)"; return 1; }
@@ -247,12 +255,14 @@ write_nncp() { # <node> <raw> <out>
         echo "  nodeSelector:"
         echo "    kubernetes.io/hostname: ${n}"
         echo "  desiredState:"
-        if [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ]; then
+        if [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ] && [ "${nm_global_dns:-no}" != "yes" ]; then
             echo "    dns-resolver:"
             echo "      config:"
             echo "        search: []"
             echo "        server:"
             for s in ${VM_HOST_DNS//,/ }; do echo "        - ${s}"; done
+        elif [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ]; then
+            warn "  ${n}: NetworkManager 已有 [global-dns] 配置, 跳过 NNCP dns-resolver(VM_HOST_DNS); DNS 需由 OS/NM 配置管理" >&2
         fi
         echo "    interfaces:"
         echo "    - name: ${bridge}"

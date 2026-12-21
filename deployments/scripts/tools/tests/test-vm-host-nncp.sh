@@ -14,6 +14,11 @@ case "$*" in
   *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
   *"bash -s"*)
     cat >/dev/null 2>&1 || true
+    if [ "${FAKE_GLOBAL_DNS:-0}" = "1" ]; then
+      echo "nm_global_dns=yes"
+    else
+      echo "nm_global_dns=no"
+    fi
     if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
       cat <<'OUT'
 route=default via 192.0.2.1 dev br0 proto static
@@ -110,6 +115,14 @@ if grep -q 'dns-resolver:' "${TMP}/out-recover-dns/w1.yaml" 2>/dev/null; then
     echo "  FAIL 已配置节点恢复不应重写 dns-resolver"; fail=1
 else
     echo "  ok  已配置节点恢复省略 dns-resolver"
+fi
+# NM 已有 [global-dns] 配置时全新节点也跳过 dns-resolver(避免 NM PermissionDenied)
+FAKE_GLOBAL_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-gdns" >/dev/null 2>&1
+if grep -q 'dns-resolver:' "${TMP}/out-gdns/w1.yaml" 2>/dev/null; then
+    echo "  FAIL global-dns 配置下不应写 dns-resolver"; fail=1
+else
+    echo "  ok  global-dns 配置下省略 dns-resolver"
 fi
 
 # 显式输出目录若是符号链接必须拒绝

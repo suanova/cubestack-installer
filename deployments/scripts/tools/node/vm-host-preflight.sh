@@ -65,6 +65,14 @@ fi
 if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager; then echo "nm=active"
 elif dpkg -s network-manager >/dev/null 2>&1; then echo "nm=installed-inactive"
 else echo "nm=absent"; fi
+if command -v nmcli >/dev/null 2>&1; then echo "nmcli=yes"; else echo "nmcli=no"; fi
+_nm_gd=no
+if [ "$(id -u)" -eq 0 ]; then
+  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+else
+  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
+fi
+echo "nm_global_dns=${_nm_gd}"
 if command -v virsh >/dev/null 2>&1 || dpkg -s libvirt-daemon-system >/dev/null 2>&1; then echo "libvirt=present"; else echo "libvirt=absent"; fi
 if command -v qemu-kvm >/dev/null 2>&1 || dpkg -s qemu-kvm >/dev/null 2>&1; then echo "qemu=present"; else echo "qemu=absent"; fi
 route="$(ip route show default 2>/dev/null | head -1)"
@@ -91,7 +99,8 @@ REMOTE
 )"
     get() { printf '%s\n' "${out}" | sed -n "s/^$1=//p" | head -1; }
     os="$(get os)"; virt="$(get virt)"; kvm="$(get kvm)"; vmt="$(get vmt)"; nested="$(get nested)"
-    nm="$(get nm)"; libvirt="$(get libvirt)"; qemu="$(get qemu)"
+    nm="$(get nm)"; nmcli_present="$(get nmcli)"; nm_global_dns="$(get nm_global_dns)"
+    libvirt="$(get libvirt)"; qemu="$(get qemu)"
     route="$(get route)"; iface="$(get iface)"; iftype="$(get iftype)"; addr="$(get addr)"
     naddr="$(get naddr)"; dynamic="$(get dynamic)"; ndef="$(get ndef)"; cgroup="$(get cgroup)"
     nm_iface="$(get nm_iface)"; brports="$(get brports)"
@@ -121,11 +130,31 @@ REMOTE
     else
         _add "$h" networkmanager fail "${nm}: 需要 OS 团队/手动包安装并启动 NetworkManager(installer 不装 OS 包)"
     fi
-    case "${nm_iface}" in
-        *unmanaged*) _add "$h" netplan fail "${iface} 由 NM 标记 unmanaged; netplan renderer 需切到 NetworkManager(OS 团队负责)" ;;
-        "") : ;;
-        *) _add "$h" netplan ok "${iface}=${nm_iface}" ;;
-    esac
+    if [ "${nmcli_present}" != "yes" ]; then
+        _add "$h" netplan fail "缺少 nmcli(NetworkManager 未正确安装); 需安装 network-manager 并启动服务"
+    else
+        case "${nm_iface}" in
+            unmanaged)
+                _add "$h" netplan fail "${iface} 由 NM 标记 unmanaged; 需在 /etc/NetworkManager/conf.d 放行物理网卡并切 netplan renderer=NetworkManager"
+                ;;
+            "")
+                _add "$h" netplan fail "无法读取 ${iface} 的 NM 设备状态; 检查 NetworkManager 服务/日志"
+                ;;
+            connected)
+                _add "$h" netplan ok "${iface}=connected"
+                ;;
+            *)
+                _add "$h" netplan fail "${iface} 的 NM 状态=${nm_iface}; 需为 connected(检查 netplan renderer=NetworkManager 与连接配置)"
+                ;;
+        esac
+    fi
+    if [ -n "${VM_HOST_DNS:-}" ]; then
+        if [ "${nm_global_dns}" = "yes" ]; then
+            _add "$h" dns warn "NM 存在 [global-dns] 配置: NNCP 将跳过 dns-resolver(VM_HOST_DNS); 请由 OS 团队在 NM/netplan 中配置 DNS，或移除 global-dns 配置"
+        else
+            _add "$h" dns ok "NNCP dns-resolver: ${VM_HOST_DNS}"
+        fi
+    fi
     [ -n "${route}" ] && _add "$h" route ok "${route}" || _add "$h" route fail "无默认路由"
     if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
         if _ov="$(_override_for "${h}" "${ip}" "${node_name:-${h}}")"; then
