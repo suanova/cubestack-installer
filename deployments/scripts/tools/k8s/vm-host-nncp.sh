@@ -213,9 +213,8 @@ write_nncp() { # <node> <raw> <out>
     printf '%s\n' "${name}"
 }
 
-prepare() { # fills P_*; prints per-node "<node> <yaml> <name>"
+prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>"
     local i raw name
-    build_targets
     mkdir -p "${OUT_DIR}"
     for i in "${!HOSTS[@]}"; do
         if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
@@ -231,6 +230,11 @@ prepare() { # fills P_*; prints per-node "<node> <yaml> <name>"
         name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")"
         printf '%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}"
     done
+}
+
+prepare() { # fills P_*; prints per-node "<node> <yaml> <name>"
+    build_targets
+    prepare_rows
 }
 
 wait_available() { # <nncp> <node>
@@ -299,7 +303,10 @@ do_generate() {
 do_apply() {
     local line node yaml name ts rows
     local -a arr=()
-    rows="$(prepare)" || exit 1
+    # build_targets 必须在父 shell 执行: prepare_rows 的数组(HOSTS/HOST_IPS/HOST_USERS/NODE_NAMES)
+    # 若在 $(...) 子 shell 里填充, 父 shell 仍为空 → 后面查 SSH 信息必然失败。
+    build_targets
+    rows="$(prepare_rows)" || exit 1
     while IFS= read -r line; do [ -n "${line}" ] && arr+=("${line}"); done <<< "${rows}"
     [ "${VM_HOST_NETWORK_APPLY:-true}" = "true" ] || {
         warn "VM_HOST_NETWORK_APPLY=false: 只生成, 不 apply"
