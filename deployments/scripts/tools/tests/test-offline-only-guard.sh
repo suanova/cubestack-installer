@@ -45,7 +45,7 @@ chk "install+scale 都调用 write_offline_vars" "2" "$(grep -c 'write_offline_v
 chk "scale 无 if [ ! -f OFFLINE_VARS ] 旧守卫" "0" "$(grep -c 'if \[ ! -f "\${OFFLINE_VARS}" \]' "${OFFLINE}")"
 
 echo "== ② 仓库不携带/不入镜像过期 offline.yml =="
-chk "工作树无 inventory offline.yml" "0" "$([ -e "${REPO_ROOT}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/offline.yml" ] && echo 1 || echo 0)"
+chk "inventory offline.yml 未被 git 跟踪" "1" "$(git -C "${REPO_ROOT}" ls-files --error-unmatch deployments/kubespray/inventory/cubestack-cluster/group_vars/all/offline.yml >/dev/null 2>&1; echo $?)"
 chk ".dockerignore 排除 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.dockerignore" && echo 1 || echo 0)"
 chk ".gitignore 忽略 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.gitignore" && echo 1 || echo 0)"
 

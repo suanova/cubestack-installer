@@ -28,7 +28,8 @@ command -v helm >/dev/null 2>&1 || { echo "【错误】未找到 helm" >&2; exit
 _require_kmm=0
 _require_nfd=1
 for _a in "$@"; do
-    case "${_a}" in
+    # 兼容 "--set k=v"(拆成两个参数)与 "--set=k=v"(单参数)两种写法
+    case "${_a#--set=}" in
         kmm.enabled=true|kmm.enabled=1|kmm.enabled=yes) _require_kmm=1 ;;
         node-feature-discovery.enabled=false|node-feature-discovery.enabled=0) _require_nfd=0 ;;
     esac

@@ -110,7 +110,7 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 | `AMD_GPU_DRIVER_DEPLOY` | auto | auto/inbox/kmm |
 | `AMD_GPU_DRIVER_VERSION` | 30.20.1 | KMM 驱动版本(chart 默认; 仅 kmm 用) |
 | `AMD_GPU_DRIVER_IMAGE` | 空 | KMM 驱动镜像仓库(不含 tag; kmm 必填) |
-| `NFD_ENABLED` | false | true=使用集群级 NFD, operator 内嵌 NFD 关闭 |
+| `NFD_ENABLED` | true | true=使用集群级 NFD, operator 内嵌 NFD 关闭 |
 
 ## 7. 验证与边界
 
@@ -137,6 +137,10 @@ sudo ./deploy-cluster.sh --steps verify_amd_gpu
 `cluster-teardown` 反序优雅卸载,或 `helm uninstall amd-gpu-operator -n kube-amd-gpu`。
 模块清理: DeviceConfig(finalizer)→ `deviceconfigs.amd.com` / `remediationworkflowstatuses.amd.com` /
 KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
+
+> **归属保护**: 卸载分支只处理本安装器登记过的安装(`kube-system/cubestack-install-record`
+> 含 `amd_gpu`)。命名空间或 CRD 存在本身不算所有权证据 —— 手工安装的同名 chart / 其它
+> KMM 使用者不会被误删; 这类残留请按官方方式手工清理。
 
 **节点侧残留**(不在模块清理范围): 已加载的 `amdgpu` 内核模块(重启清除)、
 `/etc/modprobe.d/blacklist-amdgpu.conf`、KMM 构建/推送的驱动镜像、containerd 配置。

@@ -39,7 +39,7 @@ chk "ConfigMap 含 config.json 键" "1" "$(has 'config.json: |' "${MOD}")"
 chk "阈值 4294967295" "1" "$(has '4294967295' "${MOD}")"
 
 echo "== ③ verify 排查提示 =="
-chk "verify 提示 metricsexporter" "1" "$(has 'metricsexporter.amd.com/' "${VERIFY}")"
+chk "verify 提示 metricsexporter" "1" "$(has 'metricsexporter.amd.com.gpu.' "${VERIFY}")"
 chk "verify 提示 amd-exporter-health-config" "1" "$(has 'amd-exporter-health-config' "${VERIFY}")"
 
 echo ""

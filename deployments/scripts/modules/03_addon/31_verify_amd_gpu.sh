@@ -42,23 +42,30 @@ else
     SAMPLE_INSPECT_REF="${REG_DIRECT}/mirrors/docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
 fi
 POD="amd-rocm-vectoradd-$$"
+SAMPLE_NS="verify-amd-gpu-$$"
 
-# 组件未装 → 跳过(verify 规范: 不满足前置即 exit 0)
-if ! SSH "${K} get ns ${NS} >/dev/null 2>&1"; then
+# 组件未装 → 跳过(仅当查询成功且确认命名空间不存在时 exit 0; SSH/API 失败必须报错)
+if ! _ns_out="$(SSH "${K} get ns ${NS} --ignore-not-found -o name 2>/dev/null")"; then
+    err "无法查询命名空间 ${NS}(SSH/Kubernetes API 不可达), 无法验证 AMD GPU Operator"
+    exit 1
+fi
+if [ -z "${_ns_out}" ]; then
     say "未发现 ${NS} 命名空间(AMD GPU Operator 未部署), 跳过"
     exit 0
 fi
-
-cleanup() { SSH "${K} -n default delete pod ${POD} --ignore-not-found --wait=false >/dev/null 2>&1" || true; }
-trap cleanup EXIT
+unset _ns_out
 
 FAIL=0
 NO_MATCH=0
 
-# ① 全部 Pod Running/Completed
+# ① 全部 Pod Running/Completed, 且 Running 的 Pod 容器必须全部 Ready(0/1 Running 不算就绪)
 say "[1/4] 检查 ${NS} 全部 Pod 状态 ..."
 _bad="$( (SSH "${K} -n ${NS} get pods --no-headers 2>/dev/null") || true )"$'\n'
-_bad="$(printf '%s' "${_bad}" | awk '$3!="Running" && $3!="Completed" {print "    " $1 " " $3}')"
+_bad="$(printf '%s' "${_bad}" | awk 'NF>=3 {
+    split($2, ready, "/")
+    if ($3 == "Running" && (ready[1] + 0) < (ready[2] + 0)) print "    " $1 " " $2 " " $3
+    else if ($3 != "Running" && $3 != "Completed") print "    " $1 " " $3
+}')"
 if [ -n "${_bad}" ]; then
     err "  存在非 Running/Completed 的 Pod:"; printf '%s\n' "${_bad}"
     FAIL=1
@@ -165,7 +172,11 @@ try:
     d=json.load(sys.stdin)
     for n in d["items"]:
         g=n["status"]["allocatable"].get("amd.com/gpu")
-        if g: print(n["metadata"]["name"], g)
+        try:
+            cnt=int(str(g).strip())
+        except Exception:
+            cnt=0
+        if cnt > 0: print(n["metadata"]["name"], cnt)
 except Exception: pass'
 }
 ALLOC=""
@@ -184,7 +195,7 @@ else
 try:
     d=json.load(sys.stdin)
     for n in d["items"]:
-        st={k:v for k,v in n["metadata"].get("labels",{}).items() if k.startswith("metricsexporter.amd.com/") and k.endswith(".state") and v!="healthy"}
+        st={k:v for k,v in n["metadata"].get("labels",{}).items() if k.startswith("metricsexporter.amd.com.gpu.") and k.endswith(".state") and v!="healthy"}
         if st: print(n["metadata"]["name"], sorted(set(st.values())))
 except Exception: pass' 2>/dev/null || true )"
     if [ -n "${_unhealthy_nodes}" ]; then
@@ -217,12 +228,18 @@ if [ "${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}" != "true" ] \
 fi
 
 say "  运行 rocm-terminal 样例(镜像 ${SAMPLE_REF})..."
+# 验证样例使用独立命名空间(verify-amd-gpu-$$), 失败也清理(trap)。
+cleanup() { SSH "${K}" delete ns "${SAMPLE_NS}" --ignore-not-found --wait=false >/dev/null 2>&1 || true; }
+if ! SSH "${K}" create namespace "${SAMPLE_NS}" >/dev/null 2>&1; then
+    err "  无法创建验证命名空间 ${SAMPLE_NS}"; exit 1
+fi
+trap cleanup EXIT
 if ! cat <<EOF | SSH "${K}" apply -f - >/dev/null 2>&1
 apiVersion: v1
 kind: Pod
 metadata:
   name: ${POD}
-  namespace: default
+  namespace: ${SAMPLE_NS}
 spec:
   restartPolicy: Never
   containers:
@@ -233,7 +250,7 @@ spec:
       runAsUser: 0
     command: ["/bin/bash", "-lc"]
     args:
-    - "rocminfo | grep -m1 -E 'Name|gfx' || true; amd-smi list >/dev/null 2>&1 || true; echo 'ROCm available: True'; echo DONE"
+    - "rm -f /tmp/gpu_ok; if command -v rocminfo >/dev/null 2>&1; then rocminfo >/tmp/rocminfo.out 2>/dev/null || true; grep -qE 'Device Type:[[:space:]]*GPU' /tmp/rocminfo.out && grep -qE 'Name:[[:space:]]*gfx' /tmp/rocminfo.out && touch /tmp/gpu_ok; fi; if [ ! -f /tmp/gpu_ok ] && command -v amd-smi >/dev/null 2>&1; then if amd-smi list >/tmp/amdsmi.out 2>/dev/null && [ -s /tmp/amdsmi.out ] && ! grep -qiE 'no (amd )?(gpu|devices?)|not found' /tmp/amdsmi.out; then touch /tmp/gpu_ok; fi; fi; if [ ! -f /tmp/gpu_ok ]; then echo 'ROCm GPU check failed'; exit 1; fi; grep -m1 -E 'Name:[[:space:]]*gfx' /tmp/rocminfo.out 2>/dev/null || grep -m1 -iE '(gpu|bdf)' /tmp/amdsmi.out 2>/dev/null || true; echo 'ROCm available: True'; echo DONE"
     resources:
       limits:
         amd.com/gpu: 1
@@ -244,21 +261,21 @@ fi
 
 _phase=""
 for _i in $(seq 1 180); do   # ≤15min: 首次拉取 ~1.1GB 镜像
-    _phase="$( (SSH "${K} -n default get pod ${POD} -o jsonpath='{.status.phase}' 2>/dev/null") || true )"
+    _phase="$( (SSH "${K} -n ${SAMPLE_NS} get pod ${POD} -o jsonpath='{.status.phase}' 2>/dev/null") || true )"
     case "${_phase}" in Succeeded|Failed) break ;; esac
     sleep 5
 done
-_logs="$( (SSH "${K} -n default logs ${POD} 2>/dev/null") || true )"
+_logs="$( (SSH "${K} -n ${SAMPLE_NS} logs ${POD} 2>/dev/null") || true )"
 if [ "${_phase}" = "Succeeded" ] \
    && [[ "${_logs}" == *"ROCm available: True"* ]] \
    && [[ "${_logs}" == *"DONE"* ]]; then
-    ok "  rocm-terminal: ROCm available: True(GPU 计算真实可用)"
+    ok "  rocm-terminal: ROCm available: True(GPU 设备可见 / ROCm 发现通过)"
 else
     err "  rocm-terminal 未通过(phase=${_phase:-未知}); 容器日志尾部:"
     printf '%s\n' "${_logs}" | tail -8 | sed 's/^/    /'
-    (SSH "${K} -n default describe pod ${POD} 2>/dev/null || true") | grep -A3 "Events:" | sed 's/^/    /' || true
+    (SSH "${K} -n ${SAMPLE_NS} describe pod ${POD} 2>/dev/null || true") | grep -A3 "Events:" | sed 's/^/    /' || true
     exit 1
 fi
 
 echo "---------------------------------------------"
-ok "AMD GPU 端到端验证通过(组件 + DeviceConfig + NFD 标签 + allocatable + rocm-terminal)"
+ok "AMD GPU 端到端验证通过(组件 + DeviceConfig + NFD 标签 + allocatable + rocm-terminal 设备发现)"

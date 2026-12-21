@@ -48,17 +48,36 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
 # 卸载分支(优雅覆盖): 位于 TOGGLE 检查之前(GPU 开关关掉也要能卸旧装)。
-# 序列: 存在性检查 → helm uninstall(尽力) → DeviceConfig/CRD → 命名空间。
+# 序列: 安装登记归属校验 → helm uninstall(尽力) → DeviceConfig/CRD → 命名空间。
+# ⚠ 资源存在不构成所有权: 只有登记(cubestack-install-record 含 amd_gpu)才允许删除。
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     init_remote_kubectl || exit 1
     _ns="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
     _rel="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
-    _have=0
-    SSH "${K} -n ${_ns} get deploy ${_rel}-gpu-operator-charts-controller-manager --no-headers >/dev/null 2>&1" && _have=1
-    SSH "${K} get ns ${_ns} >/dev/null 2>&1" && _have=1
-    SSH "${K} get crd deviceconfigs.amd.com >/dev/null 2>&1" && _have=1
-    if [ "${_have}" = "0" ]; then
-        say "  AMD GPU Operator 不存在, 跳过"
+    # ★ 归属判定(2026-12-21 CodeRabbit Major): 命名空间/DeviceConfig CRD 的存在**不能**
+    #   当作所有权证据 —— 它们可能属于其它控制器(手工安装的同名 chart、共享 KMM/NFD),
+    #   而本分支会删命名空间与集群级 CRD(不可恢复)。只有本安装器的安装登记
+    #   (kube-system/cubestack-install-record 含 amd_gpu)才授权卸载。
+    _owned=0
+    _rec="$( (SSH "${K}" -n kube-system get cm cubestack-install-record -o json 2>/dev/null) || true )"
+    if [ -n "${_rec}" ]; then
+        _owned="$(printf '%s' "${_rec}" | python3 -c '
+import json, sys
+try:
+    cm = json.load(sys.stdin)
+    rec = json.loads((cm.get("data") or {}).get("record.json") or "{}")
+except Exception:
+    rec = {}
+for c in (rec.get("components") or []):
+    if isinstance(c, dict) and c.get("key") in ("amd_gpu", "amd_gpu_operator"):
+        print(1); break
+else:
+    print(0)
+' 2>/dev/null || echo 0)"
+    fi
+    if [ "${_owned}" != "1" ]; then
+        say "  未发现本安装器的 amd_gpu 安装登记 → 不作为所有权证据, 跳过卸载"
+        say "    保留命名空间 ${_ns}/CRD; 确认是残留需手工清理时见 docs/amd-gpu-operator.md 卸载节"
         exit 0
     fi
     if command -v helm >/dev/null 2>&1 && sync_kubeconfig >/dev/null 2>&1; then
@@ -109,7 +128,7 @@ DRIVER_MODE="${AMD_GPU_DRIVER_DEPLOY:-auto}"
 DRIVER_VERSION="${AMD_GPU_DRIVER_VERSION:-30.20.1}"
 DRIVER_IMAGE="${AMD_GPU_DRIVER_IMAGE:-}"
 ONLINE_IMAGE_BASE="${AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE:-}"
-OFFLINE_DIR="${AMD_GPU_OPERATOR_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/amd-gpu-operator}"
+OFFLINE_DIR="${AMD_GPU_OPERATOR_OFFLINE_DIR:-${OFFLINE_FILES_ROOT:-${REPO_ROOT}/deployments/offline-files}/amd-gpu-operator}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
 IMG_TOOL="${SCRIPT_DIR}/tools/images/amd-chart-images.sh"
@@ -204,8 +223,13 @@ if [ "${AMD_LIST_IMAGES:-false}" = "true" ]; then
 fi
 
 # ---- 开关 ----
-[ "${AMD_GPU_OPERATOR_ENABLED:-false}" = "true" ] \
-    || { say "AMD_GPU_OPERATOR_ENABLED=false, 跳过 AMD GPU Operator"; exit 0; }
+_amd_enabled="${AMD_GPU_OPERATOR_ENABLED:-false}"
+_amd_enabled="${_amd_enabled//[[:space:]]/}"
+case "${_amd_enabled,,}" in
+    true|1|yes|on) ;;
+    *) say "AMD_GPU_OPERATOR_ENABLED=${AMD_GPU_OPERATOR_ENABLED:-false}, 跳过 AMD GPU Operator"; exit 0 ;;
+esac
+unset _amd_enabled
 
 init_remote_kubectl || exit 1
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
@@ -281,6 +305,7 @@ fi
 _DRIVER_RESOLVED="inbox"
 _KMM="false"
 _DRIVER_ENABLE="false"
+_DRIVER_TLS_INSECURE="false"
 case "${DRIVER_MODE}" in
     inbox)
         if [ "${#GPU_NODES[@]}" -gt 0 ]; then
@@ -301,6 +326,21 @@ case "${DRIVER_MODE}" in
         case "${DRIVER_IMAGE##*/}" in
             *:*) err "AMD_GPU_DRIVER_IMAGE 不能带 tag(驱动 tag 由 KMM 按 OS/内核/驱动版本组合): ${DRIVER_IMAGE}"; exit 1 ;;
         esac
+        # 驱动镜像仓库传输方式: 内置集群 registry 为明文 HTTP(DeviceConfig 需 insecure=true,
+        # 否则 operator 的镜像存在性检查按 HTTPS 失败); 外部 HTTPS registry 保持默认 TLS。
+        # 可用 AMD_GPU_DRIVER_REGISTRY_INSECURE=true|false 显式覆盖。
+        _driver_host="${DRIVER_IMAGE%%/*}"
+        case "${AMD_GPU_DRIVER_REGISTRY_INSECURE:-auto}" in
+            true|1|yes|on) _DRIVER_TLS_INSECURE="true" ;;
+            false|0|no|off) _DRIVER_TLS_INSECURE="false" ;;
+            *)
+                case "${_driver_host}" in
+                    "${REG_BASE}"|"${REG_DIRECT}"|"${REGISTRY_DOMAIN:-}:${REGISTRY_PORT:-5000}"|"${REGISTRY_IP:-}:${REGISTRY_NODEPORT:-31148}")
+                        _DRIVER_TLS_INSECURE="true" ;;
+                esac
+                ;;
+        esac
+        unset _driver_host
         SSH "${K} get crd certificates.cert-manager.io >/dev/null 2>&1" \
             && SSH "${K} get crd issuers.cert-manager.io >/dev/null 2>&1" \
             || { err "KMM 需要 cert-manager: 未找到 certificates.cert-manager.io / issuers.cert-manager.io"; \
@@ -375,6 +415,9 @@ if [ "${_DRIVER_RESOLVED}" = "kmm" ]; then
         --set "deviceConfig.spec.driver.version=${DRIVER_VERSION}"
         --set "deviceConfig.spec.driver.image=${DRIVER_IMAGE}"
     )
+    if [ "${_DRIVER_TLS_INSECURE}" = "true" ]; then
+        _SET_DRIVER+=( --set "deviceConfig.spec.driver.imageRegistryTLS.insecure=true" )
+    fi
 fi
 
 # chart 同步模式(auto: 仅在线部署探测 rocm.github.io; 离线部署默认固定 offline, 不访问公网)
@@ -409,13 +452,19 @@ ok "  chart 就绪: $(basename "${CHART_TGZ}")(本地副本, 部署恒用它)"
 
 # ---------------- [3/6] 镜像集构造 + 推送(离线)/跳过(在线) ----------------
 say "[3/6] 构造镜像集(渲染提取)..."
+# 显式捕获提取器退出码(原进程替换会吞掉失败, 随后 append 样例镜像还会让空集检查失效)
+if ! _extract_out="$(bash "${IMG_TOOL}" "${CHART_TGZ}" \
+        "${_SET_PIN[@]}" "${_SET_KMM[@]}" "${_SET_NFD[@]}" "${_SET_DRIVER[@]}")"; then
+    err "  镜像集提取失败(chart 渲染/完整性检查未通过; 手工确认: bash ${IMG_TOOL} ${CHART_TGZ})"
+    exit 1
+fi
 SRC_IMAGES=()
 while IFS= read -r _l; do
     [ -n "${_l}" ] && SRC_IMAGES+=("${_l}")
-done < <( bash "${IMG_TOOL}" "${CHART_TGZ}" \
-            "${_SET_PIN[@]}" "${_SET_KMM[@]}" "${_SET_NFD[@]}" "${_SET_DRIVER[@]}" )
-SRC_IMAGES+=("${VERIFY_SAMPLE}")
+done <<< "${_extract_out}"
+unset _extract_out
 [ "${#SRC_IMAGES[@]}" -gt 0 ] || { err "镜像集为空(chart 渲染失败? 手工确认: bash ${IMG_TOOL} ${CHART_TGZ})"; exit 1; }
+SRC_IMAGES+=("${VERIFY_SAMPLE}")
 say "  镜像集共 ${#SRC_IMAGES[@]} 个:"
 for _img in "${SRC_IMAGES[@]}"; do say "    ${_img}"; done
 
@@ -569,29 +618,42 @@ EOF
     fi
     rm -f "${_exp_cm_tmp}"
 fi
-helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
-    --namespace "${NS}" --create-namespace \
-    "${_ALL_SET[@]}" \
-    --wait --timeout 300s \
-    || warn "  helm 安装/等待超时(资源可能已创建, 继续等待; 排查: helm status ${RELEASE} -n ${NS})"
-if [ "${_UMC_HEALTH_WORKAROUND}" = "1" ]; then
-    # helm chart 的 DeviceConfig 带 resource-policy: keep；升级时显式补齐引用，保证存量 CR 也生效
-    _dc_patch_tmp="$(mktemp)"
-    printf '{"spec":{"metricsExporter":{"config":{"name":"%s"}}}}' "${EXPORTER_HEALTH_CM}" > "${_dc_patch_tmp}"
-    if SSH "${K} -n ${NS} patch deviceconfig default --type=merge --patch-file=/dev/stdin" < "${_dc_patch_tmp}" >/dev/null 2>&1; then
-        ok "  DeviceConfig default 已引用 exporter 配置 ${EXPORTER_HEALTH_CM}"
-    else
-        warn "  DeviceConfig default 引用 ${EXPORTER_HEALTH_CM} 失败(检查 kubectl -n ${NS} get deviceconfig default -o yaml)"
-    fi
-    rm -f "${_dc_patch_tmp}"
+_helm_log="$(mktemp)" || _helm_log=""
+_helm_rc=0
+if [ -n "${_helm_log}" ]; then
+    helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
+        --namespace "${NS}" --create-namespace \
+        "${_ALL_SET[@]}" \
+        --wait --timeout 300s 2>&1 | tee "${_helm_log}" || _helm_rc=$?
+else
+    helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
+        --namespace "${NS}" --create-namespace \
+        "${_ALL_SET[@]}" \
+        --wait --timeout 300s || _helm_rc=$?
 fi
+if [ "${_helm_rc}" -ne 0 ]; then
+    # 仅"等待超时"可降级为告警(资源可能已创建, 下面 rollout 会给最终裁决);
+    # 其它 helm 错误(渲染/API/冲突)必须中止 —— 旧 controller 仍可能 Ready, 不能据此成功。
+    if [ -n "${_helm_log}" ] && grep -qi 'timed out waiting for the condition' "${_helm_log}" 2>/dev/null; then
+        warn "  helm 等待超时(资源已创建; 继续由组件就绪检查裁决); 排查: helm status ${RELEASE} -n ${NS}"
+    else
+        err "  helm 安装/升级失败(rc=${_helm_rc}) → 中止(不登记完成状态, 便于修复后重试):"
+        [ -n "${_helm_log}" ] && tail -5 "${_helm_log}" | sed 's/^/    /'
+        rm -f "${_helm_log}"
+        exit 1
+    fi
+fi
+rm -f "${_helm_log}"
 
 # ---------------- [6/6] 就绪等待 + 活体自检 + 登记 ----------------
 say "[6/6] 等待组件就绪 ..."
 _operator_deploy="$( (SSH "${K} -n ${NS} get deploy -l app.kubernetes.io/name=gpu-operator-charts -o jsonpath='{.items[0].metadata.name}' 2>/dev/null") || true )"
 [ -n "${_operator_deploy}" ] || _operator_deploy="${RELEASE}-gpu-operator-charts-controller-manager"
-SSH "${K} -n ${NS} rollout status deployment/${_operator_deploy} --timeout=180s" >/dev/null 2>&1 \
-    || warn "  operator Deployment ${_operator_deploy} 未在 180s 内就绪(继续; 端到端验证会给确切状态)"
+if ! SSH "${K} -n ${NS} rollout status deployment/${_operator_deploy} --timeout=180s" >/dev/null 2>&1; then
+    err "  operator Deployment ${_operator_deploy} 未在 180s 内就绪 → 中止(不登记完成状态, 便于重试)"
+    exit 1
+fi
+ok "  operator Deployment ${_operator_deploy} 已就绪"
 
 if [ "${_NFD_BOOL}" = "true" ]; then
     _nfd_ok=0
@@ -629,6 +691,136 @@ for _i in $(seq 1 60); do
     [ -n "${_dc_json}" ] && break
     sleep 5
 done
+if [ -z "${_dc_json}" ]; then
+    err "  300s 内未发现 DeviceConfig ${_dc_name}(chart 的 defaultCR 未创建? 检查 helm status ${RELEASE} -n ${NS})"
+    err "  → 中止, 不登记完成状态(便于修复后重试)"
+    exit 1
+fi
+# 对账 installer 拥有的 DeviceConfig 字段: chart 的 crds.defaultCR.upgrade=false 在升级时
+# 不会重新渲染 DeviceConfig(新驱动模式/镜像 tag/配置引用会丢); 这里只覆盖本模块管理的字段,
+# 保留用户自定义的其它 spec 字段。
+if [ -n "${_dc_json}" ]; then
+    _dc_live_tmp="$(mktemp)" || _dc_live_tmp=""
+    _dc_patch_tmp="$(mktemp)" || _dc_patch_tmp=""
+    if [ -n "${_dc_live_tmp}" ] && [ -n "${_dc_patch_tmp}" ]; then
+        printf '%s' "${_dc_json}" > "${_dc_live_tmp}"
+        _img_prefix=""
+        [ -n "${_MIRROR}" ] && _img_prefix="${_MIRROR}/"
+        _dc_changed="$(python3 - "${_dc_live_tmp}" "${_dc_patch_tmp}" \
+            "${_img_prefix}" "${BUSYBOX_TAG}" "${CHART_VER}" "${PLUGIN_VER}" \
+            "${_DRIVER_ENABLE}" "${_DRIVER_RESOLVED}" "${DRIVER_VERSION}" "${DRIVER_IMAGE}" \
+            "${_DRIVER_TLS_INSECURE}" "${_UMC_HEALTH_WORKAROUND}" "${EXPORTER_HEALTH_CM}" <<'PY'
+import json
+import sys
+
+(live_path, out_path, img_prefix, busybox_tag, chart_ver, plugin_ver,
+ driver_enable, driver_resolved, driver_version, driver_image,
+ driver_tls_insecure, umc_workaround, exporter_cm) = sys.argv[1:14]
+
+try:
+    with open(live_path, encoding="utf-8") as f:
+        d = json.load(f)
+except Exception:
+    sys.exit(1)
+spec = d.get("spec") or {}
+patch_spec = {}
+changed = []
+
+
+def rec(obj, patch_obj, key, val, label):
+    if obj.get(key) != val:
+        patch_obj[key] = val
+        changed.append(label)
+
+
+def attach(patch_obj, key, sub):
+    if sub:
+        patch_obj[key] = sub
+
+
+common = spec.get("commonConfig") or {}
+common_p = {}
+rec(common, common_p, "initContainerImage",
+    f"{img_prefix}docker.io/library/busybox:{busybox_tag}", "commonConfig.initContainerImage")
+utils = common.get("utilsContainer") or {}
+utils_p = {}
+rec(utils, utils_p, "image",
+    f"{img_prefix}docker.io/rocm/gpu-operator-utils:{chart_ver}", "commonConfig.utilsContainer.image")
+attach(common_p, "utilsContainer", utils_p)
+attach(patch_spec, "commonConfig", common_p)
+
+dp = spec.get("devicePlugin") or {}
+dp_p = {}
+rec(dp, dp_p, "devicePluginImage",
+    f"{img_prefix}docker.io/rocm/k8s-device-plugin:{plugin_ver}", "devicePlugin.devicePluginImage")
+rec(dp, dp_p, "nodeLabellerImage",
+    f"{img_prefix}docker.io/rocm/k8s-device-plugin:labeller-{plugin_ver}", "devicePlugin.nodeLabellerImage")
+rec(dp, dp_p, "enableDevicePlugin", True, "devicePlugin.enableDevicePlugin")
+rec(dp, dp_p, "enableNodeLabeller", True, "devicePlugin.enableNodeLabeller")
+attach(patch_spec, "devicePlugin", dp_p)
+
+me = spec.get("metricsExporter") or {}
+me_p = {}
+rec(me, me_p, "image",
+    f"{img_prefix}docker.io/rocm/device-metrics-exporter:{chart_ver}", "metricsExporter.image")
+rec(me, me_p, "enable", True, "metricsExporter.enable")
+cfg = me.get("config") or {}
+if umc_workaround == "1":
+    cfg_p = {}
+    rec(cfg, cfg_p, "name", exporter_cm, "metricsExporter.config.name")
+    attach(me_p, "config", cfg_p)
+elif cfg.get("name") == exporter_cm:
+    # Radeon 节点已不在: 撤回本安装器加的兼容引用(merge patch null=删键), 保留用户其它配置。
+    me_p["config"] = {"name": None}
+    changed.append("metricsExporter.config.name(撤回 Radeon 兼容引用)")
+attach(patch_spec, "metricsExporter", me_p)
+
+for comp in ("testRunner", "configManager", "draDriver", "remediationWorkflow"):
+    comp_p = {}
+    rec(spec.get(comp) or {}, comp_p, "enable", False, f"{comp}.enable")
+    attach(patch_spec, comp, comp_p)
+
+drv = spec.get("driver") or {}
+drv_p = {}
+is_kmm = driver_resolved == "kmm"
+rec(drv, drv_p, "enable", driver_enable == "true", "driver.enable")
+rec(drv, drv_p, "blacklist", False, "driver.blacklist")
+if is_kmm:
+    rec(drv, drv_p, "version", driver_version, "driver.version")
+    rec(drv, drv_p, "image", driver_image, "driver.image")
+    tls = drv.get("imageRegistryTLS") or {}
+    tls_p = {}
+    rec(tls, tls_p, "insecure", driver_tls_insecure == "true", "driver.imageRegistryTLS.insecure")
+    attach(drv_p, "imageRegistryTLS", tls_p)
+attach(patch_spec, "driver", drv_p)
+
+if changed:
+    with open(out_path, "w", encoding="utf-8") as f:
+        # 只写 installer 拥有的字段(最小 merge patch), 不回写整份早期读取的 spec。
+        json.dump({"spec": patch_spec}, f)
+print(" ".join(changed))
+PY
+)" || _dc_changed="__ERR__"
+        if [ "${_dc_changed}" = "__ERR__" ]; then
+            err "  DeviceConfig 字段对账失败(python 解析/生成补丁异常)"
+            rm -f "${_dc_live_tmp}" "${_dc_patch_tmp}"
+            exit 1
+        elif [ -n "${_dc_changed}" ]; then
+            if SSH "${K} -n ${NS} patch deviceconfig default --type=merge --patch-file=/dev/stdin" < "${_dc_patch_tmp}" >/dev/null 2>&1; then
+                ok "  DeviceConfig default 已对账 installer 字段: ${_dc_changed}"
+            else
+                err "  DeviceConfig default 字段对账失败(patch 未生效)"
+                rm -f "${_dc_live_tmp}" "${_dc_patch_tmp}"
+                exit 1
+            fi
+        else
+            ok "  DeviceConfig default 字段已与期望一致(保留用户自定义项)"
+        fi
+    else
+        warn "  无法创建 DeviceConfig 对账临时文件(跳过字段对账)"
+    fi
+    rm -f "${_dc_live_tmp}" "${_dc_patch_tmp}"
+fi
 _dc_state=""
 _dc_errmsg=""
 if [ -n "${_dc_json}" ]; then
@@ -669,9 +861,14 @@ fi
 
 # 活体 CR 镜像前缀自检 + 纠偏(在线↔离线切换后 CR 可能残留旧前缀)
 if [ -n "${_MIRROR}" ] && [ -n "${_dc_json}" ]; then
-    _patch_file="/tmp/amd-gpu-operator-cr-patch.$$.json"
+    _patch_file="$(mktemp)" || _patch_file=""
+    if [ -z "${_patch_file}" ]; then
+        warn "  无法创建临时 patch 文件(mktemp 失败); 跳过 CR 镜像前缀自检"
+    else
     _changed="$(printf '%s' "${_dc_json}" | python3 -c '
-import json, sys
+import copy
+import json
+import sys
 base = sys.argv[1].rstrip("/")
 outfile = sys.argv[2]
 known = ("docker.io", "quay.io", "registry.k8s.io", "gcr.io")
@@ -680,6 +877,7 @@ try:
 except Exception:
     print(""); sys.exit(0)
 spec = d.get("spec", {})
+orig = copy.deepcopy(spec)
 ch = []
 def has_tag(v):
     last = v.rsplit("/", 1)[-1]
@@ -715,8 +913,23 @@ def walk(o, p):
         for i, x in enumerate(o):
             walk(x, p + [str(i)])
 walk(spec, [])
+
+def diff(a, b):
+    # 只输出变化子树; 列表按整体输出(merge patch 对列表是替换语义)。
+    if isinstance(a, dict) and isinstance(b, dict):
+        out = {}
+        for k, v in b.items():
+            if k in a and a[k] == v:
+                continue
+            sub = diff(a[k], v) if k in a and isinstance(a[k], type(v)) else None
+            out[k] = sub if sub is not None else v
+        return out
+    if isinstance(a, list) and isinstance(b, list) and a != b:
+        return b
+    return b if a != b else None
+
 if ch:
-    open(outfile, "w").write(json.dumps({"spec": spec}))
+    open(outfile, "w").write(json.dumps({"spec": diff(orig, spec) or {}}))
 print(" ".join(ch))
 ' "${_MIRROR}" "${_patch_file}" 2>/dev/null || true)"
     if [ -n "${_changed}" ]; then
@@ -731,17 +944,23 @@ print(" ".join(ch))
         ok "  CR 镜像前缀自检通过(全部指向 ${_MIRROR}/**)"
     fi
     rm -f "${_patch_file}"
+    fi
 fi
 
 # GPU 资源(有卡时等设备插件注册)
 if [ "${#GPU_NODES[@]}" -gt 0 ]; then
     _gpu_allocatable() {
-        (SSH "${K} get nodes -o json 2>/dev/null || true") | python3 -c 'import json,sys
+        (SSH "${K}" get nodes -o json 2>/dev/null || true) | python3 -c 'import json,sys
 try:
     d=json.load(sys.stdin)
     for n in d["items"]:
         g=n["status"]["allocatable"].get("amd.com/gpu")
-        if g: print(n["metadata"]["name"], g)
+        try:
+            cnt=int(str(g).strip())
+        except Exception:
+            cnt=0
+        if cnt > 0:
+            print(n["metadata"]["name"], cnt)
 except Exception: pass'
     }
     GPU_ALLOC=""
@@ -766,7 +985,7 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
 elif [ "${AMD_UNKNOWN}" = "1" ]; then
     ok "AMD GPU Operator 部署完成(部分节点 AMD 探测不可用, 未判定纯 CPU; 组件级就绪)"
 else
-    ok "AMD GPU Operator 部署完成(纯 CPU 集群: 组件级就绪; 插入 AMD 卡后重跑本模块或 verify 复查)"
+    ok "AMD GPU Operator 部署完成(未检测到 AMD GPU 节点; 组件级就绪; 插入 AMD 卡后重跑本模块或 verify 复查)"
 fi
 echo "  namespace:   ${NS}"
 echo "  部署模式:    $([ "${ONLINE_DEPLOY}" = "true" ] && echo "在线(按 chart 定义${_MIRROR:+ / ${_MIRROR}})恒拉" || echo "离线(镜像已推 ${REG_BASE}/mirrors/**)")"
