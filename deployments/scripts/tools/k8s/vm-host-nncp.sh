@@ -261,13 +261,16 @@ health_check() { # <node> <ip> <bridge>
 backup_and_watchdog() { # <host> <ip> <user> -> prints ts
     local ip="$2" u="$3"
     ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "bash -s -- '${VM_HOST_BACKUP_DIR}' '${VM_HOST_CONFIRM_TIMEOUT:-600}'" <<'REMOTE'
+        "sudo -n bash -s -- '${VM_HOST_BACKUP_DIR}' '${VM_HOST_CONFIRM_TIMEOUT:-600}'" <<'REMOTE'
 set -e
 backup_root="$1"; timeout="$2"
 ts="$(date +%Y%m%d%H%M%S)"
 dir="${backup_root}/${ts}"
 mkdir -p "$dir"
 cp -a /etc/netplan "$dir/netplan"
+if [ -d /etc/NetworkManager/system-connections ]; then
+    cp -a /etc/NetworkManager/system-connections "$dir/nm-system-connections"
+fi
 ip addr > "$dir/ip-addr.txt" 2>/dev/null || true
 ip route > "$dir/ip-route.txt" 2>/dev/null || true
 nmcli con show > "$dir/nmcli-con.txt" 2>/dev/null || true
@@ -276,6 +279,13 @@ cat > /usr/local/sbin/cubestack-vmhost-rollback <<SH
 set -e
 ts="\$1"
 cp -a "${backup_root}/\${ts}/netplan/." /etc/netplan/
+if [ -d "${backup_root}/\${ts}/nm-system-connections" ]; then
+    mkdir -p /etc/NetworkManager/system-connections
+    rm -rf /etc/NetworkManager/system-connections/*
+    cp -a "${backup_root}/\${ts}/nm-system-connections/." /etc/NetworkManager/system-connections/
+elif [ -d /etc/NetworkManager/system-connections ]; then
+    rm -rf /etc/NetworkManager/system-connections/*
+fi
 netplan generate && netplan apply
 SH
 chmod 0755 /usr/local/sbin/cubestack-vmhost-rollback
@@ -288,7 +298,7 @@ REMOTE
 cancel_watchdog() { # <ip> <user>
     local ip="$1" u="$2"
     ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true; systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true" </dev/null || true
+        "sudo -n systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true; sudo -n systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true" </dev/null || true
 }
 
 do_generate() {
@@ -330,7 +340,7 @@ do_apply() {
             err "${node}: 应用失败, 执行节点侧回滚"
             SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1 || true
             ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$idx]}@${HOST_IPS[$idx]}" \
-                "bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null || true
+                "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null || true
             return 1
         fi
     done
@@ -344,10 +354,10 @@ do_rollback() {
         node="${NODE_NAMES[$i]}"
         SSH "${K}" delete nncp "$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}")" --ignore-not-found=true >/dev/null 2>&1 || true
         ts="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
-            "ls -1dt '${VM_HOST_BACKUP_DIR}'/* 2>/dev/null | head -1 | xargs -r basename" </dev/null || true)"
+            "sudo -n sh -c 'ls -1dt ${VM_HOST_BACKUP_DIR}/* 2>/dev/null | head -1 | xargs -r basename'" </dev/null || true)"
         [ -n "${ts}" ] || { warn "${node}: 无备份目录, 跳过节点侧恢复"; continue; }
         ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
-            "bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null \
+            "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null \
             || { err "${node}: 备份恢复失败"; return 1; }
         ok "${node}: 已恢复备份 ${ts}"
     done
