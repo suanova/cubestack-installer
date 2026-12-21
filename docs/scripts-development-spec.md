@@ -299,7 +299,7 @@ addon_stub "my_component" MY_COMPONENT_STEPS
 
 > 现有占位模块(伪代码, 已用 `addon_stub`, 按 `grep -rl addon_stub deployments/scripts/modules/` 核实):
 > - `01_env/`: `harbor`(集群外仓库, 宿主机部署)
-> - `03_addon/`: `keycloak` / `kueue` / `kubevirt` / `lustre_csi`
+> - `03_addon/`: `keycloak` / `kueue` / `lustre_csi`
 > 其余模块(metax_gpu / k8s_registry / ceph / ceph_csi 等)已是真实实现。
 > 每个占位模块头部 `TODO` 注释即实现指引。
 

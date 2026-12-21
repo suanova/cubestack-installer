@@ -17,7 +17,7 @@
 #              node_net_guard k8s_asset_prefetch
 #              k8s_deploy(基座, 恒随全量部署) k8s_scale(默认关)
 #   addon 阶段: metax_gpu nvidia_gpu k8s_registry ceph ceph_csi ceph_backup
-#              keycloak kueue kubevirt lustre_csi   (01~19 中间件, 默认关)
+#              keycloak kueue lustre_csi   (01~19 中间件, 默认关)
 #              20 起序号预留给外部提供的自研模块
 #   验证:      verify_<组件>(自动发现; --steps verify 不指定 operator 默认执行全部 verify_*)
 #   运维:      ceph_backup(Ceph 备份/恢复, 默认关, --steps ceph_backup 单独执行)

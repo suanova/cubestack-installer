@@ -61,7 +61,7 @@
 | P1-6/7 | Ceph 存储集群 + Ceph CSI(RBD/RGW/CephFS) | `CEPH_ENABLED` / `CEPH_CSI_ENABLED` | `03_addon/06_ceph.sh` / `07_ceph_csi.sh` |
 | P2-1 | Keycloak 统一认证 | `KEYCLOAK_ENABLED` | `03_addon/09_keycloak.sh` |
 | P2-2 | Kueue 队列治理(DEV-29) | `KUEUE_ENABLED` | `03_addon/10_kueue.sh` |
-| P2-3 | KubeVirt 虚拟机能力(DEV-35) | 由 cubestack-operator 组件交付 | `03_addon/13_kubevirt.sh`(弃用 shim) |
+| P2-3 | KubeVirt 虚拟机能力(DEV-35) | 由 cubestack-operator 组件交付 | — |
 | P2-3b | VM 支持前置(CNAO + nmstate + NNCP) | `VM_SUPPORT_ENABLED` | `03_addon/18_cnao.sh` / `19_nmstate.sh` / `20_vm_support.sh` |
 | P3-1 | Lustre CSI 并行文件存储(DEV-26) | `LUSTRE_CSI_ENABLED` | `03_addon/14_lustre_csi.sh` |
 

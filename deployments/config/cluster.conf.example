@@ -114,8 +114,6 @@ VM_SUPPORT_ENABLED="${VM_SUPPORT_ENABLED:-false}"
 CNAO_ENABLED="${CNAO_ENABLED:-${VM_SUPPORT_ENABLED}}"
 NMSTATE_ENABLED="${NMSTATE_ENABLED:-${VM_SUPPORT_ENABLED}}"
 # 部署模式(offline|online) / 镜像前缀 / VM_HOSTS 等参数见 cluster.defaults.conf §4.5。
-# KUBEVIRT_ENABLED 已弃用: KubeVirt 由 cubestack-operator 组件交付, 仅保留旧配置兼容。
-KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"
 # VM_HOSTS="worker01,worker02"        # 必填(hostname 或 IP); 默认拒绝 master
 # VM_HOST_BRIDGE="br0"                # 所有 VM 宿主必须同名网桥(NAD 是集群级)
 # VM_HOST_DNS=""                      # 空=不改节点 DNS

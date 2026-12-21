@@ -1290,8 +1290,7 @@ load_config() {
     _vm_sup="${VM_SUPPORT_ENABLED:-false}"
     CNAO_ENABLED="${CNAO_ENABLED:-${_vm_sup}}"
     NMSTATE_ENABLED="${NMSTATE_ENABLED:-${_vm_sup}}"
-    KUBEVIRT_ENABLED="${KUBEVIRT_ENABLED:-false}"
-    for _k in VM_SUPPORT_ENABLED CNAO_ENABLED NMSTATE_ENABLED KUBEVIRT_ENABLED; do
+    for _k in VM_SUPPORT_ENABLED CNAO_ENABLED NMSTATE_ENABLED; do
         _v="$(eval "printf '%s' \"\${${_k}:-false}\"")"
         _v="${_v//[[:space:]]/}"
         case "${_v,,}" in

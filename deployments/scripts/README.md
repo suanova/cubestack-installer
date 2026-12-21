@@ -107,7 +107,6 @@ deployments/scripts/
 │       ├── 08_nvidia_gpu.sh   #    NVIDIA GPU Operator(NVIDIA_GPU_OPERATOR_ENABLED)
 │       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)
-│       ├── 13_kubevirt.sh     #    [已弃用] KubeVirt 由 cubestack-operator 组件交付
 │       ├── 14_lustre_csi.sh   #    Lustre CSI(P3-1 DEV-26, LUSTRE_CSI_ENABLED)
 │       ├── 18_cnao.sh         #    CNAO linuxBridge(cnv-bridge + bridge-marker; VM_SUPPORT_ENABLED)
 │       ├── 19_nmstate.sh      #    kubernetes-nmstate(operator/handler; VM_SUPPORT_ENABLED)
