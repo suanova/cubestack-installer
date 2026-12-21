@@ -78,6 +78,10 @@ sudo ./deploy-cluster.sh --steps verify_amd_gpu
 sudo ./deploy-cluster.sh --steps amd_gpu
 ```
 
+> 在线物化/安装:`amd-gpu-operator` 镜像组非 optional,`install-online.sh` 物化时默认包含;
+> 启用模块用 `AMD_GPU_OPERATOR_ENABLED=true`(或集群就绪后 `--enable amd_gpu`),
+> 无需额外的厂商专用开关。
+
 chart 刷新: `AMD_GPU_OPERATOR_CHART_SYNC=auto`(默认)仅在在线部署
 (`ONLINE_DEPLOY_AMD_GPU_OPERATOR=true`)时探测 `rocm.github.io` 并按 tgz 的 sha256 边车比对刷新;
 离线部署固定纯本地, 不访问公网。升级/离线副本细节见 §10。
