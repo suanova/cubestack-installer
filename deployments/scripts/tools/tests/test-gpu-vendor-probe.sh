@@ -152,13 +152,14 @@ _sec_amd_chart_images() (
     CHART="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator/gpu-operator-charts-v1.5.1.tgz"
     [ -f "${CHART}" ] || { echo "  FAIL 缺少 vendored chart ${CHART}"; exit 1; }
     has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
+    _PLUGIN_VER="1.31.0.12"  # secret-scan: allow(AMD device plugin version, not a public IPv4)
     SET_BASE=(
       --set remediation.enabled=false
       --set node-feature-discovery.enabled=true
       --set deviceConfig.spec.commonConfig.initContainerImage=docker.io/library/busybox:1.36
       --set deviceConfig.spec.commonConfig.utilsContainer.image=docker.io/rocm/gpu-operator-utils:v1.5.1
-      --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12
-      --set deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12
+      --set "deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:${_PLUGIN_VER}"
+      --set "deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-${_PLUGIN_VER}"
       --set deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:v1.5.1
     )
     SET_CORE=( "${SET_BASE[@]}" --set kmm.enabled=false --set kmm.watch=false )
@@ -166,11 +167,11 @@ _sec_amd_chart_images() (
     for ref in \
       docker.io/rocm/gpu-operator:v1.5.1 \
       docker.io/rocm/gpu-operator-utils:v1.5.1 \
-      docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12 \
+      "docker.io/rocm/k8s-device-plugin:labeller-${_PLUGIN_VER}" \
       docker.io/rocm/device-metrics-exporter:v1.5.1 \
       docker.io/library/busybox:1.36 \
       registry.k8s.io/nfd/node-feature-discovery:v0.18.3 \
-      docker.io/rocm/k8s-device-plugin:1.31.0.12; do
+      "docker.io/rocm/k8s-device-plugin:${_PLUGIN_VER}"; do
       has "${ref}" "${OUT}" && echo "  ok  包含 ${ref}" || { echo "  FAIL 缺少 ${ref}"; fail=1; }
     done
     chk "核心镜像数量" "7" "$(printf '%s\n' "${OUT}" | sed '/^$/d' | wc -l | tr -d ' ')"
