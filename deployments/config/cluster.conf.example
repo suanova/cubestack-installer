@@ -116,7 +116,7 @@ NMSTATE_ENABLED="${NMSTATE_ENABLED:-${VM_SUPPORT_ENABLED}}"
 # 部署模式(offline|online) / 镜像前缀 / VM_HOSTS 等参数见 cluster.defaults.conf §4.5。
 # VM_HOSTS="worker01,worker02"        # 必填(hostname 或 IP); 默认拒绝 master
 # VM_HOST_BRIDGE="br0"                # 所有 VM 宿主必须同名网桥(NAD 是集群级)
-# VM_HOST_DNS=""                      # 空=不改节点 DNS
+# VM_HOST_DNS=""                      # 空=不改节点 DNS; 预检会检查迁移是否丢 DNS
 # VM_SUPPORT_DEPLOY_MODE="offline"    # offline(默认) | online; 在线镜像前缀见 cluster.defaults.conf §4.5
 # CNAO_VERSION / NMSTATE_VERSION 默认使用实测组合, 见 cluster.defaults.conf §4.5
 # 仅官方 ACK 镜像方案(registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin);

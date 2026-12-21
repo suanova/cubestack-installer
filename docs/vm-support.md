@@ -22,7 +22,7 @@ VM_HOST_BRIDGE="br0"
 # 默认 offline; 在线安装显式设 online
 # VM_SUPPORT_DEPLOY_MODE="online"
 # VM_SUPPORT_ONLINE_IMAGE_BASE="harbor.example.com/mirrors"  # 或 upstream 直连上游
-# VM_HOST_DNS=""                   # 空=不改 DNS
+# VM_HOST_DNS=""                   # 空=不改 DNS(预检会检查迁移是否会丢 DNS)
 # VM_HOST_NET_MODE="auto"          # auto | explicit
 # VM_HOST_NET_OVERRIDES="worker01=ens3,<ip>/<prefix>,<gateway>"
 ```
@@ -291,14 +291,25 @@ installer 的 NNCP 创建（`copy-mac-from <uplink>`、IP/默认路由迁到 br0
 
 ### 10.4 DNS 与 `[global-dns]` 注意
 
-- `VM_HOST_DNS` 为空（默认）时 installer 不改节点 DNS，由 OS/netplan/NetworkManager/
-  systemd-resolved 配置。
+- `VM_HOST_DNS` 为空（默认）时 installer 不改节点 DNS。预检会采集**当前默认路由接口**的
+  DNS 来源（NM 连接 `ipv4.dns/ipv6.dns`、`/etc/resolv.conf`、NM global-dns、systemd-resolved）：
+  - 若 DNS 已是全局（NM `[global-dns-domain-*] servers=`、systemd-resolved 全局 DNS、或
+    NM `dns=none` + 静态 resolv.conf），迁移到 `br0` 不影响解析；
+  - 若 DNS 只在原 uplink 的 NM 连接/受 NM 管理的 resolv.conf 上（非全局），预检会 **fail**
+    （要求设置 `VM_HOST_DNS` 或改为全局 DNS）；直接运行 NNCP 工具时降为告警，并在 apply 后
+    校验 `br0`/全局 DNS，失败则走看门狗回滚。需要确定性时设置 `VM_HOST_DNS`。
 - 若配置 `VM_HOST_DNS` 让 NNCP 写 `dns-resolver`，前提是节点
-  `/etc/NetworkManager/conf.d/` 中**没有** `[global-dns]` 配置（包括 kubespray 在 NM
-  active 时写入的 `dns.conf`）；否则 NetworkManager 会报
-  `Global DNS configuration already set via configuration file`。检测到 `[global-dns]`
-  时 installer 会跳过 NNCP 的 `dns-resolver` 并告警，DNS 需由 OS 团队通过 NM 配置文件/
-  systemd-resolved/netplan 统一配置。
+  `/etc/NetworkManager/conf.d/` 中**没有** `[global-dns]`/`[global-dns-domain-*]` 配置（包括
+  kubespray 在 NM active 时写入的 `dns.conf`）；否则 NetworkManager 会报
+  `Global DNS configuration already set via configuration file`。
+  - 检测到 global-dns 配置时，installer 不会静默跳过：若已有**真正的全局 DNS**
+    （`servers=`/systemd-resolved 全局 DNS），跳过 NNCP 并告警；若只有接口 DNS，则沿用该连接
+    DNS 并在 apply 后校验 `br0`；两者都没有时**预检/生成直接失败**，需先由 OS 团队配置全局 DNS。
+  - 注意 kubespray 的 `dns.conf` 通常只有 `[global-dns] searches/options`，没有 `servers=`；
+    这种“段存在但无全局服务器”的情况不能当作 DNS 已配置。
+- 节点已完成迁移（默认路由已经在 `${VM_HOST_BRIDGE}`）时，NNCP 重放不会重写 `dns-resolver`；
+  因此 installer 会要求 `br0` 连接或系统全局 DNS 确实存在，否则拒绝重放并提示由 OS 团队配置，
+  避免“设置了 `VM_HOST_DNS` 但重放被跳过、节点仍无 DNS”。
 
 ### 10.5 OS 团队验收命令
 

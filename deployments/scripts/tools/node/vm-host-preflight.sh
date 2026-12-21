@@ -45,7 +45,8 @@ for h in "${HOSTS[@]}"; do
     ip="$(node_ip_by_hostname "${h}")" || { _add "$h" ssh fail "NODES 无该 hostname"; continue; }
     u="$(ssh_user_for_ip "${ip}")"
     node_name="$(SSH "${K}" get nodes -o wide --no-headers 2>/dev/null | awk -v ip="${ip}" '$6==ip{print $1; exit}' || true)"
-    out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" 'bash -s' <<'REMOTE' 2>/dev/null || true
+    out="$({
+    cat <<'REMOTE'
 set -u
 . /etc/os-release 2>/dev/null || true
 echo "os=${VERSION_ID:-unknown}"
@@ -66,13 +67,6 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkMa
 elif dpkg -s network-manager >/dev/null 2>&1; then echo "nm=installed-inactive"
 else echo "nm=absent"; fi
 if command -v nmcli >/dev/null 2>&1; then echo "nmcli=yes"; else echo "nmcli=no"; fi
-_nm_gd=no
-if [ "$(id -u)" -eq 0 ]; then
-  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-else
-  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-fi
-echo "nm_global_dns=${_nm_gd}"
 if command -v virsh >/dev/null 2>&1 || dpkg -s libvirt-daemon-system >/dev/null 2>&1; then echo "libvirt=present"; else echo "libvirt=absent"; fi
 if command -v qemu-kvm >/dev/null 2>&1 || dpkg -s qemu-kvm >/dev/null 2>&1; then echo "qemu=present"; else echo "qemu=absent"; fi
 route="$(ip route show default 2>/dev/null | head -1)"
@@ -80,6 +74,10 @@ echo "route=${route}"
 echo "ndef=$(ip route show default 2>/dev/null | wc -l)"
 iface="$(printf '%s' "${route}" | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
 echo "iface=${iface}"
+target_iface="${iface}"
+REMOTE
+        vm_host_dns_probe_snippet
+        cat <<'REMOTE'
 if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
     [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
@@ -96,14 +94,26 @@ if [ -n "${iface}" ]; then
 fi
 echo "cgroup=$(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
 REMOTE
+    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" 'bash -s' 2>/dev/null || true
 )"
     get() { printf '%s\n' "${out}" | sed -n "s/^$1=//p" | head -1; }
     os="$(get os)"; virt="$(get virt)"; kvm="$(get kvm)"; vmt="$(get vmt)"; nested="$(get nested)"
     nm="$(get nm)"; nmcli_present="$(get nmcli)"; nm_global_dns="$(get nm_global_dns)"
+    nm_global_dns_servers="$(get nm_global_dns_servers)"; resolved_global_dns="$(get resolved_global_dns)"
+    nm_dns_none="$(get nm_dns_none)"; iface_dns="$(get iface_dns)"; resolv_dns="$(get resolv_dns)"
+    dns_global="$(get dns_global)"
+    if [ -z "${dns_global}" ]; then
+        dns_global=no
+        [ -n "${nm_global_dns_servers}" ] && dns_global=yes
+        [ -n "${resolved_global_dns}" ] && dns_global=yes
+        [ "${nm_dns_none}" = "yes" ] && [ -n "${resolv_dns}" ] && dns_global=yes
+    fi
     libvirt="$(get libvirt)"; qemu="$(get qemu)"
     route="$(get route)"; iface="$(get iface)"; iftype="$(get iftype)"; addr="$(get addr)"
     naddr="$(get naddr)"; dynamic="$(get dynamic)"; ndef="$(get ndef)"; cgroup="$(get cgroup)"
     nm_iface="$(get nm_iface)"; brports="$(get brports)"
+    _recovered=no
+    if [ "${iftype}" = "bridge" ] && [ "${iface}" = "${VM_HOST_BRIDGE:-br0}" ]; then _recovered=yes; fi
 
     case "${os}" in
         22.04|24.04) _add "$h" os ok "${os}" ;;
@@ -149,10 +159,24 @@ REMOTE
         esac
     fi
     if [ -n "${VM_HOST_DNS:-}" ]; then
-        if [ "${nm_global_dns}" = "yes" ]; then
-            _add "$h" dns warn "NM 存在 [global-dns] 配置: NNCP 将跳过 dns-resolver(VM_HOST_DNS); 请由 OS 团队在 NM/netplan 中配置 DNS，或移除 global-dns 配置"
+        if [ "${_recovered}" = "yes" ] || [ "${nm_global_dns}" = "yes" ]; then
+            if [ "${dns_global}" = "yes" ]; then
+                _add "$h" dns ok "全局 DNS 已配置(${nm_global_dns_servers:-${resolved_global_dns:-静态 resolv.conf}}): NNCP 将跳过 dns-resolver(VM_HOST_DNS); apply 后校验"
+            elif [ -n "${iface_dns}" ]; then
+                _add "$h" dns warn "节点仅接口级 DNS(${iface} -> ${iface_dns}), 且 NNCP 无法写 dns-resolver(global-dns/已迁移); 将沿用连接 DNS, apply 后校验 ${VM_HOST_BRIDGE:-br0} DNS(失败回滚)"
+            elif [ "${_recovered}" = "yes" ]; then
+                _add "$h" dns fail "已迁移节点设置了 VM_HOST_DNS, 但未检测到全局/br0 DNS; NNCP 重放不会补写 dns-resolver"
+            else
+                _add "$h" dns fail "设置了 VM_HOST_DNS, 但 NM 存在 [global-dns] 配置(阻止写 dns-resolver)且未检测到全局/接口 DNS; 无法通过 NNCP 写 DNS"
+            fi
         else
             _add "$h" dns ok "NNCP dns-resolver: ${VM_HOST_DNS}"
+        fi
+    else
+        if [ "${dns_global}" = "yes" ]; then
+            _add "$h" dns ok "全局 DNS: ${nm_global_dns_servers:-${resolved_global_dns:-静态 resolv.conf}}"
+        elif [ -n "${iface_dns}" ] || [ -n "${resolv_dns}" ]; then
+            _add "$h" dns fail "检测到非全局 DNS(${iface_dns:-${resolv_dns}}): 迁移到 ${VM_HOST_BRIDGE:-br0} 后可能丢失; 请设置 VM_HOST_DNS 或改为全局 DNS(NM [global-dns-domain-*] servers=/systemd-resolved)"
         fi
     fi
     [ -n "${route}" ] && _add "$h" route ok "${route}" || _add "$h" route fail "无默认路由"

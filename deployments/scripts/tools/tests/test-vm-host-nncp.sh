@@ -5,6 +5,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 TOOL="${REPO_ROOT}/deployments/scripts/tools/k8s/vm-host-nncp.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 fail=0
+chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$3] 实际[$2]"; fail=1; fi; }
 chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
 
 mkdir -p "${TMP}/bin"
@@ -12,26 +13,36 @@ cat > "${TMP}/bin/ssh" <<'FAKE'
 #!/bin/bash
 case "$*" in
   *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
-  *"bash -s -- 'state'"*)
+  *)
+    # 探测分支才从 stdin 读取远端片段; get nodes 不能读(可能等到真正的 EOF 才返回)
     cat >/dev/null 2>&1 || true
-    if [ "${FAKE_GLOBAL_DNS:-0}" = "1" ]; then
-      echo "nm_global_dns=yes"
-    else
-      echo "nm_global_dns=no"
+    _gd_conf="${FAKE_GD_CONF:-$([ "${FAKE_GLOBAL_DNS:-0}" = "1" ] && echo yes || echo no)}"
+    _gd_servers="${FAKE_GD_SERVERS:-}"
+    _resolved="${FAKE_RESOLVED_DNS:-}"
+    _iface_dns="${FAKE_IFACE_DNS:-}"
+    if [ "${FAKE_BRIDGE:-0}" = "1" ] && [ "${FAKE_NO_IFACE_DNS:-0}" != "1" ]; then
+      _iface_dns="${_iface_dns:-223.5.5.5}"
     fi
-    if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
-      echo "recovered=1"
-    fi
-    ;;
-  *"bash -s"*)
-    cat >/dev/null 2>&1 || true
-    if [ "${FAKE_GLOBAL_DNS:-0}" = "1" ]; then
-      echo "nm_global_dns=yes"
-    else
-      echo "nm_global_dns=no"
-    fi
-    if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
-      cat <<'OUT'
+    _global=no
+    [ -n "${_gd_servers}" ] && _global=yes
+    [ -n "${_resolved}" ] && _global=yes
+    echo "nm_global_dns=${_gd_conf}"
+    echo "nm_global_dns_servers=${_gd_servers}"
+    echo "resolved_global_dns=${_resolved}"
+    echo "nm_dns_none=no"
+    echo "iface_dns=${_iface_dns}"
+    echo "resolv_dns=${FAKE_RESOLV_DNS:-}"
+    echo "dns_global=${_global}"
+    if [ "${_global}" = "yes" ] || [ -n "${_iface_dns}" ]; then echo "dns_ok=yes"; else echo "dns_ok=no"; fi
+    case "$*" in
+      *"bash -s -- 'state'"*)
+        if [ "${FAKE_BRIDGE:-0}" = "1" ]; then echo "recovered=1"; fi
+        ;;
+      *"bash -s -- 'dns'"*)
+        ;;
+      *)
+        if [ "${FAKE_BRIDGE:-0}" = "1" ]; then
+          cat <<'OUT'
 route=default via 192.0.2.1 dev br0 proto static
 ndef=1
 gw=192.0.2.1
@@ -43,8 +54,8 @@ naddr=1
 dynamic=0
 mac=02:00:00:00:00:02
 OUT
-    else
-      cat <<'OUT'
+        else
+          cat <<'OUT'
 route=default via 192.0.2.1 dev ens3 proto static
 ndef=1
 gw=192.0.2.1
@@ -55,9 +66,10 @@ naddr=1
 dynamic=0
 mac=02:00:00:00:00:02
 OUT
-    fi
+        fi
+        ;;
+    esac
     ;;
-  *) echo "ok" ;;
 esac
 FAKE
 chmod +x "${TMP}/bin/ssh"
@@ -127,8 +139,8 @@ if grep -q 'dns-resolver:' "${TMP}/out-recover-dns/w1.yaml" 2>/dev/null; then
 else
     echo "  ok  已配置节点恢复省略 dns-resolver"
 fi
-# NM 已有 [global-dns] 配置时全新节点也跳过 dns-resolver(避免 NM PermissionDenied)
-FAKE_GLOBAL_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+# NM 已有 [global-dns] 配置时无法写 dns-resolver; 若接口 DNS 可随迁移保留则跳过并告警
+FAKE_GLOBAL_DNS=1 FAKE_IFACE_DNS=223.5.5.5 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
     bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-gdns" >/dev/null 2>&1
 if grep -q 'dns-resolver:' "${TMP}/out-gdns/w1.yaml" 2>/dev/null; then
     echo "  FAIL global-dns 配置下不应写 dns-resolver"; fail=1
@@ -152,7 +164,7 @@ PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOS
     bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-explicit" >/dev/null 2>&1
 chk_contains "explicit 全新节点写 dns-resolver" "dns-resolver:" "$(cat "${TMP}/out-explicit/w1.yaml" 2>/dev/null)"
 chk_contains "explicit 保留 override uplink" "copy-mac-from: ens3" "$(cat "${TMP}/out-explicit/w1.yaml" 2>/dev/null)"
-FAKE_GLOBAL_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOSE=0 \
+FAKE_GLOBAL_DNS=1 FAKE_IFACE_DNS=223.5.5.5 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" LOG_VERBOSE=0 \
     bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-explicit-gdns" >/dev/null 2>&1
 if grep -q 'dns-resolver:' "${TMP}/out-explicit-gdns/w1.yaml" 2>/dev/null; then
     echo "  FAIL explicit global-dns 配置下不应写 dns-resolver"; fail=1
@@ -166,6 +178,57 @@ if grep -q 'dns-resolver:' "${TMP}/out-explicit-recover/w1.yaml" 2>/dev/null; th
 else
     echo "  ok  explicit 已恢复节点省略 dns-resolver"
 fi
+
+# ---- DNS 丢失护栏 ----
+cat > "${TMP}/cluster-nodns.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD=dummy
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+VM_HOST_BRIDGE=br0
+LOG_VERBOSE=0
+EOF
+
+# VM_HOST_DNS 为空 + 仅接口 DNS: 允许生成, 但必须告警(apply 后校验 br0 DNS, 失败回滚)
+errf="${TMP}/err-iface"; rm -f "${errf}"
+FAKE_IFACE_DNS=223.5.5.5 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-iface" >/dev/null 2>"${errf}"
+rc=$?
+chk "非全局接口 DNS 仍可生成(依赖 apply 后校验)" "${rc}" "0"
+chk_contains "非全局 DNS 告警" "非全局 DNS" "$(cat "${errf}" 2>/dev/null)"
+if grep -q 'dns-resolver:' "${TMP}/out-iface/w1.yaml" 2>/dev/null; then
+    echo "  FAIL VM_HOST_DNS 为空时不应写 dns-resolver"; fail=1
+else
+    echo "  ok  VM_HOST_DNS 为空时不写 dns-resolver"
+fi
+
+# VM_HOST_DNS 为空 + 系统全局 DNS(resolved): 不告警(迁移不受影响)
+errf="${TMP}/err-gdns"; rm -f "${errf}"
+FAKE_RESOLVED_DNS=169.254.25.10 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-global-dns" >/dev/null 2>"${errf}"
+rc=$?
+chk "全局 DNS 存在时生成成功" "${rc}" "0"
+if grep -q '非全局 DNS' "${errf}" 2>/dev/null; then
+    echo "  FAIL 全局 DNS 存在时不应告警"; fail=1
+else
+    echo "  ok  全局 DNS 存在时不告警"
+fi
+
+# VM_HOST_DNS 非空 + NM [global-dns] 阻断 dns-resolver + 无全局/接口 DNS: 必须失败
+errf="${TMP}/err-nodns"; rm -f "${errf}"
+FAKE_GLOBAL_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-nodns" >/dev/null 2>"${errf}"
+rc=$?
+chk "无 DNS 可保留时拒绝静默跳过 VM_HOST_DNS" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "提示 global-dns 阻断且无 DNS" "阻止写 dns-resolver" "$(cat "${errf}" 2>/dev/null)"
+
+# 已迁移节点 + VM_HOST_DNS + br0/全局均无 DNS: 重放会跳过 dns-resolver, 必须失败
+errf="${TMP}/err-recover-nodns"; rm -f "${errf}"
+FAKE_BRIDGE=1 FAKE_NO_IFACE_DNS=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-recover-nodns" >/dev/null 2>"${errf}"
+rc=$?
+chk "已迁移节点无 DNS 时拒绝静默跳过" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "提示已迁移节点无 DNS" "已迁移" "$(cat "${errf}" 2>/dev/null)"
 
 # 显式输出目录若是符号链接必须拒绝
 ln -s "${TMP}/target" "${TMP}/out-link"

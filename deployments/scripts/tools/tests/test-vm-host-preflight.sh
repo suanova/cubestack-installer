@@ -11,7 +11,10 @@ chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAI
 mkdir -p "${TMP}/bin"
 cat > "${TMP}/bin/ssh" <<'FAKE'
 #!/bin/bash
-cat >/dev/null 2>&1 || true
+case "$*" in
+  *"get nodes"*) ;;  # 不读 stdin, 避免无 heredoc 时等待 EOF
+  *) cat >/dev/null 2>&1 || true ;;
+esac
 case "${FAKE_MODE:-good}" in
   good) cat <<'OUT'
 os=22.04
@@ -163,6 +166,18 @@ cgroup=cgroup2fs
 OUT
   ;;
 esac
+echo "nm_global_dns=${FAKE_GD_CONF:-no}"
+echo "nm_global_dns_servers=${FAKE_GD_SERVERS:-}"
+echo "resolved_global_dns=${FAKE_RESOLVED_DNS:-}"
+echo "nm_dns_none=${FAKE_NM_DNS_NONE:-no}"
+echo "iface_dns=${FAKE_IFACE_DNS:-}"
+echo "resolv_dns=${FAKE_RESOLV_DNS:-}"
+_dns_global=no
+[ -n "${FAKE_GD_SERVERS:-}" ] && _dns_global=yes
+[ -n "${FAKE_RESOLVED_DNS:-}" ] && _dns_global=yes
+[ "${FAKE_NM_DNS_NONE:-no}" = yes ] && [ -n "${FAKE_RESOLV_DNS:-}" ] && _dns_global=yes
+echo "dns_global=${_dns_global}"
+if [ "${_dns_global}" = yes ] || [ -n "${FAKE_IFACE_DNS:-}" ]; then echo "dns_ok=yes"; else echo "dns_ok=no"; fi
 FAKE
 chmod +x "${TMP}/bin/ssh"
 cat > "${TMP}/cluster.conf" <<'EOF'
@@ -223,5 +238,51 @@ chk_contains "报告 configured bridge" "configured bridge br0 port=ens3" "${out
 out="$(run bridge_bad)"; rc=$?
 chk "未纳管 bridge 退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
 chk_contains "提示未纳管 bridge" "默认路由网卡 br9 是 bridge" "${out}"
+
+# ---- DNS 迁移护栏(默认路由接口 DNS / NM global-dns / 系统全局 DNS) ----
+cat > "${TMP}/cluster-dns.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD=dummy
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+VM_HOST_DNS="223.5.5.5"
+LOG_VERBOSE=0
+EOF
+
+pn() { # <cluster-conf> <FAKE_MODE> [env assignments...]
+    local conf="$1" mode="$2"; shift 2
+    PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${conf}" FAKE_MODE="${mode}" LOG_VERBOSE=0 \
+        env "$@" bash "${TOOL}" --check 2>&1
+}
+
+# VM_HOST_DNS 为空但接口有 DNS: fail-closed(先设置 VM_HOST_DNS 或改为全局 DNS)
+out="$(pn "${TMP}/cluster.conf" good FAKE_IFACE_DNS=223.5.5.5)"; rc=$?
+chk "非全局接口 DNS 阻断预检" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "非全局 DNS 告警" "非全局 DNS" "${out}"
+
+# VM_HOST_DNS 为空但系统有全局 DNS: 不告警
+out="$(pn "${TMP}/cluster.conf" good FAKE_RESOLVED_DNS=169.254.25.10)"; rc=$?
+chk "系统全局 DNS 预检通过" "${rc}" "0"
+chk_contains "系统全局 DNS 不告警" "全局 DNS" "${out}"
+
+# VM_HOST_DNS 非空 + global-dns 阻断 dns-resolver + 无全局/接口 DNS: fail
+out="$(pn "${TMP}/cluster-dns.conf" good FAKE_GD_CONF=yes)"; rc=$?
+chk "VM_HOST_DNS 无法落地且无 DNS 时退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示无法通过 NNCP 写 DNS" "无法通过 NNCP 写 DNS" "${out}"
+
+# VM_HOST_DNS 非空 + global-dns 阻断但接口 DNS 可保留: 预检通过, 告警并依赖 apply 后校验
+out="$(pn "${TMP}/cluster-dns.conf" good FAKE_GD_CONF=yes FAKE_IFACE_DNS=223.5.5.5)"; rc=$?
+chk "接口 DNS 可保留时预检通过" "${rc}" "0"
+chk_contains "提示沿用接口 DNS" "接口级 DNS" "${out}"
+
+# VM_HOST_DNS 非空 + 无 global-dns 配置: NNCP 将写 dns-resolver
+out="$(pn "${TMP}/cluster-dns.conf" good FAKE_GD_CONF=no)"; rc=$?
+chk "可写 dns-resolver 时预检通过" "${rc}" "0"
+chk_contains "提示 NNCP dns-resolver" "NNCP dns-resolver" "${out}"
+
+# 已迁移节点(br0) + VM_HOST_DNS 非空 + 无全局/br0 DNS: fail(重放不会补写)
+out="$(pn "${TMP}/cluster-dns.conf" bridge_ok FAKE_GD_CONF=yes)"; rc=$?
+chk "已迁移节点无 DNS 时退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示已迁移节点无 DNS" "已迁移" "${out}"
 
 exit "${fail}"

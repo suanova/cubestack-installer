@@ -114,8 +114,8 @@ build_targets() {
 
 probe_node() { # <host> <ip> <user> [uplink] -> key=value lines
     local h="$1" ip="$2" u="$3" want="${4:-auto}"
-    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "bash -s -- '${want}'" <<'REMOTE'
+    {
+        cat <<'REMOTE'
 set -u
 want="${1:-auto}"
 route="$(ip route show default 2>/dev/null | head -1)"
@@ -134,13 +134,11 @@ if [ "${want}" != "auto" ] && [ -n "${want}" ]; then
 fi
 echo "gw=${gw}"
 echo "iface=${iface}"
-_nm_gd=no
-if [ "$(id -u)" -eq 0 ]; then
-  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-else
-  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-fi
-echo "nm_global_dns=${_nm_gd}"
+# DNS 按“当前默认路由接口”探测: 已迁移节点是 bridge; 未迁移是新 uplink
+target_iface="${route_iface:-${iface}}"
+REMOTE
+        vm_host_dns_probe_snippet
+        cat <<'REMOTE'
 if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
     [ -e "/proc/net/vlan/${iface}" ] && echo "iftype=vlan" || {
@@ -154,27 +152,28 @@ if [ -n "${iface}" ]; then
   echo "mac=$(cat "/sys/class/net/${iface}/address" 2>/dev/null || true)"
 fi
 REMOTE
+    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- '${want}'"
 }
 
-probe_node_state() { # <host> <ip> <user> -> key=value lines (nm_global_dns/recovered)
+probe_node_state() { # <host> <ip> <user> -> key=value lines (DNS + recovered)
     local h="$1" ip="$2" u="$3"
-    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-        "bash -s -- 'state' '${BRIDGE_NAME}'" <<'REMOTE'
+    {
+        cat <<'REMOTE'
 set -u
 bridge="${2:-br0}"
-_nm_gd=no
-if [ "$(id -u)" -eq 0 ]; then
-  grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-else
-  sudo -n grep -rqs '^\[global-dns\]' /etc/NetworkManager/conf.d 2>/dev/null && _nm_gd=yes
-fi
-echo "nm_global_dns=${_nm_gd}"
 _route_devs="$(ip route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1)}}')"
+target_iface="$(printf '%s\n' "${_route_devs}" | head -1)"
+REMOTE
+        vm_host_dns_probe_snippet
+        cat <<'REMOTE'
 if [ -d "/sys/class/net/${bridge}/bridge" ] \
    && printf '%s\n' "${_route_devs}" | grep -qx "${bridge}"; then
   echo "recovered=1"
 fi
 REMOTE
+    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- 'state' '${BRIDGE_NAME}'"
 }
 
 parse_override() { # <host> <node> -> key=value lines or 1
@@ -245,22 +244,76 @@ normalize_probe() { # <raw> -> 默认路由在已配置网桥上时, 从 brports
         printf '%s\n' "${raw}" | sed -E \
           -e "s|^iface=.*|iface=${brports}|" \
           -e "s|^iftype=.*|iftype=ethernet|"
-        # 标记已配置节点: 重放时不再写 dns-resolver(NM 已有 global-dns 配置时该字段会失败,
-        # 且该节点 DNS 已由首次 NNCP/OS 配置完成)。
+        # 标记已配置节点: 重放时不写 dns-resolver(首次已配置, 且避免 NM [global-dns] 重复配置);
+        # dns_plan 仍要求该节点确实有全局/br0 DNS, 否则直接拒绝而不是静默跳过。
         echo "recovered=1"
     else
         printf '%s\n' "${raw}"
     fi
 }
 
-write_nncp() { # <node> <raw> <out>
-    local n="$1" raw="$2" out="$3"
-    local iface gw addr ip prefix s tmp_out recovered nm_global_dns
-    iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
-    gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
-    addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
-    recovered="$(printf '%s\n' "${raw}" | sed -n 's/^recovered=//p' | head -1)"
-    nm_global_dns="$(printf '%s\n' "${raw}" | sed -n 's/^nm_global_dns=//p' | head -1)"
+# DNS 策略(唯一判定): resolver=写 dns-resolver; global=已有全局 DNS, 跳过;
+# iface=沿用现有接口/连接 DNS, 跳过并告警(apply 后校验); none=无 DNS 需保留。
+# 判定依据: NM [global-dns*] 配置文件会阻止 NNCP 写 dns-resolver(kubespray 只写 searches/options,
+# 没有 servers=, 所以段存在 != 有全局 DNS); 真正可存活 DNS 看 servers=/resolved 全局/静态 resolv.conf;
+# 迁移前接口 DNS 只能靠迁移保留, 因此需要 post-apply 校验兜底。
+dns_plan() { # <node> <raw>
+    local n="$1" raw="$2"
+    local want="${VM_HOST_DNS:-}" gd_conf gd_servers resolved nm_none iface_dns resolv_dns recovered
+    gd_conf="$(probe_field "${raw}" nm_global_dns)"
+    gd_servers="$(probe_field "${raw}" nm_global_dns_servers)"
+    resolved="$(probe_field "${raw}" resolved_global_dns)"
+    nm_none="$(probe_field "${raw}" nm_dns_none)"
+    iface_dns="$(probe_field "${raw}" iface_dns)"
+    resolv_dns="$(probe_field "${raw}" resolv_dns)"
+    recovered="$(probe_field "${raw}" recovered)"
+    local global_ok=no
+    [ -n "${gd_servers}" ] && global_ok=yes
+    [ -n "${resolved}" ] && global_ok=yes
+    [ "${nm_none}" = "yes" ] && [ -n "${resolv_dns}" ] && global_ok=yes
+    if [ -n "${want}" ]; then
+        if [ "${recovered:-0}" = "1" ]; then
+            # 已迁移节点重放不写 dns-resolver(首次已配置/避免重复); 但必须确认 DNS 确实存在
+            if [ "${global_ok}" = "yes" ]; then
+                echo global; return 0
+            elif [ -n "${iface_dns}" ]; then
+                echo iface; return 0
+            else
+                err "${n}: 节点已迁移且设置了 VM_HOST_DNS, 但未检测到全局/br0 DNS"
+                err "  重放不会写 dns-resolver; 请为 NM 配置全局 DNS(如 [global-dns-domain-*] servers=), 或移除 VM_HOST_DNS"
+                return 1
+            fi
+        fi
+        if [ "${gd_conf:-no}" != "yes" ]; then
+            echo resolver; return 0
+        fi
+        if [ "${global_ok}" = "yes" ]; then
+            echo global; return 0
+        elif [ -n "${iface_dns}" ]; then
+            echo iface; return 0
+        else
+            err "${n}: 设置了 VM_HOST_DNS, 但 NM 存在 [global-dns] 配置(阻止写 dns-resolver), 且未检测到全局/接口 DNS"
+            err "  请移除 NM [global-dns] 配置、配置全局 DNS, 或由 OS 团队手工配置 DNS"
+            return 1
+        fi
+    fi
+    if [ "${global_ok}" = "yes" ]; then
+        echo global
+    elif [ -n "${iface_dns}" ] || [ -n "${resolv_dns}" ]; then
+        echo iface
+    else
+        echo none
+    fi
+}
+
+write_nncp() { # <node> <raw> <out> <dns-plan>
+    local n="$1" raw="$2" out="$3" plan="$4"
+    local iface gw addr ip prefix s tmp_out iface_dns resolv_dns gd_show
+    iface="$(probe_field "${raw}" iface)"
+    gw="$(probe_field "${raw}" gw)"
+    addr="$(probe_field "${raw}" addr)"
+    iface_dns="$(probe_field "${raw}" iface_dns)"
+    resolv_dns="$(probe_field "${raw}" resolv_dns)"
     ip="${addr%/*}"; prefix="${addr#*/}"
     local bridge="${BRIDGE_NAME}"
     vm_iface_name_valid "${iface}" || { err "${n}: uplink 接口名非法: '${iface}'(需 1-15 字符)"; return 1; }
@@ -284,15 +337,29 @@ write_nncp() { # <node> <raw> <out>
         echo "  nodeSelector:"
         echo "    kubernetes.io/hostname: ${n}"
         echo "  desiredState:"
-        if [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ] && [ "${nm_global_dns:-no}" != "yes" ]; then
-            echo "    dns-resolver:"
-            echo "      config:"
-            echo "        search: []"
-            echo "        server:"
-            for s in ${VM_HOST_DNS//,/ }; do echo "        - ${s}"; done
-        elif [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ]; then
-            warn "  ${n}: NetworkManager 已有 [global-dns] 配置, 跳过 NNCP dns-resolver(VM_HOST_DNS); DNS 需由 OS/NM 配置管理" >&2
-        fi
+        case "${plan}" in
+            resolver)
+                echo "    dns-resolver:"
+                echo "      config:"
+                echo "        search: []"
+                echo "        server:"
+                for s in ${VM_HOST_DNS//,/ }; do echo "        - ${s}"; done
+                ;;
+            global)
+                if [ -n "${VM_HOST_DNS:-}" ]; then
+                    gd_show="$(probe_field "${raw}" nm_global_dns_servers)"
+                    [ -n "${gd_show}" ] || gd_show="$(probe_field "${raw}" resolved_global_dns)"
+                    warn "  ${n}: 已有全局 DNS(${gd_show:-静态 resolv.conf}), 跳过 NNCP dns-resolver(VM_HOST_DNS); apply 后校验 DNS" >&2
+                fi
+                ;;
+            iface)
+                if [ -n "${VM_HOST_DNS:-}" ]; then
+                    warn "  ${n}: NM [global-dns] 配置/已迁移节点阻止写 dns-resolver, 沿用现有连接 DNS; apply 后校验 ${bridge} DNS(失败回滚)" >&2
+                else
+                    warn "  ${n}: 检测到非全局 DNS(${iface_dns:-${resolv_dns}}); 迁移后可能丢失; 建议设置 VM_HOST_DNS 或配置全局 DNS(apply 后校验 ${bridge} DNS, 失败回滚)" >&2
+                fi
+                ;;
+        esac
         echo "    interfaces:"
         echo "    - name: ${bridge}"
         echo "      type: linux-bridge"
@@ -331,8 +398,8 @@ write_nncp() { # <node> <raw> <out>
     printf '%s\n' "${name}"
 }
 
-prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>"
-    local i raw name state from_override
+prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>\t<dns_expected>"
+    local i raw name state from_override plan dns_expected
     vm_host_nncp_names_validate "${NODE_NAMES[@]}" || return 1
     mkdir -p "${OUT_DIR}"
     for i in "${!HOSTS[@]}"; do
@@ -356,12 +423,15 @@ prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<
             [ -z "${state}" ] || raw="${raw}"$'\n'"${state}"
         fi
         raw="$(normalize_probe "${raw}")"
-        name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml")" || return 1
-        printf '%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}"
+        plan="$(dns_plan "${NODE_NAMES[$i]}" "${raw}")" || return 1
+        name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${plan}")" || return 1
+        dns_expected=no
+        [ "${plan}" = "none" ] || dns_expected=yes
+        printf '%s\t%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}" "${dns_expected}"
     done
 }
 
-prepare() { # fills P_*; prints per-node "<node> <yaml> <name>"
+prepare() { # fills P_*; prints per-node "<node>\t<yaml>\t<name>\t<dns_expected>"
     build_targets
     prepare_rows
 }
@@ -374,8 +444,25 @@ wait_available() { # <nncp> <node>
     return 1
 }
 
-health_check() { # <node> <ip> <bridge>
-    local node="$1" ip="$2" bridge="$3" u
+dns_check() { # <node> <ip> <bridge> -> apply 后 DNS 仍在(全局或 bridge 连接)
+    local node="$1" ip="$2" bridge="$3" u out i
+    u="$(ssh_user_for_ip "${ip}")"
+    for i in 1 2 3; do
+        out="$({
+            printf 'set -u\ntarget_iface="%s"\n' "${bridge}"
+            vm_host_dns_probe_snippet
+        } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+            "bash -s -- 'dns' '${bridge}'" 2>/dev/null || true)"
+        grep -qx 'dns_ok=yes' <<< "${out}" && return 0
+        [ "${i}" -lt 3 ] && sleep 2
+    done
+    err "${node}: 迁移后 ${bridge} 未检测到可用 DNS(全局/连接)"
+    err "  DNS 可能已丢失; 请在节点配置 NM 全局 DNS 或恢复 ${bridge} 连接 DNS 后重试"
+    return 1
+}
+
+health_check() { # <node> <ip> <bridge> <dns_expected>
+    local node="$1" ip="$2" bridge="$3" dns_expected="${4:-no}" u
     u="$(ssh_user_for_ip "${ip}")"
     SSH "${K}" wait --for=condition=Ready node/"${node}" --timeout=60s >/dev/null 2>&1 \
         || { err "${node}: Node 未 Ready"; return 1; }
@@ -385,6 +472,9 @@ health_check() { # <node> <ip> <bridge>
     ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
         "ip route show default 2>/dev/null | grep -q 'dev ${bridge}'" </dev/null \
         || { err "${node}: 默认路由未经过 ${bridge}"; return 1; }
+    # DNS 复核: 迁移前存在 DNS(或显式 VM_HOST_DNS)时, 迁移后必须仍可解析
+    [ "${dns_expected}" = "yes" ] || return 0
+    dns_check "${node}" "${ip}" "${bridge}" || return 1
     return 0
 }
 
@@ -453,14 +543,14 @@ REMOTE
 do_generate() {
     local line rows
     rows="$(prepare)" || exit 1
-    while IFS=$'\t' read -r node yaml name; do
+    while IFS=$'\t' read -r node yaml name dns_expected; do
         [ -n "${node}" ] || continue
         say "生成 ${node}: ${yaml}(NNCP ${name})"
     done <<< "${rows}"
 }
 
 do_apply() {
-    local line node yaml name ts rows
+    local line node yaml name dns_expected ts rows
     local -a arr=()
     # build_targets 必须在父 shell 执行: prepare_rows 的数组(HOSTS/HOST_IPS/HOST_USERS/NODE_NAMES)
     # 若在 $(...) 子 shell 里填充, 父 shell 仍为空 → 后面查 SSH 信息必然失败。
@@ -469,12 +559,12 @@ do_apply() {
     while IFS= read -r line; do [ -n "${line}" ] && arr+=("${line}"); done <<< "${rows}"
     [ "${VM_HOST_NETWORK_APPLY:-true}" = "true" ] || {
         warn "VM_HOST_NETWORK_APPLY=false: 只生成, 不 apply"
-        for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name <<<"${line}"; say "生成 ${node}: ${yaml}"; done
+        for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name dns_expected <<<"${line}"; say "生成 ${node}: ${yaml}"; done
         return 0
     }
     confirm_yes_no "将逐台把 VM 宿主的默认路由迁移到 ${BRIDGE_NAME}, 可能短暂断网" 0 || return 1
     for line in "${arr[@]}"; do
-        IFS=$'\t' read -r node yaml name <<<"${line}"
+        IFS=$'\t' read -r node yaml name dns_expected <<<"${line}"
         say "应用 ${node}: ${name} ..."
         local idx=-1 i
         for i in "${!NODE_NAMES[@]}"; do [ "${NODE_NAMES[$i]}" = "${node}" ] && { idx=$i; break; }; done
@@ -483,7 +573,7 @@ do_apply() {
             || { err "${node}: 备份/看门狗创建失败"; return 1; }
         SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
         if wait_available "${name}" "${node}" \
-           && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" \
+           && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" "${dns_expected}" \
            && cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${VM_HOST_BACKUP_DIR}/${ts}"; then
             ok "${node}: NNCP Available, 节点健康检查通过"
         else

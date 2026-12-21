@@ -2884,6 +2884,75 @@ vm_host_nncp_names_validate() {
     return 0
 }
 
+# 从 key=value 多行探测输出中取字段(不存在或空值均输出空)。
+# 用法: v="$(probe_field "${raw}" nm_global_dns)"
+probe_field() {
+    printf '%s\n' "${1:-}" | sed -n "s/^${2:-}=//p" | head -1
+}
+
+# ---------------- VM 宿主 DNS 探测(唯一实现) ----------------
+# 输出可拼进 ssh "bash -s" 输入的远端片段。调用方需先设置 target_iface(当前默认路由
+# 接口; 已迁移节点为 bridge)。输出 key=value:
+#   nm_global_dns=yes|no        NM 配置文件存在 [global-dns*] 段(NNCP 写 dns-resolver 会冲突)
+#   nm_global_dns_servers=...   [global-dns-domain-*] servers=(真正的 NM 全局 DNS)
+#   resolved_global_dns=...     systemd-resolved 生效的全局 DNS(resolvectl)
+#   nm_dns_none=yes|no          NM dns=none(resolv.conf 由外部静态管理)
+#   iface_dns=...               target_iface 的 NM 连接 IPv4/IPv6 DNS
+#   resolv_dns=...              /etc/resolv.conf 中非 127.0.0.53/::1 的 nameserver
+#   dns_global=yes|no           迁移后可存活的全局 DNS(以上任一项)
+#   dns_ok=yes|no               dns_global=yes 或 iface_dns 非空(apply 后校验用)
+# 说明: kubespray 的 /etc/NetworkManager/conf.d/dns.conf 只写 [global-dns] searches/options,
+#   没有 servers=, 不能仅凭段存在判定“DNS 已全局配置”; 必须看 servers=/resolved/DNS。
+vm_host_dns_probe_snippet() {
+    cat <<'REMOTE_DNS'
+target_iface="${target_iface:-}"
+_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null; fi
+}
+_nm_cfg_paths="/etc/NetworkManager/NetworkManager.conf /etc/NetworkManager/conf.d /run/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d"
+_nm_gd_conf=no
+if _as_root grep -rqsE '^[[:space:]]*\[global-dns' ${_nm_cfg_paths}; then _nm_gd_conf=yes; fi
+_nm_gd_servers="$(_as_root grep -rhsE '^[[:space:]]*servers[[:space:]]*=' ${_nm_cfg_paths} 2>/dev/null \
+  | sed -E 's/^[^=]*=[[:space:]]*//' | tr ',' '\n' | tr -d '[:space:]' | grep -v '^$' | paste -sd, -)"
+_nm_dns_none=no
+if _as_root grep -rqsE '^[[:space:]]*dns[[:space:]]*=[[:space:]]*none([[:space:]]|$)' \
+    /etc/NetworkManager/NetworkManager.conf /etc/NetworkManager/conf.d \
+    /run/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d 2>/dev/null; then _nm_dns_none=yes; fi
+_resolved_gd=""
+if systemctl is-active --quiet systemd-resolved 2>/dev/null && command -v resolvectl >/dev/null 2>&1; then
+  _resolved_gd="$(LC_ALL=C resolvectl dns 2>/dev/null | sed -n 's/^Global:[[:space:]]*//p' | head -1 \
+    | tr -s '[:space:]' ',' | sed 's/^,//; s/,$//')"
+fi
+_iface_dns=""
+if [ -n "${target_iface}" ] && command -v nmcli >/dev/null 2>&1; then
+  _con="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+    | awk -F: -v d="${target_iface}" '$2==d{print $1; exit}')"
+  if [ -n "${_con}" ]; then
+    _d4="$(nmcli -t -f ipv4.dns connection show "${_con}" 2>/dev/null | sed -n 's/^ipv4\.dns://p')"
+    _d6="$(nmcli -t -f ipv6.dns connection show "${_con}" 2>/dev/null | sed -n 's/^ipv6\.dns://p')"
+    _iface_dns="$(printf '%s,%s' "${_d4}" "${_d6}" | sed 's/,,*/,/g; s/^,//; s/,$//')"
+  fi
+fi
+_resolv_dns="$(_as_root grep -E '^[[:space:]]*nameserver[[:space:]]+' /etc/resolv.conf 2>/dev/null \
+  | awk '{print $2}' | grep -vE '^(127\.0\.0\.53|::1)$' | head -3 | paste -sd, -)"
+_dns_global=no
+[ -n "${_nm_gd_servers}" ] && _dns_global=yes
+[ -n "${_resolved_gd}" ] && _dns_global=yes
+if [ "${_nm_dns_none}" = "yes" ] && [ -n "${_resolv_dns}" ]; then _dns_global=yes; fi
+_dns_ok=no
+[ "${_dns_global}" = "yes" ] && _dns_ok=yes
+[ -n "${_iface_dns}" ] && _dns_ok=yes
+printf 'nm_global_dns=%s\n' "${_nm_gd_conf}"
+printf 'nm_global_dns_servers=%s\n' "${_nm_gd_servers}"
+printf 'resolved_global_dns=%s\n' "${_resolved_gd}"
+printf 'nm_dns_none=%s\n' "${_nm_dns_none}"
+printf 'iface_dns=%s\n' "${_iface_dns}"
+printf 'resolv_dns=%s\n' "${_resolv_dns}"
+printf 'dns_global=%s\n' "${_dns_global}"
+printf 'dns_ok=%s\n' "${_dns_ok}"
+REMOTE_DNS
+}
+
 # 规范化 Ceph 磁盘设备名: 兼容裸名(nvme0n1)、/dev/ 前缀、尾部斜杠(/dev/nvme0n1/)。
 # 返回: stdout=/dev/<name>; 1=空值或非法字符(路径分隔符/空格/通配符等)。
 # 背景(2026-11-24 实机): CEPH_DATA_DISKS 写成 /dev/nvme0n1/ 时, lsblk/bluestore wipe 按
