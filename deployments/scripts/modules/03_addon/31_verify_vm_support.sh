@@ -105,7 +105,38 @@ REMOTE
 done
 ok "KVM/NetworkManager 就绪, 无 libvirt/qemu"
 
-say "④ KubeVirt 设备资源(如已安装) ..."
+_DNS_CHECK_NAME="${VM_HOST_DNS_CHECK_NAME:-${HARBOR_MIRROR_REGISTRY:-harbor.isuanova.com}}"
+say "④ DNS 配置/解析校验(${_DNS_CHECK_NAME}) ..."
+_DNS_SERVERS="$(printf '%s' "${VM_HOST_DNS:-}" | tr -d '[:space:]')"
+vm_host_dns_check_name_valid "${_DNS_CHECK_NAME}" \
+    || { err "VM_HOST_DNS_CHECK_NAME 非法: '${_DNS_CHECK_NAME}'(仅字母/数字/./-, 或 - 跳过)"; exit 1; }
+vm_host_dns_servers_valid "${_DNS_SERVERS}" \
+    || { err "VM_HOST_DNS 非法: '${VM_HOST_DNS:-}'(仅 IPv4/IPv6, 逗号分隔)"; exit 1; }
+for i in "${!NODE_NAMES[@]}"; do
+    out="$({
+        printf 'set -u\ncheck_name="%s"\ndns_servers="%s"\n' "${_DNS_CHECK_NAME}" "${_DNS_SERVERS}"
+        cat <<'REMOTE'
+target_iface="$(ip route show default 2>/dev/null | awk '{for(i=1;i<NF;i++) if($i=="dev"){print $(i+1); exit}}')"
+REMOTE
+        vm_host_dns_probe_snippet
+        vm_host_dns_resolve_snippet
+    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${USERS[$i]}@${IPS[$i]}" \
+        'bash -s' 2>/dev/null || true)"
+    printf '%s\n' "${out}" | grep -qx 'dns_ok=yes' \
+        || { err "${NODE_NAMES[$i]}: 节点未检测到可用 DNS(全局/默认路由连接)"; exit 1; }
+    if [ "${_DNS_CHECK_NAME}" = "-" ]; then
+        warn "${NODE_NAMES[$i]}: VM_HOST_DNS_CHECK_NAME=-, 跳过解析校验"
+    else
+        printf '%s\n' "${out}" | grep -qx 'resolve=ok' || {
+            _detail="$(printf '%s\n' "${out}" | sed -n 's/^resolve_detail=//p' | head -1)"
+            err "${NODE_NAMES[$i]}: 无法解析 ${_DNS_CHECK_NAME}(${_detail:-无详情})"
+            exit 1
+        }
+    fi
+done
+ok "DNS 配置存在且解析校验通过${_DNS_CHECK_NAME:+(${_DNS_CHECK_NAME})}"
+
+say "⑤ KubeVirt 设备资源(如已安装) ..."
 if SSH "${K}" -n kubevirt get kubevirt kubevirt >/dev/null 2>&1; then
     for n in "${NODE_NAMES[@]}"; do
         r="$(SSH "${K}" get node "${n}" -o json 2>/dev/null | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("status",{}).get("allocatable",{}).get("devices.kubevirt.io/kvm",""))' 2>/dev/null || true)"
@@ -116,7 +147,7 @@ else
     warn "KubeVirt 未安装, 跳过设备资源检查(由 operator 团队负责)"
 fi
 
-say "⑤ 共享 cnv-bridge NAD ..."
+say "⑥ 共享 cnv-bridge NAD ..."
 # 按 VM_HOST_BRIDGE 渲染 NAD(默认 br0): 资源注解与 CNI bridge 字段必须与 NNCP 网桥一致
 sed -E \
   -e "s|bridge\.network\.kubevirt\.io/br0|bridge.network.kubevirt.io/${BRIDGE}|g" \
@@ -143,7 +174,7 @@ case "${_cfg}" in
 esac
 ok "共享 cnv-bridge NAD 已创建(资源 ${_ann})"
 
-say "⑥ 安全测试 NNCP(dummy + linux-bridge) ..."
+say "⑦ 安全测试 NNCP(dummy + linux-bridge) ..."
 FIRST="${NODE_NAMES[0]}"
 SAFE_FIRST="$(printf '%s' "${FIRST}" | tr '/.' '--')"
 TEST="nmstate-verify-${SAFE_FIRST}"

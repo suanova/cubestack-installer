@@ -23,6 +23,7 @@ VM_HOST_BRIDGE="br0"
 # VM_SUPPORT_DEPLOY_MODE="online"
 # VM_SUPPORT_ONLINE_IMAGE_BASE="harbor.example.com/mirrors"  # 或 upstream 直连上游
 # VM_HOST_DNS=""                   # 空=不改 DNS(预检会检查迁移是否会丢 DNS)
+# VM_HOST_DNS_CHECK_NAME=""        # DNS 解析校验目标(默认 Harbor 域名; - = 跳过解析校验)
 # VM_HOST_NET_MODE="auto"          # auto | explicit
 # VM_HOST_NET_OVERRIDES="worker01=ens3,<ip>/<prefix>,<gateway>"
 ```
@@ -310,6 +311,14 @@ installer 的 NNCP 创建（`copy-mac-from <uplink>`、IP/默认路由迁到 br0
 - 节点已完成迁移（默认路由已经在 `${VM_HOST_BRIDGE}`）时，NNCP 重放不会重写 `dns-resolver`；
   因此 installer 会要求 `br0` 连接或系统全局 DNS 确实存在，否则拒绝重放并提示由 OS 团队配置，
   避免“设置了 `VM_HOST_DNS` 但重放被跳过、节点仍无 DNS”。
+- apply 后与 `verify_vm_support` 都会做**真实解析校验**：目标由 `VM_HOST_DNS_CHECK_NAME` 指定
+  （默认 `${HARBOR_MIRROR_REGISTRY}`，即 Harbor 域名；设为 `-` 跳过解析、只检查 DNS 配置）。
+  - `vm-host-preflight` 也会用同一目标做只读解析校验，失败直接阻断（不会进入 label/NNCP）。
+  - 若 `VM_HOST_DNS` 非空且 NNCP 写入了 `dns-resolver`，会优先直接向这些 DNS server 查询
+    （`dig`/`nslookup`）；否则用节点系统 resolver（`getent ahostsv4`）。
+  - 解析失败时 `health_check` 失败 → 看门狗回滚；`verify_vm_support` 直接失败。
+  - 离线/air-gapped 环境请把 `VM_HOST_DNS_CHECK_NAME` 设为**内部可解析域名**（如内部 Harbor
+    或 NTP FQDN），不要依赖公网域名；确实不需要解析校验时显式设为 `-`。
 
 ### 10.5 OS 团队验收命令
 

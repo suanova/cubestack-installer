@@ -2953,6 +2953,70 @@ printf 'dns_ok=%s\n' "${_dns_ok}"
 REMOTE_DNS
 }
 
+# DNS 校验目标(域名或 '-')合法性: 仅字母/数字/./-, 防止拼进远端脚本时注入。
+# 用法: vm_host_dns_check_name_valid <name>
+vm_host_dns_check_name_valid() {
+    local n="${1:-}"
+    [ "${n}" = "-" ] && return 0
+    [ -n "${n}" ] || return 1
+    [ "${#n}" -le 253 ] || return 1
+    [[ "${n}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]
+}
+
+# DNS server CSV 合法性(IPv4/IPv6, 逗号分隔; 空=用系统 resolver)。
+# 用法: vm_host_dns_servers_valid <csv>
+vm_host_dns_servers_valid() {
+    local s="${1:-}"
+    [ -z "${s}" ] && return 0
+    [[ "${s}" =~ ^[0-9A-Fa-f:.,]+$ ]]
+}
+
+# 远端解析校验片段: 调用方先设置 check_name(域名; 空/'-'=跳过) 与 dns_servers
+# (逗号分隔; 空=系统 resolver)。有 dig/nslookup 且给了 server 时直接向这些 server 查询;
+# 否则用 getent ahostsv4。输出 resolve=ok|fail|skip 与 resolve_detail=...
+vm_host_dns_resolve_snippet() {
+    cat <<'REMOTE_DNS'
+check_name="${check_name:-}"
+dns_servers="${dns_servers:-}"
+_resolve_ok=no
+_resolve_detail=""
+if [ -z "${check_name}" ] || [ "${check_name}" = "-" ]; then
+  echo "resolve=skip"
+  echo "resolve_detail=disabled"
+else
+  _direct=no
+  if [ -n "${dns_servers}" ] && { command -v dig >/dev/null 2>&1 || command -v nslookup >/dev/null 2>&1; }; then
+    _direct=yes
+    _old_ifs="${IFS}"; IFS=','
+    for _s in ${dns_servers}; do
+      [ -n "${_s}" ] || continue
+      _got=""
+      if command -v dig >/dev/null 2>&1; then
+        _got="$(timeout 6 dig +short +time=2 +tries=1 "@${_s}" "${check_name}" A 2>/dev/null \
+          | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)"
+      else
+        _got="$(timeout 6 nslookup "${check_name}" "${_s}" 2>/dev/null \
+          | awk '/^Name:/{f=1} f && /^Address:/{print $2; exit}')"
+      fi
+      if [ -n "${_got}" ]; then _resolve_ok=yes; _resolve_detail="${_s} -> ${_got}"; break; fi
+    done
+    IFS="${_old_ifs}"
+  fi
+  if [ "${_resolve_ok}" != "yes" ] && [ "${_direct}" = "no" ]; then
+    _got="$(timeout 10 getent ahostsv4 "${check_name}" 2>/dev/null | awk '{print $1; exit}')"
+    [ -n "${_got}" ] && { _resolve_ok=yes; _resolve_detail="system -> ${_got}"; }
+  fi
+  if [ "${_resolve_ok}" = "yes" ]; then
+    echo "resolve=ok"
+  else
+    echo "resolve=fail"
+    [ -n "${_resolve_detail}" ] || _resolve_detail="无法解析 ${check_name}"
+  fi
+  echo "resolve_detail=${_resolve_detail}"
+fi
+REMOTE_DNS
+}
+
 # 规范化 Ceph 磁盘设备名: 兼容裸名(nvme0n1)、/dev/ 前缀、尾部斜杠(/dev/nvme0n1/)。
 # 返回: stdout=/dev/<name>; 1=空值或非法字符(路径分隔符/空格/通配符等)。
 # 背景(2026-11-24 实机): CEPH_DATA_DISKS 写成 /dev/nvme0n1/ 时, lsblk/bluestore wipe 按

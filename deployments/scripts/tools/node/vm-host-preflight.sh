@@ -25,6 +25,14 @@ FAILED=0
 ROWS=()
 _add() { ROWS+=("$1|$2|$3|$4"); if [ "$3" = "fail" ]; then FAILED=1; fi; return 0; }
 
+# DNS 解析校验目标/直连 server(只读预检; 值与 vm-host-nncp/verify 保持一致)
+_DNS_CHECK_NAME="${VM_HOST_DNS_CHECK_NAME:-${HARBOR_MIRROR_REGISTRY:-harbor.isuanova.com}}"
+_DNS_SERVERS="$(printf '%s' "${VM_HOST_DNS:-}" | tr -d '[:space:]')"
+vm_host_dns_check_name_valid "${_DNS_CHECK_NAME}" \
+    || { err "VM_HOST_DNS_CHECK_NAME 非法: '${_DNS_CHECK_NAME}'(仅字母/数字/./-, 或 - 跳过)"; exit 1; }
+vm_host_dns_servers_valid "${_DNS_SERVERS}" \
+    || { err "VM_HOST_DNS 非法: '${VM_HOST_DNS:-}'(仅 IPv4/IPv6, 逗号分隔)"; exit 1; }
+
 # explicit 模式: 从 VM_HOST_NET_OVERRIDES 取匹配当前节点的 "iface addr gw"(按 hostname/IP/K8s node name 匹配)
 _override_for() { # <host> <ip> <node>
     local h="$1" ip="$2" n="$3" entry val iface addr gw
@@ -48,6 +56,8 @@ for h in "${HOSTS[@]}"; do
     out="$({
     cat <<'REMOTE'
 set -u
+check_name="${1:-}"
+dns_servers="${2:-}"
 . /etc/os-release 2>/dev/null || true
 echo "os=${VERSION_ID:-unknown}"
 flags="$(awk -F: '/^flags/{print $2; exit}' /proc/cpuinfo)"
@@ -77,6 +87,7 @@ echo "iface=${iface}"
 target_iface="${iface}"
 REMOTE
         vm_host_dns_probe_snippet
+        vm_host_dns_resolve_snippet
         cat <<'REMOTE'
 if [ -n "${iface}" ]; then
   [ -d "/sys/class/net/${iface}/bonding" ] && echo "iftype=bond" || {
@@ -94,7 +105,8 @@ if [ -n "${iface}" ]; then
 fi
 echo "cgroup=$(stat -fc %T /sys/fs/cgroup 2>/dev/null)"
 REMOTE
-    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" 'bash -s' 2>/dev/null || true
+    } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "bash -s -- '${_DNS_CHECK_NAME}' '${_DNS_SERVERS}'" 2>/dev/null || true
 )"
     get() { printf '%s\n' "${out}" | sed -n "s/^$1=//p" | head -1; }
     os="$(get os)"; virt="$(get virt)"; kvm="$(get kvm)"; vmt="$(get vmt)"; nested="$(get nested)"
@@ -102,6 +114,7 @@ REMOTE
     nm_global_dns_servers="$(get nm_global_dns_servers)"; resolved_global_dns="$(get resolved_global_dns)"
     nm_dns_none="$(get nm_dns_none)"; iface_dns="$(get iface_dns)"; resolv_dns="$(get resolv_dns)"
     dns_global="$(get dns_global)"
+    resolve="$(get resolve)"; resolve_detail="$(get resolve_detail)"
     if [ -z "${dns_global}" ]; then
         dns_global=no
         [ -n "${nm_global_dns_servers}" ] && dns_global=yes
@@ -178,6 +191,13 @@ REMOTE
         elif [ -n "${iface_dns}" ] || [ -n "${resolv_dns}" ]; then
             _add "$h" dns fail "检测到非全局 DNS(${iface_dns:-${resolv_dns}}): 迁移到 ${VM_HOST_BRIDGE:-br0} 后可能丢失; 请设置 VM_HOST_DNS 或改为全局 DNS(NM [global-dns-domain-*] servers=/systemd-resolved)"
         fi
+    fi
+    if [ "${_DNS_CHECK_NAME}" = "-" ]; then
+        _add "$h" resolve ok "已跳过解析校验(VM_HOST_DNS_CHECK_NAME=-)"
+    elif [ "${resolve}" = "ok" ]; then
+        _add "$h" resolve ok "${_DNS_CHECK_NAME}(${resolve_detail})"
+    else
+        _add "$h" resolve fail "无法解析 ${_DNS_CHECK_NAME}(${resolve_detail:-无详情}); 检查 DNS 配置/VM_HOST_DNS/VM_HOST_DNS_CHECK_NAME"
     fi
     [ -n "${route}" ] && _add "$h" route ok "${route}" || _add "$h" route fail "无默认路由"
     if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then

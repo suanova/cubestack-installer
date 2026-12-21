@@ -398,9 +398,12 @@ write_nncp() { # <node> <raw> <out> <dns-plan>
     printf '%s\n' "${name}"
 }
 
-prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<node>\t<yaml>\t<name>\t<dns_expected>"
-    local i raw name state from_override plan dns_expected
+prepare_rows() { # 输出 "<node>\t<yaml>\t<name>\t<dns_expected>\t<dns_servers>"
+    local i raw name state from_override plan dns_expected dns_servers check_name
     vm_host_nncp_names_validate "${NODE_NAMES[@]}" || return 1
+    check_name="${VM_HOST_DNS_CHECK_NAME:-${HARBOR_MIRROR_REGISTRY:-harbor.isuanova.com}}"
+    vm_host_dns_check_name_valid "${check_name}" \
+        || { err "VM_HOST_DNS_CHECK_NAME 非法: '${check_name}'(仅字母/数字/./-, 或 - 跳过)"; return 1; }
     mkdir -p "${OUT_DIR}"
     for i in "${!HOSTS[@]}"; do
         from_override=0
@@ -427,11 +430,22 @@ prepare_rows() { # 依赖调用方已 build_targets(父 shell 数组); 输出 "<
         name="$(write_nncp "${NODE_NAMES[$i]}" "${raw}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${plan}")" || return 1
         dns_expected=no
         [ "${plan}" = "none" ] || dns_expected=yes
-        printf '%s\t%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}" "${dns_expected}"
+        # 解析校验直接查询的 DNS server: 写入 NNCP 时用 VM_HOST_DNS; 沿用接口 DNS 时用迁移前采集值
+        dns_servers=""
+        case "${plan}" in
+            resolver) dns_servers="$(printf '%s' "${VM_HOST_DNS:-}" | tr -d '[:space:]')" ;;
+            iface)
+                dns_servers="$(probe_field "${raw}" iface_dns)"
+                case "${dns_servers}" in *[!0-9.,]*) dns_servers="" ;; esac
+                ;;
+        esac
+        vm_host_dns_servers_valid "${dns_servers}" \
+            || { err "${NODE_NAMES[$i]}: DNS server 列表非法: '${dns_servers}'(仅 IPv4/IPv6, 逗号分隔)"; return 1; }
+        printf '%s\t%s\t%s\t%s\t%s\n' "${NODE_NAMES[$i]}" "${OUT_DIR}/${NODE_NAMES[$i]}.yaml" "${name}" "${dns_expected}" "${dns_servers}"
     done
 }
 
-prepare() { # fills P_*; prints per-node "<node>\t<yaml>\t<name>\t<dns_expected>"
+prepare() { # fills P_*; prints per-node "<node>\t<yaml>\t<name>\t<dns_expected>\t<dns_servers>"
     build_targets
     prepare_rows
 }
@@ -444,16 +458,31 @@ wait_available() { # <nncp> <node>
     return 1
 }
 
-dns_check() { # <node> <ip> <bridge> -> apply 后 DNS 仍在(全局或 bridge 连接)
-    local node="$1" ip="$2" bridge="$3" u out i
+dns_check() { # <node> <ip> <bridge> <dns_servers> -> apply 后 DNS 配置 + 真实解析
+    local node="$1" ip="$2" bridge="$3" dns_servers="${4:-}" u out i detail check_name
+    check_name="${VM_HOST_DNS_CHECK_NAME:-${HARBOR_MIRROR_REGISTRY:-harbor.isuanova.com}}"
+    vm_host_dns_check_name_valid "${check_name}" \
+        || { err "${node}: VM_HOST_DNS_CHECK_NAME 非法: '${check_name}'"; return 1; }
+    vm_host_dns_servers_valid "${dns_servers}" \
+        || { err "${node}: DNS server 列表非法: '${dns_servers}'"; return 1; }
     u="$(ssh_user_for_ip "${ip}")"
     for i in 1 2 3; do
         out="$({
-            printf 'set -u\ntarget_iface="%s"\n' "${bridge}"
+            printf 'set -u\ntarget_iface="%s"\ncheck_name="%s"\ndns_servers="%s"\n' \
+                "${bridge}" "${check_name}" "${dns_servers}"
             vm_host_dns_probe_snippet
+            vm_host_dns_resolve_snippet
         } | ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
-            "bash -s -- 'dns' '${bridge}'" 2>/dev/null || true)"
-        grep -qx 'dns_ok=yes' <<< "${out}" && return 0
+            "bash -s" 2>/dev/null || true)"
+        if grep -qx 'dns_ok=yes' <<< "${out}"; then
+            if [ -z "${check_name}" ] || [ "${check_name}" = "-" ]; then return 0; fi
+            if grep -qx 'resolve=ok' <<< "${out}"; then return 0; fi
+            detail="$(printf '%s\n' "${out}" | sed -n 's/^resolve_detail=//p' | head -1)"
+            if [ "${i}" -lt 3 ]; then sleep 2; continue; fi
+            err "${node}: 迁移后 DNS 已配置但无法解析 ${check_name}(${detail:-无详情})"
+            err "  如需跳过解析校验或改用内部域名: VM_HOST_DNS_CHECK_NAME=-| <internal-fqdn>"
+            return 1
+        fi
         [ "${i}" -lt 3 ] && sleep 2
     done
     err "${node}: 迁移后 ${bridge} 未检测到可用 DNS(全局/连接)"
@@ -461,8 +490,8 @@ dns_check() { # <node> <ip> <bridge> -> apply 后 DNS 仍在(全局或 bridge �
     return 1
 }
 
-health_check() { # <node> <ip> <bridge> <dns_expected>
-    local node="$1" ip="$2" bridge="$3" dns_expected="${4:-no}" u
+health_check() { # <node> <ip> <bridge> <dns_expected> <dns_servers>
+    local node="$1" ip="$2" bridge="$3" dns_expected="${4:-no}" dns_servers="${5:-}" u
     u="$(ssh_user_for_ip "${ip}")"
     SSH "${K}" wait --for=condition=Ready node/"${node}" --timeout=60s >/dev/null 2>&1 \
         || { err "${node}: Node 未 Ready"; return 1; }
@@ -474,7 +503,7 @@ health_check() { # <node> <ip> <bridge> <dns_expected>
         || { err "${node}: 默认路由未经过 ${bridge}"; return 1; }
     # DNS 复核: 迁移前存在 DNS(或显式 VM_HOST_DNS)时, 迁移后必须仍可解析
     [ "${dns_expected}" = "yes" ] || return 0
-    dns_check "${node}" "${ip}" "${bridge}" || return 1
+    dns_check "${node}" "${ip}" "${bridge}" "${dns_servers}" || return 1
     return 0
 }
 
@@ -543,14 +572,14 @@ REMOTE
 do_generate() {
     local line rows
     rows="$(prepare)" || exit 1
-    while IFS=$'\t' read -r node yaml name dns_expected; do
+    while IFS=$'\t' read -r node yaml name dns_expected dns_servers; do
         [ -n "${node}" ] || continue
         say "生成 ${node}: ${yaml}(NNCP ${name})"
     done <<< "${rows}"
 }
 
 do_apply() {
-    local line node yaml name dns_expected ts rows
+    local line node yaml name dns_expected dns_servers ts rows
     local -a arr=()
     # build_targets 必须在父 shell 执行: prepare_rows 的数组(HOSTS/HOST_IPS/HOST_USERS/NODE_NAMES)
     # 若在 $(...) 子 shell 里填充, 父 shell 仍为空 → 后面查 SSH 信息必然失败。
@@ -559,12 +588,12 @@ do_apply() {
     while IFS= read -r line; do [ -n "${line}" ] && arr+=("${line}"); done <<< "${rows}"
     [ "${VM_HOST_NETWORK_APPLY:-true}" = "true" ] || {
         warn "VM_HOST_NETWORK_APPLY=false: 只生成, 不 apply"
-        for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name dns_expected <<<"${line}"; say "生成 ${node}: ${yaml}"; done
+        for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name dns_expected dns_servers <<<"${line}"; say "生成 ${node}: ${yaml}"; done
         return 0
     }
     confirm_yes_no "将逐台把 VM 宿主的默认路由迁移到 ${BRIDGE_NAME}, 可能短暂断网" 0 || return 1
     for line in "${arr[@]}"; do
-        IFS=$'\t' read -r node yaml name dns_expected <<<"${line}"
+        IFS=$'\t' read -r node yaml name dns_expected dns_servers <<<"${line}"
         say "应用 ${node}: ${name} ..."
         local idx=-1 i
         for i in "${!NODE_NAMES[@]}"; do [ "${NODE_NAMES[$i]}" = "${node}" ] && { idx=$i; break; }; done
@@ -573,7 +602,7 @@ do_apply() {
             || { err "${node}: 备份/看门狗创建失败"; return 1; }
         SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
         if wait_available "${name}" "${node}" \
-           && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" "${dns_expected}" \
+           && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" "${dns_expected}" "${dns_servers}" \
            && cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${VM_HOST_BACKUP_DIR}/${ts}"; then
             ok "${node}: NNCP Available, 节点健康检查通过"
         else

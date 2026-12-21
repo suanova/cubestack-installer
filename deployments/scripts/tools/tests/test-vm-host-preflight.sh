@@ -178,6 +178,8 @@ _dns_global=no
 [ "${FAKE_NM_DNS_NONE:-no}" = yes ] && [ -n "${FAKE_RESOLV_DNS:-}" ] && _dns_global=yes
 echo "dns_global=${_dns_global}"
 if [ "${_dns_global}" = yes ] || [ -n "${FAKE_IFACE_DNS:-}" ]; then echo "dns_ok=yes"; else echo "dns_ok=no"; fi
+echo "resolve=${FAKE_RESOLVE:-ok}"
+echo "resolve_detail=${FAKE_RESOLVE_DETAIL:-system -> 192.0.2.10}"
 FAKE
 chmod +x "${TMP}/bin/ssh"
 cat > "${TMP}/cluster.conf" <<'EOF'
@@ -284,5 +286,16 @@ chk_contains "提示 NNCP dns-resolver" "NNCP dns-resolver" "${out}"
 out="$(pn "${TMP}/cluster-dns.conf" bridge_ok FAKE_GD_CONF=yes)"; rc=$?
 chk "已迁移节点无 DNS 时退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
 chk_contains "提示已迁移节点无 DNS" "已迁移" "${out}"
+
+# DNS 配置存在但真实解析失败: fail(防止 IP/路由迁移成功但解析丢失)
+out="$(pn "${TMP}/cluster.conf" good FAKE_RESOLVE=fail FAKE_RESOLVE_DETAIL='无法解析 harbor.isuanova.com')"; rc=$?
+chk "解析失败阻断预检" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示解析失败" "无法解析" "${out}"
+
+# VM_HOST_DNS_CHECK_NAME=- : 显式跳过解析校验
+sed 's/^VM_HOSTS=.*/VM_HOSTS="w1"\nVM_HOST_DNS_CHECK_NAME="-"/' "${TMP}/cluster.conf" > "${TMP}/cluster-dns-skip.conf"
+out="$(pn "${TMP}/cluster-dns-skip.conf" good FAKE_RESOLVE=fail)"; rc=$?
+chk "显式跳过解析校验时预检通过" "${rc}" "0"
+chk_contains "报告跳过解析校验" "已跳过解析校验" "${out}"
 
 exit "${fail}"

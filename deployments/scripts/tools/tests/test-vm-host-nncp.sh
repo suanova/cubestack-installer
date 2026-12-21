@@ -230,6 +230,45 @@ rc=$?
 chk "已迁移节点无 DNS 时拒绝静默跳过" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
 chk_contains "提示已迁移节点无 DNS" "已迁移" "$(cat "${errf}" 2>/dev/null)"
 
+# ---- DNS 解析校验片段(纯离线, 假 dig/getent) ----
+LIB="${REPO_ROOT}/deployments/scripts/lib-common.sh"
+mkdir -p "${TMP}/bin-resolve"
+cat > "${TMP}/bin-resolve/dig" <<'EOF'
+#!/bin/bash
+if [ "${FAKE_DIG_OK:-0}" = "1" ]; then echo "192.0.2.10"; else exit 1; fi
+EOF
+cat > "${TMP}/bin-resolve/getent" <<'EOF'
+#!/bin/bash
+if [ "${FAKE_GETENT_OK:-0}" = "1" ]; then echo "192.0.2.11 STREAM example.test"; else exit 2; fi
+EOF
+chmod +x "${TMP}/bin-resolve/dig" "${TMP}/bin-resolve/getent"
+mk_resolve_script() { # <name> <servers> <out>
+    { echo 'set -u'
+      printf 'check_name=%q\n' "$1"
+      printf 'dns_servers=%q\n' "$2"
+      bash -c 'source "$1"; vm_host_dns_resolve_snippet' _ "${LIB}"
+    } > "$3"
+}
+run_resolve() { local s="$1"; shift; PATH="${TMP}/bin-resolve:${PATH}" env "$@" bash "$s" 2>&1; }
+
+mk_resolve_script example.test "192.0.2.53,192.0.2.54" "${TMP}/resolve-direct.sh"
+out="$(run_resolve "${TMP}/resolve-direct.sh" FAKE_DIG_OK=1)"
+chk_contains "解析: 直连指定 DNS server 成功" "resolve=ok" "${out}"
+chk_contains "解析: 详情含 server/地址" "192.0.2.53 -> 192.0.2.10" "${out}"
+out="$(run_resolve "${TMP}/resolve-direct.sh" FAKE_DIG_OK=0)"
+chk_contains "解析: 指定 server 失败且不回退系统 resolver" "resolve=fail" "${out}"
+
+mk_resolve_script example.test "" "${TMP}/resolve-system.sh"
+out="$(run_resolve "${TMP}/resolve-system.sh" FAKE_GETENT_OK=1)"
+chk_contains "解析: 系统 resolver 成功" "resolve=ok" "${out}"
+chk_contains "解析: 系统 resolver 详情" "system -> 192.0.2.11" "${out}"
+out="$(run_resolve "${TMP}/resolve-system.sh" FAKE_GETENT_OK=0)"
+chk_contains "解析: 系统 resolver 失败" "resolve=fail" "${out}"
+
+mk_resolve_script - "192.0.2.53" "${TMP}/resolve-skip.sh"
+out="$(run_resolve "${TMP}/resolve-skip.sh" FAKE_DIG_OK=1)"
+chk_contains "解析: 目标 - 跳过" "resolve=skip" "${out}"
+
 # 显式输出目录若是符号链接必须拒绝
 ln -s "${TMP}/target" "${TMP}/out-link"
 if PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
