@@ -18,6 +18,9 @@
 #   ⑬ 自动检测无可用盘(全为 inuse) → 不具备(日志列出当前磁盘/占用)
 #   ⑭ 分类器: 排除盘 excluded / 挂载盘 inuse / 旧 Ceph 盘 ceph(允许覆盖安装)
 #   ⑮ local-path 回退根盘容量检查(>=LOCAL_PATH_MIN_ROOT_DISK_GB; 不足红色警告但不阻断)
+#   ⑯ 擦盘护栏: --force 不可越过 inuse/mixed/未知盘; explicit 不再默认推导 --force
+#   ⑰ 磁盘探测只解析本节点 TSV 机器行(防预检误回退)
+#   ⑱ registry-pvc: Ceph 回退(临时降级)保留 Bound 卷; 迁移前把旧 PV 置 Retain
 #
 # 用法: bash deployments/scripts/tools/tests/test-ceph-fallback.sh
 # ============================================================
@@ -168,5 +171,62 @@ out="$(run '
     ceph_apply_fallback_decision; echo "RC=$?"' 2>&1)"
 chk_contains "回退根盘不足仍返回 10(警告不阻断)" "RC=10" "${out}"
 chk_contains "回退输出含红底警告" $'\033[41m\033[97m' "${out}"
+
+echo "== ⑯ 擦盘护栏: --force 不可越过 / explicit 不再默认推导 =="
+CLEANUP="${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-cleanup.sh"
+CEPH_MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/02_ceph.sh"
+chk "ceph-cleanup 拒绝文案声明护栏不可越过" "1" "$(grep -qF '不再越过在用/混合/未知盘护栏' "${CLEANUP}" && echo 1 || echo 0)"
+chk "ceph-cleanup 不把 refused/unknown 加入 allowed" "0" \
+    "$(grep -cF 'for _r in "${refused[@]:-}" "${unknown[@]:-}"; do [ -n "${_r}" ] && allowed+=("${_r}"); done' "${CLEANUP}" || true)"
+chk "02_ceph 无 explicit 默认 --force 文案" "0" \
+    "$(grep -cF '显式盘策略(CEPH_DATA_DISK_POLICY=explicit)→ 默认 --force' "${CEPH_MOD}" || true)"
+chk "02_ceph force 仅在显式 CEPH_DATA_DISKS 时透传" "1" \
+    "$(grep -B4 -F '_cleanup_args+=(--force)' "${CEPH_MOD}" | grep -qF 'CEPH_DATA_DISKS' && echo 1 || echo 0)"
+chk "02_ceph 护栏拒绝 rc=2 时跳过 7a-②" "1" \
+    "$(grep -qF '"${_cleanup_rc}" -eq 2' "${CEPH_MOD}" && echo 1 || echo 0)"
+
+_WIPE_BLOCK="$(sed -n '/^wipe_node_guarded() {/,/^}/p' "${CLEANUP}")"
+chk "wipe_node_guarded 可抽取" "1" "$([ -n "${_WIPE_BLOCK}" ] && echo 1 || echo 0)"
+_wipe_guard_case() {  # <cls> <force> → "rc|wipe调用次数"
+    local _cls="$1" _force="$2" _log="${TMP}/wipe-$$-${1}-${2}.log"
+    : > "${_log}"
+    WIPE_LOG="${_log}" WIPE_CLS="${_cls}" WIPE_FORCE="${_force}" _BLOCK="${_WIPE_BLOCK}" bash -c '
+        set +u
+        warn() { :; }; err() { :; }; say() { :; }
+        _hostname_of_ip() { echo n1; }
+        _resolve_host() { return 1; }
+        ceph_norm_dev() { printf "%s\n" "$1"; }
+        classify_all_hosts() { printf "n1\t/dev/vdb\t%s\tvdb: 已挂载 /data（ext4）\n" "${WIPE_CLS}"; }
+        wipe_node() { echo "WIPE $*" >> "${WIPE_LOG}"; }
+        eval "${_BLOCK}"
+        FORCE="${WIPE_FORCE}"
+        wipe_node_guarded 10.0.0.1 /dev/vdb >/dev/null 2>&1
+        _rc=$?
+        echo "${_rc}|$(grep -c . "${WIPE_LOG}" || true)"
+    '
+}
+chk "inuse + --force → 拒绝 rc=2 且未调用 wipe" "$(_wipe_guard_case inuse 1)" "2|0"
+chk "mixed + --force → 拒绝 rc=2 且未调用 wipe" "$(_wipe_guard_case mixed 1)" "2|0"
+chk "free → 允许 rc=0 且调用 wipe" "$(_wipe_guard_case free 0)" "0|1"
+
+echo "== ⑰ 磁盘探测只解析本节点 TSV 机器行(防预检误回退) =="
+_LIB_COMMON="${REPO_ROOT}/deployments/scripts/lib-common.sh"
+chk "预检只解析本节点机器行" "1" "$(grep -qF 'grep -E "^${_hn}"$' "${_LIB_COMMON}" && echo 1 || echo 0)"
+
+echo "== ⑱ registry-pvc: Ceph 回退保留 Bound 卷 / 迁移前 Retain 旧 PV =="
+_REGMOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/05_k8s_registry.sh"
+_REGTXT="$(cat "${_REGMOD}")"
+chk_contains "迁移前读取现有 PVC 相位" "jsonpath='{.status.phase}'" "${_REGTXT}"
+chk_contains "回退标志参与迁移判定" '[ "${CUBESTACK_CEPH_FALLBACK:-0}" = "1" ]' "${_REGTXT}"
+chk_contains "仅 Bound 且非 local-path 的存量卷受保护" '[ "${_cur_phase}" = "Bound" ]' "${_REGTXT}"
+chk_contains "保留现有卷的明确告警" '保留现有卷, 不迁移' "${_REGTXT}"
+chk_contains "迁移前把旧 PV 置 Retain" 'persistentVolumeReclaimPolicy":"Retain' "${_REGTXT}"
+_guard_line="$(printf '%s\n' "${_REGTXT}" | grep -nF '保留现有卷, 不迁移' | head -1 | cut -d: -f1)"
+_retain_line="$(printf '%s\n' "${_REGTXT}" | grep -nF 'persistentVolumeReclaimPolicy":"Retain' | head -1 | cut -d: -f1)"
+_del_line="$(printf '%s\n' "${_REGTXT}" | grep -nF 'delete pvc registry-pvc --wait=false' | head -1 | cut -d: -f1)"
+chk "回退护栏在删除 PVC 之前" "1" \
+    "$([ -n "${_guard_line}" ] && [ -n "${_del_line}" ] && [ "${_guard_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
+chk "旧 PV 置 Retain 在删除 PVC 之前" "1" \
+    "$([ -n "${_retain_line}" ] && [ -n "${_del_line}" ] && [ "${_retain_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
 
 exit "${fail}"

@@ -12,6 +12,10 @@
 #   ⑥ mx-smi 不可用(0 unknown 0) → 不判定为纯 CPU
 #   ⑦ AMD 探测未知(0 0 unknown)  → 不判定为纯 CPU
 #   ⑧ SSH 失败                 → "0 unknown unknown", 不判定为纯 CPU
+#   ⑨ 旧两字段契约兼容
+#   ⑩ 宿主驱动选择: PCI 状态未知必须回退容器驱动
+#   ⑪ 文件下部合并节: AMD chart 镜像提取/完整性绊线、驱动裁决、卸载归属、
+#      Radeon UMC ECC 健康阈值兼容(原独立 test-amd-*.sh)
 # 隔离: 假 ssh(纯离线, 不连集群)
 # 用法: bash deployments/scripts/tools/tests/test-gpu-vendor-probe.sh
 # ============================================================
@@ -130,6 +134,170 @@ chk "全部已知且 mx-smi 可用 → host 驱动" "false" "$(_drv 1 0 0)"
 chk "有 PCI 节点缺宿主驱动 → 容器驱动" "true" "$(_drv 1 1 0)"
 chk "任一节点 PCI 探测未知 → 容器驱动兜底" "true" "$(_drv 1 0 1)"
 chk "无 GPU 节点 → 容器驱动(原行为)" "true" "$(_drv 0 0 0)"
+
+# ============================================================
+# 本套件同时收纳 AMD GPU Operator 的离线回归(原独立 test-amd-*.sh):
+#   · chart 镜像提取器(amd-chart-images)与完整性绊线;
+#   · 驱动裁决 auto/inbox/kmm;
+#   · Radeon UMC ECC 健康阈值兼容;
+#   节选执行仍在同一脚本内, 共享 chk/fail 语义。
+# ============================================================
+
+_sec_amd_chart_images() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/amd-chart-images"; mkdir -p "${TMP}"
+    command -v helm >/dev/null 2>&1 || { echo "  skip AMD chart 镜像提取(helm 不可用)"; exit 0; }
+    TOOL="${REPO_ROOT}/deployments/scripts/tools/images/amd-chart-images.sh"
+    CHART="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator/gpu-operator-charts-v1.5.1.tgz"
+    [ -f "${CHART}" ] || { echo "  FAIL 缺少 vendored chart ${CHART}"; exit 1; }
+    has() { case "$2" in *"$1"*) return 0 ;; *) return 1 ;; esac; }
+    SET_BASE=(
+      --set remediation.enabled=false
+      --set node-feature-discovery.enabled=true
+      --set deviceConfig.spec.commonConfig.initContainerImage=docker.io/library/busybox:1.36
+      --set deviceConfig.spec.commonConfig.utilsContainer.image=docker.io/rocm/gpu-operator-utils:v1.5.1
+      --set deviceConfig.spec.devicePlugin.devicePluginImage=docker.io/rocm/k8s-device-plugin:1.31.0.12
+      --set deviceConfig.spec.devicePlugin.nodeLabellerImage=docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12
+      --set deviceConfig.spec.metricsExporter.image=docker.io/rocm/device-metrics-exporter:v1.5.1
+    )
+    SET_CORE=( "${SET_BASE[@]}" --set kmm.enabled=false --set kmm.watch=false )
+    OUT="$(bash "${TOOL}" "${CHART}" "${SET_CORE[@]}")" || fail=1
+    for ref in \
+      docker.io/rocm/gpu-operator:v1.5.1 \
+      docker.io/rocm/gpu-operator-utils:v1.5.1 \
+      docker.io/rocm/k8s-device-plugin:labeller-1.31.0.12 \
+      docker.io/rocm/device-metrics-exporter:v1.5.1 \
+      docker.io/library/busybox:1.36 \
+      registry.k8s.io/nfd/node-feature-discovery:v0.18.3 \
+      docker.io/rocm/k8s-device-plugin:1.31.0.12; do
+      has "${ref}" "${OUT}" && echo "  ok  包含 ${ref}" || { echo "  FAIL 缺少 ${ref}"; fail=1; }
+    done
+    chk "核心镜像数量" "7" "$(printf '%s\n' "${OUT}" | sed '/^$/d' | wc -l | tr -d ' ')"
+    for bad in test-runner device-config-manager k8s-gpu-dra-driver kube-rbac-proxy kaniko-project/executor driverImage; do
+      has "${bad}" "${OUT}" && { echo "  FAIL 不应包含 ${bad}"; fail=1; } || echo "  ok  已过滤 ${bad}"
+    done
+    SET_KMM=( "${SET_BASE[@]}" --set kmm.enabled=true --set kmm.watch=true )
+    OUT_KMM="$(bash "${TOOL}" "${CHART}" "${SET_KMM[@]}")" || fail=1
+    for ref in \
+      docker.io/rocm/kernel-module-management-operator:v1.5.1 \
+      docker.io/rocm/kernel-module-management-webhook-server:v1.5.1 \
+      docker.io/rocm/kernel-module-management-worker:v1.5.1 \
+      docker.io/rocm/kernel-module-management-signimage:v1.5.1; do
+      has "${ref}" "${OUT_KMM}" && echo "  ok  包含 ${ref}" || { echo "  FAIL 缺少 ${ref}"; fail=1; }
+    done
+    has kaniko-project/executor "${OUT_KMM}" && { echo "  FAIL 不应包含 kaniko"; fail=1; } || echo "  ok  已过滤 kaniko"
+    SET_NO_NFD=( "${SET_BASE[@]}" --set node-feature-discovery.enabled=false --set kmm.enabled=false --set kmm.watch=false )
+    OUT_NO_NFD="$(bash "${TOOL}" "${CHART}" "${SET_NO_NFD[@]}")" || fail=1
+    has node-feature-discovery "${OUT_NO_NFD}" && { echo "  FAIL 不应包含 NFD"; fail=1; } || echo "  ok  已排除 NFD"
+    mkdir -p "${TMP}/bad/templates"
+    printf 'apiVersion: v2\nname: bad-chart\nversion: v0.0.0\n' > "${TMP}/bad/Chart.yaml"
+    cat > "${TMP}/bad/templates/dep.yaml" <<'EOF'
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: only-operator
+spec:
+  selector:
+    matchLabels: {app: x}
+  template:
+    metadata:
+      labels: {app: x}
+    spec:
+      containers:
+        - name: x
+          image: docker.io/rocm/gpu-operator:v1.5.1
+EOF
+    ERR="$(bash "${TOOL}" "${TMP}/bad" 2>&1)" && { echo "  FAIL 缺失核心镜像未触发绊线"; fail=1; } || echo "  ok  完整性绊线生效"
+    has "镜像提取不完整" "${ERR}" && echo "  ok  绊线报错" || { echo "  FAIL 未触发绊线"; fail=1; }
+    SET_CORE_EQ=( "${SET_BASE[@]}" --set=kmm.enabled=false --set=kmm.watch=false --set=node-feature-discovery.enabled=false )
+    OUT_EQ="$(bash "${TOOL}" "${CHART}" "${SET_CORE_EQ[@]}")" || fail=1
+    has node-feature-discovery "${OUT_EQ}" && { echo "  FAIL 单参数形式未排除 NFD"; fail=1; } || echo "  ok  单参数形式已排除 NFD"
+    SET_KMM_EQ=( "${SET_BASE[@]}" --set=kmm.enabled=true --set=kmm.watch=true )
+    OUT_KMM_EQ="$(bash "${TOOL}" "${CHART}" "${SET_KMM_EQ[@]}")" || fail=1
+    has kernel-module-management-operator "${OUT_KMM_EQ}" && echo "  ok  单参数形式包含 KMM" || { echo "  FAIL 单参数形式缺少 KMM"; fail=1; }
+    exit "${fail}"
+)
+
+_sec_amd_driver_policy() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/amd-driver-policy"; mkdir -p "${TMP}"
+    MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    BLOCK="$(sed -n '/^case "${DRIVER_MODE}" in/,/^esac$/p' "${MOD}")"
+    [ -n "${BLOCK}" ] || { echo "  FAIL 无法抽取驱动裁决块"; exit 1; }
+    _run() {
+        (
+            set +u
+            DRIVER_MODE="$1"; DRIVER_IMAGE="$2"; DRIVER_VERSION="6.2.2"
+            _DRIVER_RESOLVED="inbox"; _KMM="false"; _DRIVER_ENABLE="false"; _DRIVER_TLS_INSECURE="false"
+            GPU_NODES=(); declare -A GPU_HOST_DRIVER=()
+            if [ "$4" = "1" ]; then
+                GPU_NODES=("n1 10.0.0.1 6.8.0-136-generic 24.04")
+                [ "$3" = "none" ] || GPU_HOST_DRIVER["n1"]="$3"
+            fi
+            err() { :; }; warn() { :; }; ok() { :; }; say() { :; }
+            SSH() { return 0; }
+            _skopeo_rc="${5:-0}"; skopeo() { return "${_skopeo_rc}"; }
+            eval "${BLOCK}"
+            printf '%s %s %s' "${_DRIVER_RESOLVED}" "${_KMM}" "${_DRIVER_ENABLE}"
+        )
+    }
+    chk "auto + 有卡 + 宿主驱动 yes → inbox" "inbox false false" "$(_run auto repo/kmod yes 1 0)"
+    _run auto repo/kmod no 1 0 >/dev/null 2>&1; chk_rc "auto + 缺宿主驱动 → exit 1" "1" "$?"
+    chk "auto + 探测 unknown → inbox" "inbox false false" "$(_run auto repo/kmod unknown 1 0)"
+    chk "auto + 无卡 → inbox" "inbox false false" "$(_run auto repo/kmod none 0 0)"
+    chk "inbox 显式覆盖 → inbox" "inbox false false" "$(_run inbox repo/kmod no 1 0)"
+    _run kmm "" yes 1 0 >/dev/null 2>&1; chk_rc "kmm 缺 DRIVER_IMAGE → exit 1" "1" "$?"
+    _run kmm repo/kmod:v1 yes 1 0 >/dev/null 2>&1; chk_rc "kmm DRIVER_IMAGE 带 tag → exit 1" "1" "$?"
+    chk_rc "kmm + 合法配置 → 0" "0" "$(_run kmm repo/kmod yes 1 0 >/dev/null 2>&1; echo $?)"
+    _run kmm repo/kmod yes 1 1 >/dev/null 2>&1; chk_rc "kmm 预编译镜像缺失 → exit 1" "1" "$?"
+    # 卸载归属: 资源存在 ≠ 所有权(CodeRabbit 2026-12-21 Major)
+    MODTXT="$(cat "${MOD}")"
+    chk "资源存在旧判据(_have=1)已移除" "0" "$(printf '%s\n' "${MODTXT}" | grep -c '_have=1' || true)"
+    for _need in 'cubestack-install-record' '"amd_gpu", "amd_gpu_operator"' '不作为所有权证据'; do
+        case "${MODTXT}" in *"${_need}"*) echo "  ok  ${_need}" ;; *) echo "  FAIL 缺少 ${_need}"; fail=1 ;; esac
+    done
+    _rec_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'cubestack-install-record' | head -1 | cut -d: -f1)"
+    _del_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'delete ns ${_ns}' | head -1 | cut -d: -f1)"
+    chk "归属校验在删除命名空间之前" "1" \
+        "$([ -n "${_rec_line}" ] && [ -n "${_del_line}" ] && [ "${_rec_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
+    exit "${fail}"
+)
+
+_sec_amd_ecc_health() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/amd-ecc"; mkdir -p "${TMP}"
+    MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    VERIFY="${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_amd_gpu.sh"
+    has() { grep -qF -- "$1" "$2" && echo 1 || echo 0; }
+    awk '/^_node_amd_gpu_is_radeon\(\)/,/^}/' "${MOD}" > "${TMP}/fn.sh"
+    chk "Radeon 探测函数可提取" "1" "$([ -s "${TMP}/fn.sh" ] && echo 1 || echo 0)"
+    ssh_user_for_ip() { echo ubuntu; }
+    SSH_KEY=/dev/null; SSH_OPTS=""
+    source "${TMP}/fn.sh"
+    chk "Radeon W7900D → 命中" "0" "$(ssh() { printf '%s\n' '03:00.0 VGA compatible controller [0300]: Advanced Micro Devices, Inc. [AMD/ATI] Navi 31 [Radeon Pro W7900D] [1002:744b]'; }; _node_amd_gpu_is_radeon 10.0.0.1 >/dev/null 2>&1; echo $?)"
+    chk "Instinct MI300X → 不命中" "1" "$(ssh() { printf '%s\n' '03:00.0 Processing accelerators [1200]: Advanced Micro Devices, Inc. [AMD/ATI] Instinct MI300X [1002:74a1]'; }; _node_amd_gpu_is_radeon 10.0.0.1 >/dev/null 2>&1; echo $?)"
+    chk "探测为空 → 不命中" "1" "$(ssh() { :; }; _node_amd_gpu_is_radeon 10.0.0.1 >/dev/null 2>&1; echo $?)"
+    chk "模块引用 GPU_ECC_UNCORRECT_UMC" "1" "$(has 'GPU_ECC_UNCORRECT_UMC' "${MOD}")"
+    chk "模块使用 amd-exporter-health-config" "1" "$(has 'amd-exporter-health-config' "${MOD}")"
+    chk "helm 写入 metricsExporter.config.name" "1" "$(has 'deviceConfig.spec.metricsExporter.config.name=' "${MOD}")"
+    chk "存量 DeviceConfig patch 引用" "1" "$(has 'patch deviceconfig default' "${MOD}")"
+    chk "仅 Radeon 节点启用兼容" "1" "$(has '_UMC_HEALTH_WORKAROUND' "${MOD}")"
+    chk "ConfigMap 含 config.json 键" "1" "$(has 'config.json: |' "${MOD}")"
+    chk "阈值 4294967295" "1" "$(has '4294967295' "${MOD}")"
+    chk "verify 提示 metricsexporter 点号前缀" "1" "$(has 'metricsexporter.amd.com.gpu.' "${VERIFY}")"
+    chk "verify 提示 amd-exporter-health-config" "1" "$(has 'amd-exporter-health-config' "${VERIFY}")"
+    exit "${fail}"
+)
+
+echo "===== AMD chart 镜像提取(含完整性绊线) ====="
+_sec_amd_chart_images || fail=1
+echo "===== AMD 驱动裁决 + 卸载归属 ====="
+_sec_amd_driver_policy || fail=1
+echo "===== Radeon UMC ECC 健康阈值兼容 ====="
+_sec_amd_ecc_health || fail=1
 
 echo ""
 if [ "${fail}" = "0" ]; then

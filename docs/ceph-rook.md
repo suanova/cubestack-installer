@@ -595,6 +595,12 @@ kubectl delete -f deployments/cubestack-addon/rook/operator.yaml  # 完全卸载
   旧数据保留供人工恢复/清理
 - 条件备齐后: 把 cluster.conf 改回 `CEPH_MODE=internal`(或 external)重跑即可
 
+> **2026-12-18 实机事故(已修, 未实机复验)**: 显式 `CEPH_DATA_DISKS` 指向在用数据盘
+> (`/data` ext4)时, 旧预检在显式模式下跳过磁盘分类, 且 `CEPH_DATA_DISK_POLICY=explicit`
+> 默认推导 `--force`, 7a 擦毁了在用盘 → Ceph `Ready` 但 OSD=0。现行规则: 显式盘同样逐盘
+> 分类(在用/混合/缺失 → 条件不足回退 local-path); `ceph-cleanup.sh` 的 inuse/mixed/未知
+> 护栏**不可被 `--force` 越过**; 回退/启用 local-path 时检查根盘容量(见上)。
+
 > ⚠ 回退在 k8s_deploy **之前**的预检阶段生效, 保证 local-path-provisioner 随 k8s 一起部署;
 > 若 k8s_deploy 已跑过(local-path 未装), 回退后需 `--fresh` 或手工补 local-path SC。
 > ⚠ 回退运行**不会**把旧 Ceph 集群当作计划内组件销毁(保护 OSD 数据)。

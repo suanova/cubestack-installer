@@ -105,6 +105,152 @@ TMP_EMPTY="${TMP}/empty" PUSH_LOG="${TMP}/push.log" FAKE_DOCKER_IMAGES="" CUBEST
 chk_contains "离线不回退提示" "离线部署不回退公网拉取" "$(cat "${TMP}/out")"
 ! grep -q "尝试在线拉取推送" "${TMP}/out" || { echo "  FAIL ⑤ 离线模式仍尝试在线拉取"; fail=1; }
 
+# ============================================================
+# 本套件同时收纳离线部署回归(原独立 test-offline-only-guard.sh /
+# test-helm-chart-ensure-sha256.sh): write_offline_vars 无条件刷新、
+# offline.yml 不入库/镜像、GPU chart sync 离线不探测、MetaX 离线不回退公网、
+# helm_chart_ensure sha256 边车模式。
+# ============================================================
+
+_sec_offline_only_guard() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/offline-only"; mkdir -p "${TMP}"
+    OFFLINE="${REPO_ROOT}/deployments/kubespray/cubestack-offline.sh"
+    AMD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    NVIDIA="${REPO_ROOT}/deployments/scripts/modules/03_addon/08_nvidia_gpu.sh"
+    METAX="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"
+    awk '/^write_offline_vars\(\)/,/^}/' "${OFFLINE}" > "${TMP}/fn.sh"
+    chk "write_offline_vars 可提取" "1" "$([ -s "${TMP}/fn.sh" ] && echo 1 || echo 0)"
+    source "${TMP}/fn.sh"
+    LOCAL_REPO_DIR="/opt/cubestack-installer/deployments/offline-files/kubespray/v2.32.0"
+    CONTAINER_RUNTIME="containerd"; REMOTE_USER="ubuntu"; INVENTORY_DIR="${TMP}/inv"
+    write_offline_vars
+    OUT="${INVENTORY_DIR}/group_vars/all/offline.yml"
+    chk "offline.yml 已生成" "1" "$([ -s "${OUT}" ] && echo 1 || echo 0)"
+    chk "download_cache_dir=LOCAL_REPO_DIR" "1" "$(grep -qF "download_cache_dir: \"${LOCAL_REPO_DIR}\"" "${OUT}" && echo 1 || echo 0)"
+    chk "local_release_dir=LOCAL_REPO_DIR" "1" "$(grep -qF "local_release_dir: \"${LOCAL_REPO_DIR}\"" "${OUT}" && echo 1 || echo 0)"
+    chk "download_keep_remote_cache: true" "1" "$(grep -q '^download_keep_remote_cache: true$' "${OUT}" && echo 1 || echo 0)"
+    chk "ansible_user 兜底" "1" "$(grep -q '^ansible_user: "ubuntu"$' "${OUT}" && echo 1 || echo 0)"
+    printf 'stale: true\ndownload_cache_dir: "/home/old/path"\n' > "${OUT}"
+    write_offline_vars "${OUT}"
+    chk "无条件覆盖过期 offline.yml" "0" "$(grep -c 'stale\|/home/old/path' "${OUT}" || true)"
+    chk "install+scale 都调用 write_offline_vars" "2" "$(grep -c 'write_offline_vars "\${OFFLINE_VARS}"' "${OFFLINE}")"
+    chk "scale 无 if [ ! -f OFFLINE_VARS ] 旧守卫" "0" "$(grep -c 'if \[ ! -f "\${OFFLINE_VARS}" \]' "${OFFLINE}")"
+    if git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
+        chk "inventory offline.yml 未被 git 跟踪" "1" "$(git -C "${REPO_ROOT}" ls-files --error-unmatch deployments/kubespray/inventory/cubestack-cluster/group_vars/all/offline.yml >/dev/null 2>&1; echo $?)"
+    else
+        echo "  ok  非 git 工作区(部署容器) → 跳过跟踪检查"
+    fi
+    chk ".dockerignore 排除 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.dockerignore" && echo 1 || echo 0)"
+    chk ".gitignore 忽略 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.gitignore" && echo 1 || echo 0)"
+    _run_sync() {
+        local mod="$1" var="$2" onl="$3" mode="$4" prc="$5" errf="$6" block
+        block="$(sed -n "/^case \"\${${var}}\" in/,/^esac$/p" "${mod}")"
+        (
+            set +e
+            SYNC_MODE="${mode}"; ONLINE_DEPLOY="${onl}"; _MODE=""
+            _rocm_reachable() { echo called >> "${errf}"; [ "${prc}" = "0" ]; }
+            _nvcr_reachable() { echo called >> "${errf}"; [ "${prc}" = "0" ]; }
+            eval "${block}"
+            printf '%s' "${_MODE}"
+        )
+    }
+    : > "${TMP}/amd-off.err"
+    chk "AMD auto + 离线 → offline(不探测)" "offline" "$(_run_sync "${AMD}" SYNC_MODE false auto 0 "${TMP}/amd-off.err")"
+    chk "AMD 离线未调用 _rocm_reachable" "0" "$(grep -c called "${TMP}/amd-off.err" || true)"
+    : > "${TMP}/amd-on.err"
+    chk "AMD auto + 在线 + 可达 → online" "online" "$(_run_sync "${AMD}" SYNC_MODE true auto 0 "${TMP}/amd-on.err")"
+    : > "${TMP}/nv-off.err"
+    chk "NVIDIA auto + 离线 → offline(不探测)" "offline" "$(_run_sync "${NVIDIA}" SYNC_MODE false auto 0 "${TMP}/nv-off.err")"
+    chk "NVIDIA 离线未调用 _nvcr_reachable" "0" "$(grep -c called "${TMP}/nv-off.err" || true)"
+    : > "${TMP}/nv-on.err"
+    chk "NVIDIA auto + 在线 + 可达 → online" "online" "$(_run_sync "${NVIDIA}" SYNC_MODE true auto 0 "${TMP}/nv-on.err")"
+    chk "AMD 显式 offline + 在线模式仍 offline" "offline" "$(_run_sync "${AMD}" SYNC_MODE true offline 0 "${TMP}/amd-x.err")"
+    awk '/^push_extra\(\) \{/,/^}/' "${METAX}" > "${TMP}/push_extra.sh"
+    chk "MetaX push_extra 可提取" "1" "$([ -s "${TMP}/push_extra.sh" ] && echo 1 || echo 0)"
+    _metax_run() {
+        (
+            set +u
+            PUSH_LOG="$2"
+            METAX_OFFLINE_DIR="${TMP}/empty-off"; METAX_IMAGE_DIR="${TMP}/empty-img"
+            mkdir -p "${METAX_OFFLINE_DIR}" "${METAX_IMAGE_DIR}"
+            _reg_has_tag() { return 1; }
+            sudo() { return 1; }
+            find_offline_tar() { return 1; }
+            say() { :; }; ok() { :; }; warn() { :; }
+            _push_skopeo() { printf 'PUSH %s -> %s\n' "$1" "$2" >> "${PUSH_LOG}"; return 1; }
+            source "${TMP}/push_extra.sh"
+            CUBESTACK_ONLINE="$1" push_extra driver-image "cr.metax-tech.com/public-cloud-release/driver-image:test" >/dev/null 2>&1
+        )
+    }
+    : > "${TMP}/metax-off.log"; _metax_run 0 "${TMP}/metax-off.log"
+    chk "离线模式不尝试 docker:// 公网拉取" "0" "$(grep -c 'PUSH docker://cr.metax-tech.com' "${TMP}/metax-off.log" || true)"
+    : > "${TMP}/metax-on.log"; _metax_run 1 "${TMP}/metax-on.log"
+    chk "在线模式保留公网回退" "1" "$(grep -c 'PUSH docker://cr.metax-tech.com' "${TMP}/metax-on.log" || true)"
+    exit "${fail}"
+)
+
+_sec_helm_chart_sha256() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/helm-sha"; mkdir -p "${TMP}"
+    LIB="${REPO_ROOT}/deployments/scripts/lib-common.sh"
+    printf 'NODES=("master,m1,10.0.0.1,root,-")\nSSH_USER="root"\n' > "${TMP}/cluster.conf"
+    mkdir -p "${TMP}/bin"
+    cat > "${TMP}/bin/helm" <<'FAKE'
+#!/bin/bash
+dest=""
+while [ $# -gt 0 ]; do
+    case "$1" in --destination) dest="$2"; shift 2 ;; *) shift ;; esac
+done
+[ -n "${dest}" ] || exit 1
+cp "${FAKE_CHART_SRC}" "${dest}/fake-chart.tgz" || exit 1
+printf 'called\n' >> "${FAKE_HELM_MARK}"
+[ -n "${FAKE_HELM_DIGEST:-}" ] && echo "Digest: ${FAKE_HELM_DIGEST}"
+exit 0
+FAKE
+    chmod +x "${TMP}/bin/helm"; export PATH="${TMP}/bin:${PATH}"
+    printf 'NEW-CHART\n' > "${TMP}/new.tgz"; printf 'OLD-CHART\n' > "${TMP}/old.tgz"
+    NEW_SHA="$(sha256sum "${TMP}/new.tgz" | awk '{print $1}')"
+    OLD_SHA="$(sha256sum "${TMP}/old.tgz" | awk '{print $1}')"
+    _ensure() {
+        (
+            export CLUSTER_CONF="${TMP}/cluster.conf" SSH_KEY="${TMP}/fake-key"
+            export FAKE_CHART_SRC="${TMP}/new.tgz" FAKE_HELM_MARK="${TMP}/helm-called"
+            set +u
+            source "${LIB}" >/dev/null 2>&1
+            helm_chart_ensure test "${1}" v0.0.0 "${2}" fake-chart "https://example.invalid" "${3:-helm}"
+        )
+    }
+    mkdir -p "${TMP}/case1"; printf 'LOCAL-SENTINEL\n' > "${TMP}/case1/fake-chart.tgz"
+    printf 'sha256:%s' "${NEW_SHA}" > "${TMP}/case1/fake-chart.tgz.digest"; rm -f "${TMP}/helm-called"
+    _ensure "${TMP}/case1/fake-chart.tgz" online sha256 >/dev/null 2>&1
+    chk "远端 sha256 == 边车 → rc=0" "0" "$?"
+    chk "本地副本未被覆盖" "LOCAL-SENTINEL" "$(cat "${TMP}/case1/fake-chart.tgz")"
+    mkdir -p "${TMP}/case2"; printf 'LOCAL-SENTINEL\n' > "${TMP}/case2/fake-chart.tgz"
+    printf 'sha256:%s' "${OLD_SHA}" > "${TMP}/case2/fake-chart.tgz.digest"; rm -f "${TMP}/helm-called"
+    _ensure "${TMP}/case2/fake-chart.tgz" online sha256 >/dev/null 2>&1
+    chk "远端 sha256 != 边车 → rc=0" "0" "$?"
+    chk "本地副本已覆盖" "NEW-CHART" "$(cat "${TMP}/case2/fake-chart.tgz")"
+    chk "边车已更新" "sha256:${NEW_SHA}" "$(cat "${TMP}/case2/fake-chart.tgz.digest")"
+    mkdir -p "${TMP}/case3"; printf 'LOCAL\n' > "${TMP}/case3/fake-chart.tgz"; rm -f "${TMP}/helm-called"
+    _ensure "${TMP}/case3/fake-chart.tgz" offline sha256 >/dev/null 2>&1
+    chk "offline → rc=0" "0" "$?"
+    chk "offline 不调用 helm" "0" "$([ -f "${TMP}/helm-called" ] && echo 1 || echo 0)"
+    mkdir -p "${TMP}/case4"; printf 'LOCAL-SENTINEL\n' > "${TMP}/case4/fake-chart.tgz"
+    printf 'sha256:deadbeef' > "${TMP}/case4/fake-chart.tgz.digest"; rm -f "${TMP}/helm-called"
+    ( export FAKE_HELM_DIGEST='sha256:deadbeef'; _ensure "${TMP}/case4/fake-chart.tgz" online helm ) >/dev/null 2>&1
+    chk "digest_mode=helm → rc=0" "0" "$?"
+    chk "digest_mode=helm 本地副本未被覆盖" "LOCAL-SENTINEL" "$(cat "${TMP}/case4/fake-chart.tgz")"
+    exit "${fail}"
+)
+
+echo "===== 完全离线部署守卫(offline.yml / GPU chart sync / MetaX 回退) ====="
+_sec_offline_only_guard || fail=1
+echo "===== helm_chart_ensure sha256 边车模式 ====="
+_sec_helm_chart_sha256 || fail=1
+
 echo "---------------------------------------------"
 if [ "${fail}" = "0" ]; then echo "✅ test-metax-maca-fallback: 全部通过"; else echo "❌ test-metax-maca-fallback: 有失败"; fi
 exit "${fail}"

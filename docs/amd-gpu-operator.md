@@ -51,6 +51,22 @@ sudo ./deploy-cluster.sh --steps verify_amd_gpu
 `mirrors/docker.io/**` → 各组件 image/repository 覆写为集群 registry(节点不访问外网)
 → helm 安装 → 活体 DeviceConfig 自检/纠偏 → AMD 卡探测与 `amd.com/gpu` 可调度性检查。
 
+### 3.1 离线镜像 tar 约定
+
+`deployments/offline-files/amd-gpu-operator/` 是 AMD 镜像 tar 的挂载点(**tar 不入库**)。
+
+- 来源: 版本树 `<root>/<version>/offline-files/amd-gpu-operator/*.tar`,由
+  `versions/base.yaml` 的 `amd-gpu-operator` 组经 `container-image-mirror`
+  (Harbor `mirrors/docker.io/rocm/**`)物化;
+- 命名: `<上游域>_<路径>_<tag>.tar`,例如
+  `docker.io_rocm_gpu-operator_v1.5.1.tar`、
+  `docker.io_rocm_k8s-device-plugin_labeller-1.31.0.12.tar`;
+- 消费: `16_amd_gpu.sh` 用 `find_offline_tar` 按内容匹配并推入集群内置 registry;
+- 验证样例 `docker.io_rocm_rocm-terminal_6.4.tar` 缺失只告警,
+  `verify_amd_gpu` 会跳过端到端样例; 组件镜像缺失则安装硬失败;
+- KMM(opt-in)的预编译驱动镜像**不在本目录**: 由用户按 §5 构建/导入到
+  `AMD_GPU_DRIVER_IMAGE`。
+
 ## 4. 在线安装
 
 ```bash
@@ -64,7 +80,7 @@ sudo ./deploy-cluster.sh --steps amd_gpu
 
 chart 刷新: `AMD_GPU_OPERATOR_CHART_SYNC=auto`(默认)仅在在线部署
 (`ONLINE_DEPLOY_AMD_GPU_OPERATOR=true`)时探测 `rocm.github.io` 并按 tgz 的 sha256 边车比对刷新;
-离线部署固定纯本地, 不访问公网。升级手册见 chart 目录 `CUBSTACK.md`。
+离线部署固定纯本地, 不访问公网。升级/离线副本细节见 §10。
 
 ## 5. 驱动策略(核心)
 
@@ -157,10 +173,36 @@ KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
 | 只有部分节点有 GPU | `kubectl get nodes -o wide`; 节点 `uname -r` | 内核/OS 与预编译驱动 tag 不匹配 |
 | chart 升级后推送集异常 | `bash tools/images/amd-chart-images.sh <tgz>` | 提取绊线报错 = chart 形态漂移, 核对提取逻辑 |
 
-## 10. 升级流程(运维)
+## 10. chart 离线副本与升级流程(运维)
 
-1. `CUBSTACK.md` 拉新 chart + 更新 sha256 边车 + 改 `versions/base.yaml` 的
-   `AMD_GPU_OPERATOR_VERSION`(然后 `make sync-versions`);
-2. 在 container-image-mirror 更新对应镜像 tag/digest; 重新物化版本树;
-3. `--steps amd_gpu` 重跑(REPEAT:0 → 先 `--fresh` 或删 `amd_gpu` 状态);
-4. `--steps verify_amd_gpu` 复核。
+**vendored 副本**: `deployments/cubestack-addon/amd-gpu-operator/gpu-operator-charts-v1.5.1.tgz`
++ `.digest` 边车; 模块部署**恒用**这份本地副本,在线模式只用于比对刷新。
+上游为普通 HTTP Helm 仓库 `https://rocm.github.io/gpu-operator`(仓库名 `rocm`,
+chart `gpu-operator-charts`),`helm pull` **不输出** OCI `Digest:` 行,因此边车记录
+tgz 文件的 sha256(`sha256:<hex>`),不是 OCI manifest digest。
+
+已知 chart 形态(提取器维护参考): operator/NFD/KMM 的 PodSpec 镜像是完整 ref;
+DeviceConfig CR 的 `devicePluginImage`/`nodeLabellerImage`/`initContainerImage`/
+`utilsContainer.image`/`metricsExporter.image` 是独立字段; KMM 的 worker/sign/build
+镜像以 `RELATED_IMAGE_*` 环境变量出现; `testRunner`/`configManager`/`draDriver`
+镜像即使组件关闭也存在于 CR 默认值,提取器按支持边界过滤(见
+`tools/images/amd-chart-images.sh` 头部)。chart v1.5.1 依赖 NFD subchart v0.18.3
+与 KMM subchart v1.0.0;`kmm.enabled=false + kmm.watch=false` 是上游支持的纯 inbox
+驱动模式。
+
+升级步骤:
+
+```bash
+# ① 联网机拉新 chart(示例 v1.5.2)
+helm pull rocm/gpu-operator-charts --version v1.5.2 -d /tmp
+cd deployments/cubestack-addon/amd-gpu-operator
+cp /tmp/gpu-operator-charts-v1.5.2.tgz .
+# ② 更新 sha256 边车(普通 Helm 仓库不能自己编 OCI digest)
+printf 'sha256:%s' "$(sha256sum gpu-operator-charts-v1.5.2.tgz | awk '{print $1}')" \
+    > gpu-operator-charts-v1.5.2.tgz.digest
+# ③ 更新 versions/base.yaml 的 AMD_GPU_OPERATOR_VERSION → make sync-versions;
+#    在 container-image-mirror 更新对应镜像 tag/digest 并重新物化版本树;
+# ④ 提交 tgz + .digest 边车(不提交 = 下次部署又回到旧版)
+sudo ./deploy-cluster.sh --steps amd_gpu     # REPEAT:0 → 先 --fresh 或删 amd_gpu 状态
+sudo ./deploy-cluster.sh --steps verify_amd_gpu
+```

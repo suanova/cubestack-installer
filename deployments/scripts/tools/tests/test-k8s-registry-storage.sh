@@ -86,21 +86,4 @@ chk_contains "重建失败不恢复副本(记录保留)" 'PVC 未建成不恢复
 chk "迁移尾部独立恢复已并入共享路径" "0" \
     "$(printf '%s\n' "${txt}" | grep -cF '副本已恢复(${_reg_prev_replicas}; 迁移后)' || true)"
 
-echo "== ⑤ Ceph 回退(临时降级)不得替换 Bound registry 卷(CodeRabbit 2026-12-21 Major) =="
-# 场景: Ceph 预检瞬时失败(显式盘缺失/探测不可用)→ CUBESTACK_CEPH_FALLBACK=1 把本次后端
-#   改为 local-path; 若存量 registry-pvc 仍 Bound 在 Ceph 卷上, 删旧重建会丢镜像
-#   (Delete 回收策略下旧卷不可恢复)。回退只应影响新建/未绑定声明。
-chk_contains "迁移前读取现有 PVC 相位" "jsonpath='{.status.phase}'" "${MODULE}"
-chk_contains "回退标志参与迁移判定" '[ "${CUBESTACK_CEPH_FALLBACK:-0}" = "1" ]' "${MODULE}"
-chk_contains "仅 Bound 且非 local-path 的存量卷受保护" '[ "${_cur_phase}" = "Bound" ]' "${MODULE}"
-chk_contains "保留现有卷的明确告警" '保留现有卷, 不迁移' "${MODULE}"
-chk_contains "迁移前把旧 PV 置 Retain(防 Delete 策略删旧卷)" 'persistentVolumeReclaimPolicy":"Retain' "${MODULE}"
-_guard_line="$(printf '%s\n' "${txt}" | grep -nF '保留现有卷, 不迁移' | head -1 | cut -d: -f1)"
-_retain_line="$(printf '%s\n' "${txt}" | grep -nF 'persistentVolumeReclaimPolicy":"Retain' | head -1 | cut -d: -f1)"
-_del_line="$(printf '%s\n' "${txt}" | grep -nF 'delete pvc registry-pvc --wait=false' | head -1 | cut -d: -f1)"
-chk "回退护栏在删除 PVC 之前" "1" \
-    "$([ -n "${_guard_line}" ] && [ -n "${_del_line}" ] && [ "${_guard_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
-chk "旧 PV 置 Retain 在删除 PVC 之前" "1" \
-    "$([ -n "${_retain_line}" ] && [ -n "${_del_line}" ] && [ "${_retain_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
-
 [ "${fail}" = "0" ] && echo "✅ test-k8s-registry-storage: 全部通过" || { echo "❌ 有失败项"; exit 1; }
