@@ -142,4 +142,24 @@ out="$(run bond)"; rc=$?
 chk "bond 退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
 chk_contains "提示显式覆盖" "VM_HOST_NET_OVERRIDES" "${out}"
 
+# explicit 覆盖: bond 拓扑 + VM_HOST_NET_OVERRIDES 显式指定 iface/ip/gw 应通过
+cat > "${TMP}/cluster-explicit.conf" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD=dummy
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+VM_HOST_NET_MODE="explicit"
+VM_HOST_NET_OVERRIDES="w1=bond0,192.0.2.2/24,192.0.2.1"
+LOG_VERBOSE=0
+EOF
+out="$(PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit.conf" FAKE_MODE="bond" LOG_VERBOSE=0 bash "${TOOL}" --check 2>&1)"; rc=$?
+chk "explicit 覆盖 bond 退出 0" "${rc}" "0"
+chk_contains "报告 explicit" "explicit bond0" "${out}"
+
+# explicit 覆盖接口名过长必须失败(IFNAMSIZ 15)
+sed 's|w1=bond0,|w1=bond0-very-long-name,|' "${TMP}/cluster-explicit.conf" > "${TMP}/cluster-explicit-bad.conf"
+out="$(PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-explicit-bad.conf" FAKE_MODE="bond" LOG_VERBOSE=0 bash "${TOOL}" --check 2>&1)"; rc=$?
+chk "explicit 过长接口名退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示接口名非法" "接口名非法" "${out}"
+
 exit "${fail}"

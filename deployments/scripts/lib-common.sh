@@ -2813,6 +2813,38 @@ vm_hosts_resolve() {
     done
 }
 
+# ---------------- VM 宿主网络命名校验(唯一实现) ----------------
+# Linux 接口名(IFNAMSIZ=16 → 最长 15 字符); 仅接受常用安全字符, 避免 NNCP apply 期才失败。
+# 用法: vm_iface_name_valid <name>
+vm_iface_name_valid() {
+    local n="${1:-}"
+    [ "${#n}" -ge 1 ] && [ "${#n}" -le 15 ] || return 1
+    [[ "${n}" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    case "${n}" in .|..) return 1 ;; esac
+    return 0
+}
+
+# VM 宿主 NNCP 名: <bridge>-<sanitized-node>(对齐 <bridge>-<node> 约定, 如 br0-10-66-3-43)。
+# K8s 资源名只允许小写字母/数字/'-'/'.'; 节点名中的 '.'/'/'/'_' 等统一转 '-', 保证合法。
+# 用法: vm_host_nncp_name <node> [bridge]
+vm_host_nncp_name() {
+    local node="${1:-}" bridge="${2:-${VM_HOST_BRIDGE:-br0}}"
+    local safe_node safe_bridge
+    safe_node="$(printf '%s' "${node}" | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+    safe_bridge="$(printf '%s' "${bridge}" | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+    printf '%s-%s\n' "${safe_bridge}" "${safe_node}"
+}
+
+# NNCP metadata.name(K8s DNS-1123 subdomain): 小写字母数字/'-'/'.', 首尾字母数字, <=253。
+vm_nncp_name_valid() {
+    local n="${1:-}"
+    [ "${#n}" -ge 1 ] && [ "${#n}" -le 253 ] || return 1
+    [[ "${n}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || return 1
+    return 0
+}
+
 # 规范化 Ceph 磁盘设备名: 兼容裸名(nvme0n1)、/dev/ 前缀、尾部斜杠(/dev/nvme0n1/)。
 # 返回: stdout=/dev/<name>; 1=空值或非法字符(路径分隔符/空格/通配符等)。
 # 背景(2026-11-24 实机): CEPH_DATA_DISKS 写成 /dev/nvme0n1/ 时, lsblk/bluestore wipe 按

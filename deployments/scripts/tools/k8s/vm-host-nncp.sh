@@ -10,6 +10,7 @@
 # 说明:
 #   · 只支持单默认路由 + 普通以太网口 + 静态 IPv4; bond/VLAN/DHCP/多路由需显式覆盖或失败。
 #   · OS 包/NetworkManager 由 OS 团队负责; 本工具只检查, 不安装。
+#   · 接口名遵循 Linux IFNAMSIZ(<=15 字符); NNCP 名遵循 <bridge>-<node> DNS-1123 约定。
 # ============================================================
 set -euo pipefail
 TOOL_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,6 +19,12 @@ REPO_ROOT="$(cd "${TOOL_DIR}/../../../.." && pwd)"
 source "${REPO_ROOT}/deployments/scripts/lib-common.sh"
 load_config
 init_remote_kubectl || exit 1
+
+BRIDGE_NAME="${VM_HOST_BRIDGE:-br0}"
+vm_iface_name_valid "${BRIDGE_NAME}" || {
+    err "VM_HOST_BRIDGE 非法: '${BRIDGE_NAME}'(Linux 接口名需 1-15 字符, 仅字母数字 . _ -)"
+    exit 1
+}
 
 ACTION="generate"
 NODES_ARG=""
@@ -100,6 +107,16 @@ parse_override() { # <host> <node> -> key=value lines or 1
         val="${entry#*=}"
         iface="${val%%,*}"; val="${val#*,}"
         addr="${val%%,*}"; gw="${val#*,}"
+        if ! vm_iface_name_valid "${iface}"; then
+            err "${h}: VM_HOST_NET_OVERRIDES 接口名非法: '${iface}'(Linux 接口名需 1-15 字符)"
+            return 1
+        fi
+        if ! printf '%s' "${addr}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'; then
+            err "${h}: VM_HOST_NET_OVERRIDES 地址非法: '${addr}'(需 IPv4/prefix)"; return 1
+        fi
+        if ! printf '%s' "${gw}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+            err "${h}: VM_HOST_NET_OVERRIDES 网关非法: '${gw}'"; return 1
+        fi
         printf 'gw=%s\niface=%s\naddr=%s\nnaddr=1\ndynamic=0\niftype=ethernet\n' "${gw}" "${iface}" "${addr}"
         return 0
     done
@@ -107,16 +124,18 @@ parse_override() { # <host> <node> -> key=value lines or 1
 }
 
 validate_probe() { # <host> <raw>
-    local h="$1" raw="$2" ndef iftype dynamic naddr addr route
+    local h="$1" raw="$2" ndef iftype dynamic naddr addr route iface
     ndef="$(printf '%s\n' "${raw}" | sed -n 's/^ndef=//p' | head -1)"
     iftype="$(printf '%s\n' "${raw}" | sed -n 's/^iftype=//p' | head -1)"
     dynamic="$(printf '%s\n' "${raw}" | sed -n 's/^dynamic=//p' | head -1)"
     naddr="$(printf '%s\n' "${raw}" | sed -n 's/^naddr=//p' | head -1)"
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
     route="$(printf '%s\n' "${raw}" | sed -n 's/^route=//p' | head -1)"
+    iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
     [ -n "${route}" ] || { err "${h}: 无默认路由"; return 1; }
     [ "${ndef:-0}" = "1" ] || { err "${h}: 默认路由数量=${ndef:-0}, auto 只支持一条"; return 1; }
     [ "${iftype}" = "ethernet" ] || { err "${h}: 默认路由网卡类型=${iftype}, 需显式覆盖"; return 1; }
+    vm_iface_name_valid "${iface}" || { err "${h}: uplink 接口名非法: '${iface}'"; return 1; }
     [ "${dynamic:-0}" = "0" ] || { err "${h}: 使用 DHCP, auto 只支持静态 IPv4"; return 1; }
     [ "${naddr:-0}" = "1" ] && [ -n "${addr}" ] && printf '%s' "${addr}" | grep -Eq '^[0-9.]+/[0-9]+$' \
         || { err "${h}: 无法探测唯一静态 IPv4(naddr=${naddr:-0}, addr=${addr:-空})"; return 1; }
@@ -125,14 +144,16 @@ validate_probe() { # <host> <raw>
 
 write_nncp() { # <node> <raw> <out>
     local n="$1" raw="$2" out="$3"
-    local iface gw addr ip prefix dns_block="" s
+    local iface gw addr ip prefix s
     iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
     gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
     ip="${addr%/*}"; prefix="${addr#*/}"
-    local bridge="${VM_HOST_BRIDGE:-br0}"
-    local safe; safe="$(printf '%s' "${n}" | tr '/.' '--')"
-    local name="vm-host-${safe}"
+    local bridge="${BRIDGE_NAME}"
+    vm_iface_name_valid "${iface}" || { err "${n}: uplink 接口名非法: '${iface}'(需 1-15 字符)"; return 1; }
+    [ "${iface}" != "${bridge}" ] || { err "${n}: uplink 与 bridge 不能同名: '${iface}'"; return 1; }
+    local name; name="$(vm_host_nncp_name "${n}" "${bridge}")"
+    vm_nncp_name_valid "${name}" || { err "${n}: 生成的 NNCP 名非法: '${name}'"; return 1; }
     {
         echo "apiVersion: nmstate.io/v1"
         echo "kind: NodeNetworkConfigurationPolicy"
@@ -285,7 +306,7 @@ do_apply() {
         for line in "${arr[@]}"; do IFS=$'\t' read -r node yaml name <<<"${line}"; say "生成 ${node}: ${yaml}"; done
         return 0
     }
-    confirm_yes_no "将逐台把 VM 宿主的默认路由迁移到 ${VM_HOST_BRIDGE:-br0}, 可能短暂断网" 0 || return 1
+    confirm_yes_no "将逐台把 VM 宿主的默认路由迁移到 ${BRIDGE_NAME}, 可能短暂断网" 0 || return 1
     for line in "${arr[@]}"; do
         IFS=$'\t' read -r node yaml name <<<"${line}"
         say "应用 ${node}: ${name} ..."
@@ -295,7 +316,7 @@ do_apply() {
         ts="$(backup_and_watchdog "${HOSTS[$idx]}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}")" \
             || { err "${node}: 备份/看门狗创建失败"; return 1; }
         SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
-        if wait_available "${name}" "${node}" && health_check "${node}" "${HOST_IPS[$idx]}" "${VM_HOST_BRIDGE:-br0}"; then
+        if wait_available "${name}" "${node}" && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}"; then
             cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}"
             ok "${node}: NNCP Available, 节点健康检查通过"
         else
@@ -314,7 +335,7 @@ do_rollback() {
     confirm_yes_no "将删除 NNCP 并用最近备份恢复网络; 这是第二次断网操作" 0 || return 1
     for i in "${!NODE_NAMES[@]}"; do
         node="${NODE_NAMES[$i]}"
-        SSH "${K}" delete nncp "vm-host-$(printf '%s' "${node}" | tr '/.' '--')" --ignore-not-found=true >/dev/null 2>&1 || true
+        SSH "${K}" delete nncp "$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}")" --ignore-not-found=true >/dev/null 2>&1 || true
         ts="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
             "ls -1dt '${VM_HOST_BACKUP_DIR}'/* 2>/dev/null | head -1 | xargs -r basename" </dev/null || true)"
         [ -n "${ts}" ] || { warn "${node}: 无备份目录, 跳过节点侧恢复"; continue; }
@@ -326,8 +347,9 @@ do_rollback() {
 }
 
 do_cleanup() {
-    local name expected
-    expected=" $(printf '%s ' "${NODE_NAMES[@]:-}") "
+    local name expected=" " node
+    build_targets
+    for node in "${NODE_NAMES[@]}"; do expected+="$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}") "; done
     while IFS= read -r name; do
         [ -n "${name}" ] || continue
         case "${expected}" in *" ${name} "*) continue ;; esac

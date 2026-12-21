@@ -57,15 +57,30 @@ ok "CNAO Available, cnv-bridge 存在"
 
 say "② nmstate handler / NNCP ..."
 SSH "${K}" get nmstate nmstate >/dev/null 2>&1 || { err "NMState/nmstate 不存在"; exit 1; }
+BRIDGE="${VM_HOST_BRIDGE:-br0}"
+vm_iface_name_valid "${BRIDGE}" || { err "VM_HOST_BRIDGE 非法: '${BRIDGE}'(Linux 接口名需 1-15 字符)"; exit 1; }
 for i in "${!NODE_NAMES[@]}"; do
     n="${NODE_NAMES[$i]}"
     st="$(SSH "${K}" -n nmstate get pod -l name=nmstate-handler --field-selector spec.nodeName="${n}" --no-headers 2>/dev/null | awk '{print $3; exit}')"
     [ "${st}" = "Running" ] || { err "${n}: nmstate-handler 未 Running"; exit 1; }
-    safe="$(printf '%s' "${n}" | tr '/.' '--')"
-    SSH "${K}" wait --for=condition=Available nncp/"vm-host-${safe}" --timeout=5m >/dev/null 2>&1 \
-        || { err "${n}: NNCP vm-host-${safe} 未 Available"; exit 1; }
+    nncp_name="$(vm_host_nncp_name "${n}" "${BRIDGE}")"
+    SSH "${K}" wait --for=condition=Available nncp/"${nncp_name}" --timeout=5m >/dev/null 2>&1 \
+        || { err "${n}: NNCP ${nncp_name} 未 Available"; exit 1; }
+    # bridge-marker 依赖 NNCP 创建的网桥广告 KubeVirt 资源请求对应的 bridge.network.kubevirt.io/<bridge>
+    _res=""
+    for _j in $(seq 1 12); do
+        _res="$(SSH "${K}" get node "${n}" -o json 2>/dev/null | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print((d.get("status", {}).get("allocatable") or {}).get(sys.argv[1], ""))
+' "bridge.network.kubevirt.io/${BRIDGE}" 2>/dev/null || true)"
+        [ -n "${_res}" ] && [ "${_res}" != "0" ] && break
+        sleep 5
+    done
+    [ -n "${_res}" ] && [ "${_res}" != "0" ] \
+        || { err "${n}: 节点未广告 bridge.network.kubevirt.io/${BRIDGE}(bridge-marker/网桥 ${BRIDGE} 未就绪)"; exit 1; }
 done
-ok "nmstate-handler Running, NNCP Available"
+ok "nmstate-handler Running, NNCP Available, 节点广告 bridge.network.kubevirt.io/${BRIDGE}"
 
 say "③ 节点 OS 前置(只检查, 不安装) ..."
 for i in "${!NODE_NAMES[@]}"; do
@@ -100,9 +115,16 @@ fi
 
 say "⑤ 共享 cnv-bridge NAD ..."
 SSH "${K} apply -f -" < "${REPO_ROOT}/deployments/cubestack-addon/vm-support/cnv-bridge-nad.yaml" >/dev/null
-SSH "${K}" -n default get network-attachment-definitions cnv-bridge >/dev/null 2>&1 \
-    || { err "cnv-bridge NAD 读取失败"; exit 1; }
-ok "共享 cnv-bridge NAD 已创建"
+_nad_json="$(SSH "${K}" -n default get network-attachment-definitions cnv-bridge -o json 2>/dev/null || true)"
+[ -n "${_nad_json}" ] || { err "cnv-bridge NAD 读取失败"; exit 1; }
+_ann="$(printf '%s' "${_nad_json}" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+print((d.get("metadata", {}).get("annotations") or {}).get("k8s.v1.cni.cncf.io/resourceName", ""))
+' 2>/dev/null || true)"
+[ "${_ann}" = "bridge.network.kubevirt.io/${BRIDGE}" ] \
+    || { err "cnv-bridge NAD 缺少资源注解 k8s.v1.cni.cncf.io/resourceName=bridge.network.kubevirt.io/${BRIDGE}(当前: ${_ann:-空})"; exit 1; }
+ok "共享 cnv-bridge NAD 已创建(资源 ${_ann})"
 
 say "⑥ 安全测试 NNCP(dummy + linux-bridge) ..."
 FIRST="${NODE_NAMES[0]}"

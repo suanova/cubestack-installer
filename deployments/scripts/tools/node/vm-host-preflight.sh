@@ -23,9 +23,26 @@ FAILED=0
 ROWS=()
 _add() { ROWS+=("$1|$2|$3|$4"); if [ "$3" = "fail" ]; then FAILED=1; fi; return 0; }
 
+# explicit 模式: 从 VM_HOST_NET_OVERRIDES 取匹配当前节点的 "iface addr gw"(按 hostname/IP/K8s node name 匹配)
+_override_for() { # <host> <ip> <node>
+    local h="$1" ip="$2" n="$3" entry val iface addr gw
+    [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ] || return 1
+    [ -n "${VM_HOST_NET_OVERRIDES:-}" ] || return 1
+    for entry in ${VM_HOST_NET_OVERRIDES//;/ }; do
+        case "${entry}" in "$h="*|"$ip="*|"$n="*) ;; *) continue ;; esac
+        val="${entry#*=}"
+        iface="${val%%,*}"; val="${val#*,}"
+        addr="${val%%,*}"; gw="${val#*,}"
+        printf '%s %s %s\n' "${iface}" "${addr}" "${gw}"
+        return 0
+    done
+    return 1
+}
+
 for h in "${HOSTS[@]}"; do
     ip="$(node_ip_by_hostname "${h}")" || { _add "$h" ssh fail "NODES 无该 hostname"; continue; }
     u="$(ssh_user_for_ip "${ip}")"
+    node_name="$(SSH "${K}" get nodes -o wide --no-headers 2>/dev/null | awk -v ip="${ip}" '$6==ip{print $1; exit}' || true)"
     out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" 'bash -s' <<'REMOTE' 2>/dev/null || true
 set -u
 . /etc/os-release 2>/dev/null || true
@@ -105,7 +122,22 @@ REMOTE
         *) _add "$h" netplan ok "${iface}=${nm_iface}" ;;
     esac
     [ -n "${route}" ] && _add "$h" route ok "${route}" || _add "$h" route fail "无默认路由"
-    if [ "${ndef:-0}" != "1" ]; then
+    if [ "${VM_HOST_NET_MODE:-auto}" = "explicit" ]; then
+        if _ov="$(_override_for "${h}" "${ip}" "${node_name:-${h}}")"; then
+            read -r ov_iface ov_addr ov_gw <<<"${_ov}"
+            if ! vm_iface_name_valid "${ov_iface}"; then
+                _add "$h" uplink fail "VM_HOST_NET_OVERRIDES 接口名非法: '${ov_iface}'(Linux 接口名需 1-15 字符)"
+            elif ! printf '%s' "${ov_addr}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$'; then
+                _add "$h" uplink fail "VM_HOST_NET_OVERRIDES 地址非法: '${ov_addr}'(需 IPv4/prefix)"
+            elif ! printf '%s' "${ov_gw}" | grep -Eq '^([0-9]{1,3}\.){3}[0-9]{1,3}$'; then
+                _add "$h" uplink fail "VM_HOST_NET_OVERRIDES 网关非法: '${ov_gw}'"
+            else
+                _add "$h" uplink ok "explicit ${ov_iface} ${ov_addr} gw ${ov_gw}"
+            fi
+        else
+            _add "$h" uplink fail "VM_HOST_NET_MODE=explicit 但 VM_HOST_NET_OVERRIDES 无该节点条目"
+        fi
+    elif [ "${ndef:-0}" != "1" ]; then
         _add "$h" uplink fail "默认路由数量=${ndef:-0}; auto 模式只支持恰好一条, 请用 VM_HOST_NET_OVERRIDES"
     elif [ "${iftype}" != "ethernet" ]; then
         _add "$h" uplink fail "默认路由网卡 ${iface} 是 ${iftype}; 不支持自动迁移, 请用 VM_HOST_NET_OVERRIDES"

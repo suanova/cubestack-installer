@@ -5,5 +5,8 @@ metadata:
   namespace: default
   labels:
     app.kubernetes.io/managed-by: cubestack-installer
+  annotations:
+    # 上游 KubeVirt bridge binding 的节点资源请求(bridge-marker 广告 bridge.network.kubevirt.io/br0)
+    k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0
 spec:
   config: '{"cniVersion":"0.3.1","name":"cnv-bridge","type":"cnv-bridge","bridge":"br0","macspoofchk":true,"vlan":0}'

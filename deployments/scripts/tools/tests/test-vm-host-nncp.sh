@@ -43,7 +43,7 @@ PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
 y="${TMP}/out/w1.yaml"
 [ -f "${y}" ] && echo "  ok  生成文件" || { echo "  FAIL 未生成 ${y}"; exit 1; }
 body="$(cat "${y}")"
-chk_contains "NNCP 名" "name: vm-host-w1" "${body}"
+chk_contains "NNCP 名" "name: br0-w1" "${body}"
 chk_contains "maxUnavailable=1" "maxUnavailable: 1" "${body}"
 chk_contains "nodeSelector" "kubernetes.io/hostname: w1" "${body}"
 chk_contains "br0" "name: br0" "${body}"
@@ -57,5 +57,20 @@ if grep -qE 'last-applied-configuration|webhook-mutating-timestamp|resourceVersi
 else
     echo "  ok  无运行时字段"
 fi
+
+# 接口名 <=15 字符校验: 过长的 bridge 名必须直接失败(NM 拒绝 >15 字符接口名)
+sed 's/^VM_HOST_BRIDGE=br0/VM_HOST_BRIDGE=br0-very-long-name/' "${TMP}/cluster.conf" > "${TMP}/cluster-long.conf"
+if PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-long.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-long" >/dev/null 2>&1; then
+    echo "  FAIL 过长接口名未被拒绝"; fail=1
+else
+    echo "  ok  过长接口名被拒绝"
+fi
+
+# 桥名参与 NNCP 名: VM_HOST_BRIDGE=br1 -> NNCP br1-w1
+sed 's/^VM_HOST_BRIDGE=br0/VM_HOST_BRIDGE=br1/' "${TMP}/cluster.conf" > "${TMP}/cluster-br1.conf"
+PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster-br1.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-br1" >/dev/null 2>&1
+chk_contains "桥名参与 NNCP 名" "name: br1-w1" "$(cat "${TMP}/out-br1/w1.yaml" 2>/dev/null)"
 
 exit "${fail}"

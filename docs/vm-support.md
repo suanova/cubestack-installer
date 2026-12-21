@@ -84,3 +84,147 @@ bash deployments/scripts/tools/k8s/vm-host-nncp.sh --cleanup-stale --yes
 - per-VM `cnv-bridge` NAD/IPAM 由平台控制器(如 `cubestack-ipam`)创建，installer 不覆盖。
 - 应用 NNCP 是节点主网络迁移：会短暂断网，必须维护窗口 + 一次一台 + 看门狗。
 - GPU/SR-IOV VM 一般不可热迁移；本功能不安装对应 Operator。
+- **NetworkManager 必须真正接管目标网卡**：Ubuntu stock `network-manager` 的
+  `/usr/lib/NetworkManager/conf.d/10-globally-managed-devices.conf` 会把全部设备设为
+  `unmanaged`；需用 `/etc/NetworkManager/conf.d/` 覆盖为只排除 K8s 接口
+  (`cali*`/`tunl*`/`kube-ipvs0`/`nodelocaldns` 等)并把 netplan renderer 切到
+  `NetworkManager`，否则 NNCP 会报 `device is strictly unmanaged`。
+
+## 7. NNCP / 接口 / NAD 命名规范
+
+- **NNCP 名**：`${VM_HOST_BRIDGE}-<sanitized-node>`，例如 `br0-10-66-3-43`、
+  `br0-clq-cubestack-node-3`。节点名中的 `.`/`_`/其他非 `[a-z0-9-]` 字符统一转为
+  `-`，保证是 K8s DNS-1123 subdomain(小写字母/数字/`-`/`.`，首尾字母数字，<=253)。
+  `vm-host-nncp.sh`、verify、rollback、cleanup 统一通过 `vm_host_nncp_name()` 生成。
+- **Linux 接口名**：受 `IFNAMSIZ` 限制最长 **15 字符**，只允许字母/数字/`.`/`_`/`-`。
+  - bridge 默认 `br0`；uplink 为默认路由网卡(如 `enp1s0` 或显式覆盖值)；
+  - 过长/非法接口名在预检与生成阶段即拒绝；
+  - verify 临时测试接口使用 `nmverify-d0` / `nmverify-br0`(<=15)，避免
+    `nmstate-verify-dummy0` 这类超长名被 NetworkManager 拒绝。
+- **NAD 名**：`cnv-bridge`(DNS-1123 label，<=63)；CNI config 内 `name` 同名、
+  `type: cnv-bridge`、`bridge` 必须与 NNCP 的 bridge 同名(默认 `br0`)；
+  `metadata.annotations` 必须包含
+  `k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0`。
+
+## 8. 宿主与 VM 同网段配置(underlay bridge)
+
+NNCP 负责把宿主机的原 IP/默认路由迁到 `br0`，uplink 只做二层 slave；KubeVirt VM
+通过 Multus + `cnv-bridge` NAD 接入同一 `br0`，因此 VM 与宿主机/物理网关处于同一
+L2 网段。以节点 `10.66.3.161/24`、网关 `10.66.3.254`、uplink `enp1s0` 为例，NNCP
+核心内容与 `vm-host-nncp.sh` 生成物一致：
+
+```yaml
+apiVersion: nmstate.io/v1
+kind: NodeNetworkConfigurationPolicy
+metadata:
+  name: br0-clq-cubestack-node-3
+spec:
+  maxUnavailable: 1
+  nodeSelector:
+    kubernetes.io/hostname: clq-cubestack-node-3
+  desiredState:
+    dns-resolver:                  # 仅 VM_HOST_DNS 非空时生成
+      config:
+        search: []
+        server: [223.5.5.5, 114.114.114.114]
+    interfaces:
+    - name: br0
+      type: linux-bridge
+      state: up
+      copy-mac-from: enp1s0
+      ipv4:
+        enabled: true
+        dhcp: false
+        auto-dns: false
+        address: [{ip: 10.66.3.161, prefix-length: 24}]
+      ipv6: {enabled: false}
+      bridge:
+        options: {stp: {enabled: false}}
+        port: [{name: enp1s0}]
+    - name: enp1s0
+      type: ethernet
+      state: up
+      ipv4: {enabled: false, auto-dns: false}
+      ipv6: {enabled: false}
+    routes:
+      config:
+      - {destination: 0.0.0.0/0, next-hop-address: 10.66.3.254, next-hop-interface: br0}
+```
+
+同网段规划要点：
+
+- 宿主机 IP 原样迁到 `br0`(同 IP/前缀/网关)，uplink 去掉 IPv4；`copy-mac-from`
+  保持原 MAC，SSH/Node 引用 IP 不变。
+- VM 使用与该 `br0` 相同的网段、前缀、网关、DNS；IP 必须从同网段空闲池分配，避开
+  节点 IP、网关、MetalLB 池/registry VIP、其他 DHCP 地址，避免与宿主机/K8s 冲突。
+- 同网段是二层直连，**不需要**给宿主机增加额外回程路由或 SNAT；VM 默认网关就是物理
+  网关(如 `10.66.3.254`)，宿主机与 VM、VM 与外部都通过 `br0` 的 L2 转发。
+- 若 VM 走平台 per-VM NAD，使用静态 IPAM(或 guest 内 cloud-init 静态配置)；共享
+  `cnv-bridge` NAD 无 IPAM 仅用于 verify/兜底：
+
+```json
+{
+  "cniVersion": "0.3.1",
+  "name": "vm-underlay",
+  "type": "cnv-bridge",
+  "bridge": "br0",
+  "macspoofchk": true,
+  "vlan": 0,
+  "ipam": {
+    "type": "static",
+    "addresses": [{"address": "10.66.3.201/24", "gateway": "10.66.3.254"}],
+    "routes": [{"dst": "0.0.0.0/0"}]
+  },
+  "dns": {"nameservers": ["223.5.5.5", "114.114.114.114"]}
+}
+```
+
+- NAD 必须带 `k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0`；
+  MAC 需唯一(`macspoofchk` 开启时由 guest/平台分配)；VLAN 非 0 时 NNCP bridge 与
+  NAD 需使用同一 VLAN 配置。
+- 若宿主与 VM 不同网段，则不能仅靠当前模板(copy host IP 到 br0)：需要额外的
+  子接口/VLAN、路由转发/代理 ARP 或 NAT；当前工具只覆盖同网段主网络迁移。
+
+## 9. 上游 KubeVirt VM 网络请求所需配置
+
+上游 KubeVirt 使用 `bridge: {}` 绑定时，virt-launcher Pod 会请求节点资源
+`bridge.network.kubevirt.io/br0`(由 CNAO `bridge-marker` 在 `br0` 存在后广告)，
+以及 KubeVirt device plugin 的 `devices.kubevirt.io/kvm|tun|vhost-net`、VM spec 里的
+CPU/内存 requests。网络侧需要同时满足：
+
+1. NNCP 在 VM 宿主创建名为 `br0` 的 Linux bridge(名字与 NAD/注解一致，<=15 字符)；
+2. 共享或 per-VM NAD 带 `k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0`
+   (KubeVirt 的 network-resources-injector 会据此把该资源 request 注入 virt-launcher Pod)；
+3. VM 调度到已运行 NNCP 并带 `cubestack.io/vm-host=true` 的节点。
+
+VM 网络片段示例：
+
+```yaml
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: vm-app-1
+spec:
+  runStrategy: Always
+  template:
+    spec:
+      nodeSelector:
+        cubestack.io/vm-host: "true"
+      domain:
+        devices:
+          autoattachPodInterface: false
+          interfaces:
+          - name: underlay
+            bridge: {}
+        resources:
+          requests:
+            memory: 4Gi
+      networks:
+      - name: underlay
+        multus:
+          networkName: default/cnv-bridge   # 或平台 per-VM NAD
+```
+
+`verify_vm_support` 会检查每台 VM 宿主 NNCP `Available=True`、节点广告
+`bridge.network.kubevirt.io/<bridge>` 及 NAD 资源注解；KubeVirt 已安装时还会检查
+`devices.kubevirt.io/kvm` 资源。

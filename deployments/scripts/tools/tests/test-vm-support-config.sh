@@ -75,4 +75,17 @@ chk_contains "base bridge marker pin" "bridge-marker" "$(cat "${REPO_ROOT}/versi
 chk_contains "module offline dir cnao" "offline-files/cnao" "$(cat "${CNAO_MOD}" 2>/dev/null)"
 chk_contains "base CNAO offline dir" "dest: offline-files/cnao" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 
+echo "== ⑤ 命名规范(接口名/NNCP 名) =="
+name_eval() {
+    CLUSTER_CONF="${CONF}" LOG_VERBOSE=0 bash -c 'source "$1"; shift; eval "$@"' _ "${LIB}" "$@" 2>&1
+}
+chk "vm_host_nncp_name 约定" "$(name_eval 'vm_host_nncp_name 10.66.3.43 br0')" "br0-10-66-3-43"
+chk "vm_host_nncp_name 去掉点" "$(name_eval 'vm_host_nncp_name node-1.example.com br0')" "br0-node-1-example-com"
+chk "br0 接口名合法" "$(name_eval 'vm_iface_name_valid br0 && echo yes || echo no')" "yes"
+chk "16 字符接口名非法" "$(name_eval 'vm_iface_name_valid 1234567890123456 && echo yes || echo no')" "no"
+chk "NNCP 名合法" "$(name_eval 'vm_nncp_name_valid br0-10-66-3-43 && echo yes || echo no')" "yes"
+chk "非法 NNCP 名" "$(name_eval 'vm_nncp_name_valid Br0_bad && echo yes || echo no')" "no"
+chk_contains "NAD 资源注解" "k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0" "$(cat "${REPO_ROOT}/deployments/cubestack-addon/vm-support/cnv-bridge-nad.yaml")"
+chk_contains "verify 使用统一 NNCP 命名" "vm_host_nncp_name" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
+
 exit "${fail}"
