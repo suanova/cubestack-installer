@@ -97,6 +97,21 @@ chk_contains "恢复: uplink 从 brports 恢复" "copy-mac-from: ens3" "${rec}"
 chk_contains "恢复: uplink ethernet" "      type: ethernet" "${rec}"
 chk_contains "恢复: 网桥 port" "- name: ens3" "${rec}"
 
+# 已配置节点恢复时不再写 dns-resolver(NM global-dns 已存在会拒绝重复配置); 全新节点仍写入
+cat >> "${TMP}/cluster.conf" <<'EOF'
+VM_HOST_DNS="223.5.5.5"
+EOF
+PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-dns" >/dev/null 2>&1
+chk_contains "全新节点写 dns-resolver" "dns-resolver:" "$(cat "${TMP}/out-dns/w1.yaml" 2>/dev/null)"
+FAKE_BRIDGE=1 PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --generate --nodes w1 --out "${TMP}/out-recover-dns" >/dev/null 2>&1
+if grep -q 'dns-resolver:' "${TMP}/out-recover-dns/w1.yaml" 2>/dev/null; then
+    echo "  FAIL 已配置节点恢复不应重写 dns-resolver"; fail=1
+else
+    echo "  ok  已配置节点恢复省略 dns-resolver"
+fi
+
 # 显式输出目录若是符号链接必须拒绝
 ln -s "${TMP}/target" "${TMP}/out-link"
 if PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \

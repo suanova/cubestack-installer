@@ -209,6 +209,9 @@ normalize_probe() { # <raw> -> 默认路由在已配置网桥上时, 从 brports
         printf '%s\n' "${raw}" | sed -E \
           -e "s|^iface=.*|iface=${brports}|" \
           -e "s|^iftype=.*|iftype=ethernet|"
+        # 标记已配置节点: 重放时不再写 dns-resolver(NM 已有 global-dns 配置时该字段会失败,
+        # 且该节点 DNS 已由首次 NNCP/OS 配置完成)。
+        echo "recovered=1"
     else
         printf '%s\n' "${raw}"
     fi
@@ -216,10 +219,11 @@ normalize_probe() { # <raw> -> 默认路由在已配置网桥上时, 从 brports
 
 write_nncp() { # <node> <raw> <out>
     local n="$1" raw="$2" out="$3"
-    local iface gw addr ip prefix s tmp_out
+    local iface gw addr ip prefix s tmp_out recovered
     iface="$(printf '%s\n' "${raw}" | sed -n 's/^iface=//p' | head -1)"
     gw="$(printf '%s\n' "${raw}" | sed -n 's/^gw=//p' | head -1)"
     addr="$(printf '%s\n' "${raw}" | sed -n 's/^addr=//p' | head -1)"
+    recovered="$(printf '%s\n' "${raw}" | sed -n 's/^recovered=//p' | head -1)"
     ip="${addr%/*}"; prefix="${addr#*/}"
     local bridge="${BRIDGE_NAME}"
     vm_iface_name_valid "${iface}" || { err "${n}: uplink 接口名非法: '${iface}'(需 1-15 字符)"; return 1; }
@@ -243,7 +247,7 @@ write_nncp() { # <node> <raw> <out>
         echo "  nodeSelector:"
         echo "    kubernetes.io/hostname: ${n}"
         echo "  desiredState:"
-        if [ -n "${VM_HOST_DNS:-}" ]; then
+        if [ -n "${VM_HOST_DNS:-}" ] && [ "${recovered:-0}" != "1" ]; then
             echo "    dns-resolver:"
             echo "      config:"
             echo "        search: []"
