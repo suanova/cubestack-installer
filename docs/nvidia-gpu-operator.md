@@ -79,8 +79,9 @@ sudo ./deploy-cluster.sh --steps nvidia_gpu
 (如 `595-6.8.0-151-generic-ubuntu24.04`)与 operator 自带 NFD `v0.19.0`。
 两者均已由 container-image-mirror 同步到 Harbor(tag 固定), 部署机/节点只需可达 Harbor。
 
-chart 刷新: `NVIDIA_GPU_OPERATOR_CHART_SYNC=auto`(默认)探测 nvcr.io 可达 → 比对 digest 刷新
-vendored 副本; 离线机自动纯本地。升级手册见 chart 目录 `CUBESTACK.md`。
+chart 刷新: `NVIDIA_GPU_OPERATOR_CHART_SYNC=auto`(默认)仅在在线部署
+(`ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR=true`)时探测 nvcr.io 并比对 digest 刷新 vendored 副本;
+离线部署固定纯本地, 不访问公网。升级手册见 chart 目录 `CUBESTACK.md`。
 
 ## 5. 驱动策略(核心)
 

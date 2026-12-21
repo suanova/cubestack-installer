@@ -25,8 +25,8 @@
 #   · MACA 默认安装(2026-12-14): 推送 maca 镜像(本地 docker / 离线 tar / 在线, 逐级),
 #     helm 显式 maca.deploy=true + payload 指向集群 registry; maca DS 自己维护 maca.ready 标签。
 #     METAX_MACA_DEPLOY=false 可关闭(此时由 _metax_maca_ready_fallback 兜底补打标签)。
-#   · 内核驱动镜像不在核心组件 tar 内: 优先本地 docker / METAX_OFFLINE_DIR 离线 tar,
-#     否则尝试在线从 cr.metax-tech.com 拉取推送(best-effort, 缺省仅 warn 不阻塞)。
+#   · 内核驱动镜像不在核心组件 tar 内: 优先本地 docker / METAX_OFFLINE_DIR 离线 tar;
+#     仅在线安装(CUBESTACK_ONLINE=1)才回退 cr.metax-tech.com 在线拉取, 离线部署默认禁止公网下载。
 #   · 安装: 修复官方 chart 的已知 bug(deployment 缺 namespace / openshift.deploy 默认 false)后
 #     用 helm upgrade --install 原生安装(helm 自动装 CRD + 命名空间); 每次重部署先清理残留
 #     (CR/CRD/命名空间/default 旧资源) → 等 operator DS/Pods 就绪 → 验证 metax-tech.com/gpu allocatable。
@@ -702,12 +702,16 @@ push_extra() {   # <comp> <源镜像>  (如 driver-image cr.metax-tech.com/publi
             && { ok "  ${comp} 已就绪(离线 tar)"; return 0; }
         warn "  ${comp} tar 推送失败, 尝试在线..."
     fi
-    # ③ 在线 skopeo(需 cr.metax-tech.com 可访问/有凭据; 离线环境失败仅 warn)
-    say "  尝试在线拉取推送 ${src} → ${PUSH_REGISTRY}/${comp}:${src##*:}"
-    if _push_skopeo "docker://${src}" "docker://${PUSH_REGISTRY}/${comp}:${src##*:}" 2>/dev/null; then
-        ok "  ${comp} 已在线就绪"; return 0
+    # ③ 在线 skopeo(仅在线安装显式开启 CUBESTACK_ONLINE=1; 离线部署默认禁止公网下载)
+    if [ "${CUBESTACK_ONLINE:-0}" = "1" ]; then
+        say "  尝试在线拉取推送 ${src} → ${PUSH_REGISTRY}/${comp}:${src##*:}"
+        if _push_skopeo "docker://${src}" "docker://${PUSH_REGISTRY}/${comp}:${src##*:}" 2>/dev/null; then
+            ok "  ${comp} 已在线就绪"; return 0
+        fi
+        warn "  ${comp} 镜像未就绪(本地 docker/tar 均无且在线不可达)。请先 docker pull ${src} 或放离线 tar 到 ${METAX_IMAGE_DIR}"
+    else
+        warn "  ${comp} 镜像未就绪(离线部署不回退公网拉取; 本地 docker/离线 tar 均无)。请先放离线 tar 到 ${METAX_IMAGE_DIR}"
     fi
-    warn "  ${comp} 镜像未就绪(本地 docker/tar 均无且在线不可达)。请先 docker pull ${src} 或放离线 tar 到 ${METAX_IMAGE_DIR}"
     return 0
 }
 # MACA 镜像(metax-maca DS payload; 不在核心组件 tar 内): registry 已有 → 本地 docker → 离线 tar → 在线, 逐级尝试

@@ -62,8 +62,9 @@ sudo ./deploy-cluster.sh --steps verify_amd_gpu
 sudo ./deploy-cluster.sh --steps amd_gpu
 ```
 
-chart 刷新: `AMD_GPU_OPERATOR_CHART_SYNC=auto`(默认)探测 `rocm.github.io` 可达 →
-按 tgz 的 sha256 边车比对刷新; 离线机自动纯本地。升级手册见 chart 目录 `CUBSTACK.md`。
+chart 刷新: `AMD_GPU_OPERATOR_CHART_SYNC=auto`(默认)仅在在线部署
+(`ONLINE_DEPLOY_AMD_GPU_OPERATOR=true`)时探测 `rocm.github.io` 并按 tgz 的 sha256 边车比对刷新;
+离线部署固定纯本地, 不访问公网。升级手册见 chart 目录 `CUBSTACK.md`。
 
 ## 5. 驱动策略(核心)
 

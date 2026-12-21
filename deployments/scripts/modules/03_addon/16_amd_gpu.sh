@@ -26,7 +26,8 @@
 #       true(在线): 不推不搬; 若配置 AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE=<Harbor>/mirrors,
 #             所有镜像覆写为该前缀; 留空则按 chart 定义直连 docker.io(逃生口)。
 #   · chart: vendored 副本恒用(cubestack-addon/amd-gpu-operator/<tgz>+sha256 边车);
-#     AMD_GPU_OPERATOR_CHART_SYNC=auto 探测 rocm.github.io 可达 → online 比对刷新 / offline 纯本地。
+#     AMD_GPU_OPERATOR_CHART_SYNC=auto 仅在线部署(ONLINE_DEPLOY_AMD_GPU_OPERATOR=true)时探测
+#     rocm.github.io 刷新; 默认离线部署固定 offline(纯本地, 不访问公网)。
 #   · NFD: NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
 #     否则 operator 自带 NFD(v0.18.3, 镜像在本集内)。
 #   · 支持边界(如实标注): DRA / test-runner / DCM / ANR(remediation) 默认关闭且未纳入离线镜像集;
@@ -341,14 +342,15 @@ if [ "${_DRIVER_RESOLVED}" = "kmm" ]; then
     )
 fi
 
-# chart 同步模式(auto 探测 rocm.github.io)
+# chart 同步模式(auto: 仅在线部署探测 rocm.github.io; 离线部署默认固定 offline, 不访问公网)
 _rocm_reachable() {
     local code
     code="$(curl -s -o /dev/null -m 6 -w '%{http_code}' "https://rocm.github.io/gpu-operator/index.yaml" 2>/dev/null || true)"
     [ -n "${code}" ] && [ "${code}" != "000" ]
 }
 case "${SYNC_MODE}" in
-    auto)    if _rocm_reachable; then _MODE=online; else _MODE=offline; fi ;;
+    auto)
+        if [ "${ONLINE_DEPLOY}" = "true" ] && _rocm_reachable; then _MODE=online; else _MODE=offline; fi ;;
     online|offline) _MODE="${SYNC_MODE}" ;;
     *) err "AMD_GPU_OPERATOR_CHART_SYNC 仅支持 auto|online|offline(当前=${SYNC_MODE})"; exit 1 ;;
 esac
@@ -418,7 +420,9 @@ else
                 break
             done
         fi
-        if [ "${_pushed}" = "0" ] && [ "${_MODE}" = "online" ]; then
+        # 离线部署(ONLINE_DEPLOY=false)绝不回退上游拉取: 缺离线 tar/local docker 即硬失败,
+        # 避免"离线部署偷偷访问 docker.io"导致 air-gap 不可复现(对齐 NVIDIA 模块)。
+        if [ "${_pushed}" = "0" ] && [ "${_MODE}" = "online" ] && [ "${ONLINE_DEPLOY}" = "true" ]; then
             say "  推 ${_img} ← 上游直拉(chart-online)"
             push_image_skopeo "docker://${_img}" "${_dst}" >/dev/null 2>&1 && _pushed=1 || true
         fi

@@ -89,4 +89,6 @@ deployments/offline-files/virtual-machine
 deployments/kubespray/inventory/*/hosts.yml
 deployments/kubespray/inventory/*/inventory.ini
 deployments/kubespray/inventory/*/artifacts
+# 运行时由 cubestack-offline.sh 生成(含本机离线缓存绝对路径; 绝不能把构建机/开发机副本打进镜像)
+deployments/kubespray/inventory/*/group_vars/all/offline.yml
 deployments/kubespray/kubespray/venv
