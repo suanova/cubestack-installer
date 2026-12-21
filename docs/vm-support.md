@@ -62,6 +62,8 @@ sudo ./deploy-cluster.sh --steps verify_vm_support
 - 节点 label 与 `VM_HOSTS` 一致。
 - 节点无 libvirt/qemu；KVM/NetworkManager 就绪。
 - 共享 `cnv-bridge` NAD 可创建；dummy+linux-bridge 测试 NNCP 可用并清理。
+- 节点 `/opt/cni/bin/cnv-bridge` 与 `/opt/cni/bin/static` 均存在，且带
+  `cubestack.io/cni-static=true` 能力标签（`vm_support` 预检通过后自动打）。
 - 若 KubeVirt 已安装，`devices.kubevirt.io/kvm` 等资源可分配。
 
 ## 5. 回滚
@@ -183,6 +185,12 @@ spec:
 - NAD 必须带 `k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0`；
   MAC 需唯一(`macspoofchk` 开启时由 guest/平台分配)；VLAN 非 0 时 NNCP bridge 与
   NAD 需使用同一 VLAN 配置。
+- underlay NAD 的 `ipam.type: static` 由节点本地 `/opt/cni/bin/static` 执行（只回写 NAD
+  中写死的地址/网关，不分配/不记账/不检冲突）。该二进制由 CNAO `cni-default-plugins`
+  带入，但 installer 不再隐含假设：`vm-host-preflight` 与 `verify_vm_support` 都会检查
+  `test -x /opt/cni/bin/static`，缺失即失败（否则 virt-launcher 会卡在 CNI-ADD）。
+  预检通过后 `vm_support` 会给节点打 `cubestack.io/cni-static=true` 标签（可用
+  `VM_HOST_CNI_STATIC_LABEL_KEY/VALUE` 覆盖），供 operator 判断 `UnderlayUnavailable`。
 - 若宿主与 VM 不同网段，则不能仅靠当前模板(copy host IP 到 br0)：需要额外的
   子接口/VLAN、路由转发/代理 ARP 或 NAT；当前工具只覆盖同网段主网络迁移。
 
@@ -245,6 +253,8 @@ fail-closed，以下任一项不满足都会在 `vm_support` 预检阶段失败�
   备份/看门狗/回滚及 `nmcli` 检查需要）。
 - 软件：`network-manager` 包已安装，`NetworkManager.service` 为 `enabled` + `active`，
   `nmcli` 可用（安装后不要保持 disabled/masked）。
+- CNI 插件：CNAO `cni-default-plugins` 必须在节点安装 `/opt/cni/bin/cnv-bridge` 与
+  `/opt/cni/bin/static`；后者用于 underlay NAD 的 `ipam.type: static`，缺失时预检直接失败。
 
 ### 10.2 NetworkManager 必须接管物理网卡
 
@@ -329,6 +339,7 @@ ip -4 -o addr show dev enp1s0                                   # 唯一静态 I
 ip route show default                                           # 单默认路由
 ls /dev/kvm                                                     # 存在
 test ! -e /usr/sbin/libvirtd && ! command -v virsh && ! command -v qemu-kvm
+test -x /opt/cni/bin/cnv-bridge && test -x /opt/cni/bin/static   # CNAO cni-default-plugins
 ```
 
 满足以上条件后 installer 侧重复执行 `deploy-cluster.sh --steps vm_support --yes` 是幂等的

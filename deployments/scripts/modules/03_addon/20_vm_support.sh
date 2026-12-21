@@ -10,7 +10,7 @@
 # REQUIRES: cnao nmstate k8s_deploy
 # 说明:
 #   · OS 包(NetworkManager/KVM 模块)由 OS 团队/手动包负责; 本模块只预检, 不安装。
-#   · 顺序: 预检 → label → 等 handler → 逐台 NNCP; 失败即停。
+#   · 顺序: 预检 → cni-static 能力 label → vm-host label → 等 handler → 逐台 NNCP; 失败即停。
 #   · 卸载只删 label; br0/NM 回滚用 vm-host-nncp.sh --rollback(显式操作)。
 # ============================================================
 set -euo pipefail
@@ -23,8 +23,9 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     for h in "${_hosts[@]:-}"; do
         [ -n "${h}" ] || continue
         SSH "${K}" label node "${h}" "${VM_HOST_LABEL_KEY}-" --overwrite >/dev/null 2>&1 || true
+        SSH "${K}" label node "${h}" "${VM_HOST_CNI_STATIC_LABEL_KEY}-" --overwrite >/dev/null 2>&1 || true
     done
-    warn "已移除 VM 宿主 label; br0/NetworkManager 未回滚"
+    warn "已移除 VM 宿主/static IPAM 能力 label; br0/NetworkManager 未回滚"
     warn "  需要时: bash tools/k8s/vm-host-nncp.sh --rollback --yes"
     exit 0
 fi
@@ -50,16 +51,22 @@ for h in "${HOSTS[@]}"; do
 done
 vm_host_nncp_names_validate "${NODE_NAMES[@]}" || exit 1
 
-say "[1/4] OS 预检(只读; OS 包由 OS 团队/手动包负责) ..."
+say "[1/5] OS 预检(只读; OS 包由 OS 团队/手动包负责) ..."
 bash "${SCRIPT_DIR}/tools/node/vm-host-preflight.sh" --check
 
-say "[2/4] 给 VM 宿主打 label(${VM_HOST_LABEL_KEY}=${VM_HOST_LABEL_VALUE}) ..."
+say "[2/5] 预检通过, 打 underlay static IPAM 能力标签(${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}) ..."
+for n in "${NODE_NAMES[@]}"; do
+    SSH "${K}" label node "${n}" "${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}" --overwrite </dev/null >/dev/null
+    ok "  ${n}: ${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}"
+done
+
+say "[3/5] 给 VM 宿主打 label(${VM_HOST_LABEL_KEY}=${VM_HOST_LABEL_VALUE}) ..."
 for n in "${NODE_NAMES[@]}"; do
     SSH "${K}" label node "${n}" "${VM_HOST_LABEL_KEY}=${VM_HOST_LABEL_VALUE}" --overwrite </dev/null >/dev/null
     ok "  ${n} 已打标"
 done
 
-say "[3/4] 等待 nmstate-handler 在每台 VM 宿主 Running ..."
+say "[4/5] 等待 nmstate-handler 在每台 VM 宿主 Running ..."
 for n in "${NODE_NAMES[@]}"; do
     _st=""
     for _i in $(seq 1 60); do
@@ -71,7 +78,7 @@ for n in "${NODE_NAMES[@]}"; do
     ok "  ${n}: handler Running"
 done
 
-say "[4/4] 逐台生成/应用 NNCP ..."
+say "[5/5] 逐台生成/应用 NNCP ..."
 bash "${SCRIPT_DIR}/tools/k8s/vm-host-nncp.sh" --apply --nodes "$(IFS=,; echo "${NODE_NAMES[*]}")"
 
 if SSH "${K}" -n cubestack-system get deploy cubestack-ipam >/dev/null 2>&1; then

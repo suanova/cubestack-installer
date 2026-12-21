@@ -167,6 +167,7 @@ OUT
   ;;
 esac
 echo "nm_global_dns=${FAKE_GD_CONF:-no}"
+echo "cni_static=${FAKE_CNI_STATIC:-yes}"
 echo "nm_global_dns_servers=${FAKE_GD_SERVERS:-}"
 echo "resolved_global_dns=${FAKE_RESOLVED_DNS:-}"
 echo "nm_dns_none=${FAKE_NM_DNS_NONE:-no}"
@@ -297,5 +298,10 @@ sed 's/^VM_HOSTS=.*/VM_HOSTS="w1"\nVM_HOST_DNS_CHECK_NAME="-"/' "${TMP}/cluster.
 out="$(pn "${TMP}/cluster-dns-skip.conf" good FAKE_RESOLVE=fail)"; rc=$?
 chk "显式跳过解析校验时预检通过" "${rc}" "0"
 chk_contains "报告跳过解析校验" "已跳过解析校验" "${out}"
+
+# /opt/cni/bin/static 缺失: underlay static IPAM 插件不存在, 必须 fail
+out="$(pn "${TMP}/cluster.conf" good FAKE_CNI_STATIC=no)"; rc=$?
+chk "static CNI 插件缺失时退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"
+chk_contains "提示 static CNI 插件缺失" "/opt/cni/bin/static 缺失" "${out}"
 
 exit "${fail}"

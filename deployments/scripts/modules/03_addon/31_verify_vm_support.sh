@@ -52,11 +52,19 @@ SSH "${K}" wait --for=condition=Available networkaddonsconfig/cluster --timeout=
 _bad="$(SSH "${K}" -n cluster-network-addons get pods --no-headers 2>/dev/null | awk '$3!="Running"{print $1}' | head -5)"
 [ -z "${_bad}" ] || { err "CNAO 命名空间有非 Running Pod: ${_bad}"; exit 1; }
 for i in "${!NODE_NAMES[@]}"; do
-    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${USERS[$i]}@${IPS[$i]}" \
-        'test -x /opt/cni/bin/cnv-bridge' </dev/null \
-        || { err "${NODE_NAMES[$i]}: /opt/cni/bin/cnv-bridge 不存在"; exit 1; }
+    _missing="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${USERS[$i]}@${IPS[$i]}" \
+        'for f in cnv-bridge static; do [ -x "/opt/cni/bin/$f" ] || echo "$f"; done' </dev/null)" \
+        || { err "${NODE_NAMES[$i]}: 无法检查 /opt/cni/bin(cnv-bridge/static)"; exit 1; }
+    [ -z "${_missing}" ] \
+        || { err "${NODE_NAMES[$i]}: /opt/cni/bin 缺少: ${_missing}(cnv-bridge=linuxBridge, static=underlay static IPAM)"; exit 1; }
 done
-ok "CNAO Available, cnv-bridge 存在"
+# underlay static IPAM 能力标签: 由 20_vm_support 在预检通过后打上, operator 据此判断 UnderlayUnavailable
+_static_labeled="$(SSH "${K}" get nodes -l "${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}" --no-headers 2>/dev/null | awk '{print $1}')"
+for n in "${NODE_NAMES[@]}"; do
+    printf '%s\n' "${_static_labeled}" | grep -qx "${n}" \
+        || { err "${n}: 缺少 ${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE} 标签(20_vm_support 在预检通过后打标)"; exit 1; }
+done
+ok "CNAO Available, cnv-bridge/static 存在, 节点 cni-static 能力标签就绪"
 
 say "② nmstate handler / NNCP ..."
 SSH "${K}" get nmstate nmstate >/dev/null 2>&1 || { err "NMState/nmstate 不存在"; exit 1; }

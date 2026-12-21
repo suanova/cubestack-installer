@@ -95,6 +95,10 @@ chk_contains "NAD 资源注解" "k8s.v1.cni.cncf.io/resourceName: bridge.network
 chk_contains "verify 使用统一 NNCP 命名" "vm_host_nncp_name" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
 chk_contains "verify DNS 解析校验" "vm_host_dns_resolve_snippet" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
 chk_contains "verify DNS 校验目标可配" "VM_HOST_DNS_CHECK_NAME" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
+chk_contains "preflight 探测 static IPAM" "cni_static" "$(cat "${REPO_ROOT}/deployments/scripts/tools/node/vm-host-preflight.sh")"
+chk_contains "verify 检查 static IPAM" "cnv-bridge static" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
+chk_contains "vm_support 打 cni-static 标签" "VM_HOST_CNI_STATIC_LABEL_KEY" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/20_vm_support.sh")"
+chk_contains "verify 检查 cni-static 标签" "VM_HOST_CNI_STATIC_LABEL_KEY" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh")"
 # NNCP 名冲突检测(worker.a 与 worker-a 归一后同名)
 out="$(name_eval 'vm_host_nncp_names_validate worker.a worker-a')"; rc=$?
 chk "NNCP 名冲突退出非 0" "$([ "${rc}" -ne 0 ] && echo 1 || echo 0)" "1"

@@ -77,6 +77,7 @@ if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkMa
 elif dpkg -s network-manager >/dev/null 2>&1; then echo "nm=installed-inactive"
 else echo "nm=absent"; fi
 if command -v nmcli >/dev/null 2>&1; then echo "nmcli=yes"; else echo "nmcli=no"; fi
+if [ -x /opt/cni/bin/static ]; then echo "cni_static=yes"; else echo "cni_static=no"; fi
 if command -v virsh >/dev/null 2>&1 || dpkg -s libvirt-daemon-system >/dev/null 2>&1; then echo "libvirt=present"; else echo "libvirt=absent"; fi
 if command -v qemu-kvm >/dev/null 2>&1 || dpkg -s qemu-kvm >/dev/null 2>&1; then echo "qemu=present"; else echo "qemu=absent"; fi
 route="$(ip route show default 2>/dev/null | head -1)"
@@ -111,6 +112,7 @@ REMOTE
     get() { printf '%s\n' "${out}" | sed -n "s/^$1=//p" | head -1; }
     os="$(get os)"; virt="$(get virt)"; kvm="$(get kvm)"; vmt="$(get vmt)"; nested="$(get nested)"
     nm="$(get nm)"; nmcli_present="$(get nmcli)"; nm_global_dns="$(get nm_global_dns)"
+    cni_static="$(get cni_static)"
     nm_global_dns_servers="$(get nm_global_dns_servers)"; resolved_global_dns="$(get resolved_global_dns)"
     nm_dns_none="$(get nm_dns_none)"; iface_dns="$(get iface_dns)"; resolv_dns="$(get resolv_dns)"
     dns_global="$(get dns_global)"
@@ -170,6 +172,11 @@ REMOTE
                 _add "$h" netplan fail "${iface} 的 NM 状态=${nm_iface}; 需为 connected(检查 netplan renderer=NetworkManager 与连接配置)"
                 ;;
         esac
+    fi
+    if [ "${cni_static}" = "yes" ]; then
+        _add "$h" cni_static ok "/opt/cni/bin/static"
+    else
+        _add "$h" cni_static fail "/opt/cni/bin/static 缺失: underlay static IPAM CNI 插件不存在, virt-launcher 会卡在 CNI-ADD(检查 CNAO cni-default-plugins)"
     fi
     if [ -n "${VM_HOST_DNS:-}" ]; then
         if [ "${_recovered}" = "yes" ] || [ "${nm_global_dns}" = "yes" ]; then
