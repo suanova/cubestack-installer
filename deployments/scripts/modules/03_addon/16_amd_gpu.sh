@@ -30,6 +30,11 @@
 #     rocm.github.io 刷新; 默认离线部署固定 offline(纯本地, 不访问公网)。
 #   · NFD: NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
 #     否则 operator 自带 NFD(v0.18.3, 镜像在本集内)。
+#   · Radeon 健康阈值兼容(2026-12-21 W7900D 实机): Radeon(消费级/工作站, Navi31)在宿主 GECC
+#     未启用时, exporter 内置较新 amdsmi 读出的 GPU_ECC_UNCORRECT_UMC 会持续递增(假计数),
+#     默认健康阈值 0 将其判 unhealthy → 节点 metricsexporter...state=unhealthy、allocatable=0;
+#     检测到 Radeon 节点时自动下发 ConfigMap(amd-exporter-health-config) 放宽 UMC 阈值并让
+#     DeviceConfig.metricsExporter.config 引用它; Instinct 等专业卡不启用该兼容。
 #   · 支持边界(如实标注): DRA / test-runner / DCM / ANR(remediation) 默认关闭且未纳入离线镜像集;
 #     KMM 离线仅支持预编译驱动镜像, 集群内构建需外网包源; 无 AMD 卡集群走组件级快路径。
 # 数据源: cluster.conf (AMD_GPU_* / ONLINE_DEPLOY_AMD_GPU_OPERATOR / NFD_ENABLED /
@@ -109,6 +114,9 @@ REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
 IMG_TOOL="${SCRIPT_DIR}/tools/images/amd-chart-images.sh"
 VERIFY_SAMPLE="docker.io/rocm/rocm-terminal:${ROCM_TERM_TAG}"
+# Radeon 节点 exporter 健康阈值兼容 ConfigMap(见文件头说明)
+EXPORTER_HEALTH_CM="${AMD_GPU_EXPORTER_HEALTH_CM:-amd-exporter-health-config}"
+UMC_ECC_THRESHOLD="${AMD_GPU_EXPORTER_UMC_ECC_THRESHOLD:-4294967295}"
 
 # 离线 tar 查找: 版本树 tar 的 RepoTag 是上游全名(docker.io/rocm/...);
 # 本地 docker save 的 RepoTag 是短名(rocm/...、busybox:tag)。两种都接受。
@@ -149,6 +157,24 @@ _SET_PIN=(
     --set "remediation.enabled=false"
     --set "node-feature-discovery.image.tag=${NFD_TAG}"
 )
+
+# Radeon(消费级/工作站, 如 Navi31 W7900D) 在宿主 GECC 未启用时, exporter 报告
+# GPU_ECC_UNCORRECT_UMC 递增假计数; 检测到 Radeon 显卡时下发健康阈值 ConfigMap 放宽 UMC 阈值。
+_node_amd_gpu_is_radeon() {   # <ip> → 0=检测到 Radeon, 1=否/未知
+    local _ip="$1" _u _out
+    _u="$(ssh_user_for_ip "$_ip")"
+    # 远端只采集原始输出, 匹配在本地做(避免 SSH wrapper 合并参数导致远端管道串被拆坏)
+    _out="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 "${_u}@${_ip}" '
+        if command -v lspci >/dev/null 2>&1; then
+            lspci -nn 2>/dev/null || true
+        fi
+        if command -v amd-smi >/dev/null 2>&1; then
+            sudo -n amd-smi static --asic 2>/dev/null || amd-smi static --asic 2>/dev/null || true
+        fi' 2>/dev/null || true)"
+    [ -n "${_out}" ] || return 1
+    printf '%s\n' "${_out}" | grep -qi "radeon" && return 0
+    return 1
+}
 
 # ---------------- 镜像列表模式(AMD_LIST_IMAGES=true 仅打印备料清单, 不部署) ----------------
 if [ "${AMD_LIST_IMAGES:-false}" = "true" ]; then
@@ -214,6 +240,8 @@ ok "  前置检查通过(registry=${REG_DIRECT}, API=${API_DOMAIN}→${API_ENTRY
 GPU_NODES=()          # "<hostname> <ip> <kernel> <osid>"
 declare -A GPU_HOST_DRIVER=()   # hostname -> yes/no/unknown
 AMD_UNKNOWN="0"
+_UMC_HEALTH_WORKAROUND="0"
+_RADEON_GPU_NODES=()
 for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
@@ -237,10 +265,17 @@ for _line in "${NODES[@]:-}"; do
             warn "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 检测到 ${_n} 个 AMD GPU(内核 ${_kern}, OS ${_osid}; /dev/kfd 不可用)"
         fi
         GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern} ${_osid}")
+        if _node_amd_gpu_is_radeon "${NODE_IP}"; then
+            _RADEON_GPU_NODES+=("${NODE_HOSTNAME}(${NODE_IP})")
+        fi
     else
         say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 AMD GPU"
     fi
 done
+if [ "${#_RADEON_GPU_NODES[@]}" -gt 0 ]; then
+    _UMC_HEALTH_WORKAROUND="1"
+    say "  检测到 Radeon GPU 节点: ${_RADEON_GPU_NODES[*]} → 将下发 exporter UMC ECC 健康阈值 ConfigMap(${EXPORTER_HEALTH_CM}; GPU_ECC_UNCORRECT_UMC=${UMC_ECC_THRESHOLD})"
+fi
 
 # 驱动裁决
 _DRIVER_RESOLVED="inbox"
@@ -478,7 +513,14 @@ if [ -n "${_MIRROR}" ]; then
         )
     fi
 fi
+_SET_EXPORTER_HEALTH=()
+if [ "${_UMC_HEALTH_WORKAROUND}" = "1" ]; then
+    _SET_EXPORTER_HEALTH=( --set "deviceConfig.spec.metricsExporter.config.name=${EXPORTER_HEALTH_CM}" )
+fi
 _ALL_SET=( "${_SET_PIN[@]}" "${_SET_KMM[@]}" "${_SET_NFD[@]}" "${_SET_DRIVER[@]}" "${_SET_MIRROR[@]}" )
+if [ "${#_SET_EXPORTER_HEALTH[@]}" -gt 0 ]; then
+    _ALL_SET+=( "${_SET_EXPORTER_HEALTH[@]}" )
+fi
 
 # ---------------- [4/6] CRD 预应用(chart crds/, SSA 幂等) ----------------
 say "[4/6] 应用 chart 内 CRD(crds/ 目录)..."
@@ -502,11 +544,47 @@ fi
 say "[5/6] helm upgrade --install ${RELEASE} → ${NS} ..."
 SSH "${K} get ns ${NS} >/dev/null 2>&1 || ${K} create namespace ${NS} >/dev/null 2>&1" || true
 SSH "${K} label ns ${NS} pod-security.kubernetes.io/enforce=privileged --overwrite >/dev/null 2>&1" || true
+if [ "${_UMC_HEALTH_WORKAROUND}" = "1" ]; then
+    _exp_cm_tmp="$(mktemp)"
+    cat > "${_exp_cm_tmp}" <<EOF
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: ${EXPORTER_HEALTH_CM}
+  namespace: ${NS}
+data:
+  config.json: |
+    {
+      "GPUConfig": {
+        "HealthThresholds": {
+          "GPU_ECC_UNCORRECT_UMC": ${UMC_ECC_THRESHOLD}
+        }
+      }
+    }
+EOF
+    if SSH "${K} -n ${NS} apply -f -" < "${_exp_cm_tmp}" >/dev/null 2>&1; then
+        ok "  已应用 exporter 健康阈值 ConfigMap(${EXPORTER_HEALTH_CM}; GPU_ECC_UNCORRECT_UMC=${UMC_ECC_THRESHOLD})"
+    else
+        warn "  exporter 健康阈值 ConfigMap 应用失败(${EXPORTER_HEALTH_CM}); Radeon GPU 可能仍被误判 unhealthy"
+    fi
+    rm -f "${_exp_cm_tmp}"
+fi
 helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
     --namespace "${NS}" --create-namespace \
     "${_ALL_SET[@]}" \
     --wait --timeout 300s \
     || warn "  helm 安装/等待超时(资源可能已创建, 继续等待; 排查: helm status ${RELEASE} -n ${NS})"
+if [ "${_UMC_HEALTH_WORKAROUND}" = "1" ]; then
+    # helm chart 的 DeviceConfig 带 resource-policy: keep；升级时显式补齐引用，保证存量 CR 也生效
+    _dc_patch_tmp="$(mktemp)"
+    printf '{"spec":{"metricsExporter":{"config":{"name":"%s"}}}}' "${EXPORTER_HEALTH_CM}" > "${_dc_patch_tmp}"
+    if SSH "${K} -n ${NS} patch deviceconfig default --type=merge --patch-file=/dev/stdin" < "${_dc_patch_tmp}" >/dev/null 2>&1; then
+        ok "  DeviceConfig default 已引用 exporter 配置 ${EXPORTER_HEALTH_CM}"
+    else
+        warn "  DeviceConfig default 引用 ${EXPORTER_HEALTH_CM} 失败(检查 kubectl -n ${NS} get deviceconfig default -o yaml)"
+    fi
+    rm -f "${_dc_patch_tmp}"
+fi
 
 # ---------------- [6/6] 就绪等待 + 活体自检 + 登记 ----------------
 say "[6/6] 等待组件就绪 ..."
@@ -693,6 +771,7 @@ fi
 echo "  namespace:   ${NS}"
 echo "  部署模式:    $([ "${ONLINE_DEPLOY}" = "true" ] && echo "在线(按 chart 定义${_MIRROR:+ / ${_MIRROR}})恒拉" || echo "离线(镜像已推 ${REG_BASE}/mirrors/**)")"
 echo "  驱动:        ${_DRIVER_RESOLVED}$([ "${_DRIVER_RESOLVED}" = "kmm" ] && echo "(KMM, 驱动 ${DRIVER_VERSION}, 镜像仓库 ${DRIVER_IMAGE})" || echo "(driver.enable=false, 使用宿主 amdgpu)")"
+[ "${_UMC_HEALTH_WORKAROUND}" = "1" ] && echo "  ECC 健康:    Radeon 兼容已启用(${EXPORTER_HEALTH_CM}: GPU_ECC_UNCORRECT_UMC 阈值=${UMC_ECC_THRESHOLD})"
 echo "  资源查看:    kubectl -n ${NS} get pods,ds; kubectl -n ${NS} get deviceconfig ${_dc_name}"
 echo "  端到端验证:  sudo ./deploy-cluster.sh --steps verify_amd_gpu"
 echo "  卸载:        cluster-teardown 反序优雅卸载, 或 helm uninstall ${RELEASE} -n ${NS}"

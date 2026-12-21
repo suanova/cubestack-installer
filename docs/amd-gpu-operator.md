@@ -148,7 +148,7 @@ KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
 | Pod ImagePullBackOff(离线) | 镜像是否推入 registry:`curl <registry>/v2/.../tags/list` | 离线 tar 缺料(看模块推送日志"未就绪") |
 | DeviceConfig `NoMatchingNodes` | `kubectl get nodes -l feature.node.kubernetes.io/amd-gpu=true` | NFD 未就绪/NodeFeatureRule 缺失 |
 | device plugin pod CrashLoop | `kubectl -n kube-amd-gpu logs ds/<device-plugin>` | `/dev/kfd` 不存在(宿主驱动未装) |
-| `amd.com/gpu` allocatable 为空 | 设备插件日志 / DeviceConfig 条件 | 驱动未加载、kubelet device-plugins 路径不一致 |
+| `amd.com/gpu` allocatable 为空 | 设备插件日志 / DeviceConfig 条件 / `kubectl get node <node> -o json \| grep metricsexporter` | 驱动未加载、kubelet device-plugins 路径不一致; 或 Radeon 卡在 GECC 未启用时 exporter 报 `GPU_ECC_UNCORRECT_UMC` 假计数 → 节点 labels `metricsexporter.amd.com.gpu.*.state=unhealthy`(模块检测到 Radeon 会自动下发 `amd-exporter-health-config` 放宽 UMC 阈值并写入 DeviceConfig) |
 | KMM Module 不 Ready | `kubectl get modules -A`; 驱动构建 pod 日志 | 预编译镜像 tag 不存在 / cert-manager 未就绪 |
 | 只有部分节点有 GPU | `kubectl get nodes -o wide`; 节点 `uname -r` | 内核/OS 与预编译驱动 tag 不匹配 |
 | chart 升级后推送集异常 | `bash tools/images/amd-chart-images.sh <tgz>` | 提取绊线报错 = chart 形态漂移, 核对提取逻辑 |

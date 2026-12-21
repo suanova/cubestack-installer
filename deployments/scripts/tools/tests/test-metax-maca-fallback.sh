@@ -92,11 +92,18 @@ grep -q "docker-archive:${TMP}/mixed/harbor.isuanova.com_metax_maca_${TAG}.tar -
     || { echo "  FAIL ③ 未选中当前 tar"; fail=1; }
 chk "只推送当前 tar" "1" "$(wc -l < "${TMP}/push.log")"
 
-echo "== ④ 无匹配来源: 不推送 docker-archive, 保留调用方失败语义 =="
-TMP_EMPTY="${TMP}/empty" PUSH_LOG="${TMP}/push.log" FAKE_DOCKER_IMAGES="" \
+echo "== ④ 无匹配来源(在线安装 CUBESTACK_ONLINE=1): 不推送 docker-archive, 保留调用方在线回退语义 =="
+TMP_EMPTY="${TMP}/empty" PUSH_LOG="${TMP}/push.log" FAKE_DOCKER_IMAGES="" CUBESTACK_ONLINE=1 \
     run_push "${TMP}/stale" "cr.metax-tech.com/public-library/maca:9.9.9"
 ! grep -q 'docker-archive:' "${TMP}/push.log" || { echo "  FAIL ④ 不匹配来源仍推送了 archive"; fail=1; }
 chk_contains "尝试在线" "尝试在线拉取推送" "$(cat "${TMP}/out")"
+
+echo "== ⑤ 离线部署(未设 CUBESTACK_ONLINE=1): 不回退公网拉取 =="
+TMP_EMPTY="${TMP}/empty" PUSH_LOG="${TMP}/push.log" FAKE_DOCKER_IMAGES="" CUBESTACK_ONLINE=0 \
+    run_push "${TMP}/stale" "cr.metax-tech.com/public-library/maca:9.9.9"
+! grep -q 'docker-archive:' "${TMP}/push.log" || { echo "  FAIL ⑤ 不匹配来源仍推送了 archive"; fail=1; }
+chk_contains "离线不回退提示" "离线部署不回退公网拉取" "$(cat "${TMP}/out")"
+! grep -q "尝试在线拉取推送" "${TMP}/out" || { echo "  FAIL ⑤ 离线模式仍尝试在线拉取"; fail=1; }
 
 echo "---------------------------------------------"
 if [ "${fail}" = "0" ]; then echo "✅ test-metax-maca-fallback: 全部通过"; else echo "❌ test-metax-maca-fallback: 有失败"; fi

@@ -762,7 +762,7 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-materialize-docker-fallback.sh \
            test-nodeport-leak-preflight.sh test-sync-versions.sh \
            test-offline-addon-images.sh test-k8s-registry-storage.sh \
-           test-offline-only-guard.sh \
+           test-offline-only-guard.sh test-amd-ecc-health-workaround.sh \
            test-deploy-enable-deploy.sh test-ceph-health-fast.sh \
            test-extra-modules-dirs.sh test-platform-modules-adapter.sh \
            test-vm-support-config.sh test-vm-nmstate.sh \

@@ -175,6 +175,17 @@ if [ -n "${ALLOC}" ]; then
 else
     err "  有卡节点存在, 但 amd.com/gpu allocatable 为空(驱动/设备插件未生效)"
     err "    排查: kubectl -n ${NS} get pods,ds / kubectl -n ${NS} describe deviceconfig ${_dc_name:-default}"
+    _unhealthy_nodes="$( (SSH "${K}" get nodes -o json 2>/dev/null || true) | python3 -c 'import json,sys
+try:
+    d=json.load(sys.stdin)
+    for n in d["items"]:
+        st={k:v for k,v in n["metadata"].get("labels",{}).items() if k.startswith("metricsexporter.amd.com/") and k.endswith(".state") and v!="healthy"}
+        if st: print(n["metadata"]["name"], sorted(set(st.values())))
+except Exception: pass' 2>/dev/null || true )"
+    if [ -n "${_unhealthy_nodes}" ]; then
+        err "    发现 exporter 健康标记非 healthy: ${_unhealthy_nodes}"
+        err "      (Radeon 卡 GECC 未启用时 GPU_ECC_UNCORRECT_UMC 假计数会触发; 重跑 --steps amd_gpu 可自动下发 amd-exporter-health-config 放宽阈值)"
+    fi
     FAIL=1
 fi
 
