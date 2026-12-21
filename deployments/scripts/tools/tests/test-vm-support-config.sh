@@ -72,5 +72,7 @@ chk_contains "module linuxBridge" "linuxBridge: {}" "$(cat "${CNAO_MOD}" 2>/dev/
 chk_contains "module checks Multus" "kube-multus-ds" "$(cat "${CNAO_MOD}" 2>/dev/null)"
 chk_contains "base CNAO pin" "cluster-network-addons-operator" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "base bridge marker pin" "bridge-marker" "$(cat "${REPO_ROOT}/versions/base.yaml")"
+chk_contains "module offline dir cnao" "offline-files/cnao" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "base CNAO offline dir" "dest: offline-files/cnao" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 
 exit "${fail}"

@@ -12,7 +12,7 @@
 #   · 默认模型 B: 复用 09_multus.sh 安装的 kube-multus-ds; CNAO CR 只写 linuxBridge。
 #     CNAO 不能同时启用 multus(会与独立 Multus 冲突)。
 #   · 本模块只做 Kubernetes 侧组件; OS 包(NetworkManager/KVM 模块)由 OS 团队/手动包负责。
-#   · 离线镜像: offline-files/vm-support/*.tar; 版本 pin 见 versions/base.yaml。
+#   · 离线镜像: offline-files/cnao/*.tar; 版本 pin 见 versions/base.yaml。
 #   · 卸载: 删 NetworkAddonsConfig → operator → CRD; 不删 Multus/NAD。
 # 数据源: cluster.conf (VM_SUPPORT_ENABLED / CNAO_ENABLED / CNAO_* / REGISTRY_* / NODES)
 # 用法:   sudo ./deploy-cluster.sh --steps cnao
@@ -24,7 +24,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
 ADDON_DIR="${REPO_ROOT}/deployments/cubestack-addon/cnao"
-SAVE_DIR="${VM_SUPPORT_SAVE_DIR:-${REPO_ROOT}/deployments/offline-files/vm-support}"
+SAVE_DIR="${CNAO_SAVE_DIR:-${REPO_ROOT}/deployments/offline-files/cnao}"
 
 # 卸载分支在开关检查之前: 开关关掉后仍能清理。
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
@@ -83,7 +83,7 @@ if [ "${ONLINE}" = "0" ]; then
         tar="$(find_offline_tar "${name}:${tag}" "*.tar" "${SAVE_DIR}")" || tar=""
         [ -n "${tar}" ] || {
             err "缺少离线镜像: ${SAVE_DIR} 中找不到内容为 ${name}:${tag} 的 tar"
-            err "  需要用 release 树/离线同步补齐 offline-files/vm-support"
+            err "  需要用 release 树/离线同步补齐 offline-files/cnao"
             return 1
         }
         push_image_skopeo "docker-archive:${tar}" "docker://${PUSH_REPO}/${name}:${tag}" \

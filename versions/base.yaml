@@ -331,31 +331,31 @@ images:
   source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/cluster-network-addons-operator
   version: ${CNAO_VERSION}
   digest: sha256:aa4807c1635af19091804e01ce4512e6c3dd1b8b408f92f0ac1c7a2c5a8a80a6
-  dest: offline-files/vm-support
+  dest: offline-files/cnao
   tar: quay.io_kubevirt_cluster-network-addons-operator_${CNAO_VERSION}.tar
 - key: vm-support:quay.io/kubevirt/cni-default-plugins
   source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/cni-default-plugins
   version: ${CNAO_CNI_DEFAULT_PLUGINS_TAG}
   digest: sha256:976a24392c2a096c38c2663d234b2d3131f5c24558889196d30b9ac1b6716788
-  dest: offline-files/vm-support
+  dest: offline-files/cnao
   tar: quay.io_kubevirt_cni-default-plugins_${CNAO_CNI_DEFAULT_PLUGINS_TAG}.tar
 - key: vm-support:quay.io/kubevirt/bridge-marker
   source_ref: harbor.isuanova.com/mirrors/quay.io/kubevirt/bridge-marker
   version: ${CNAO_BRIDGE_MARKER_TAG}
   digest: sha256:f9611ec10bb4aec44b0ec19f9b9d748a36255c089a1f59bc76e5fc37acc0fed2
-  dest: offline-files/vm-support
+  dest: offline-files/cnao
   tar: quay.io_kubevirt_bridge-marker_${CNAO_BRIDGE_MARKER_TAG}.tar
 - key: vm-support:quay.io/nmstate/kubernetes-nmstate-operator
   source_ref: harbor.isuanova.com/mirrors/quay.io/nmstate/kubernetes-nmstate-operator
   version: ${NMSTATE_VERSION}
   digest: sha256:4dce694f01ea9e80caccd9c85638050013aa67580c0e7290cd485b20fe0f5142
-  dest: offline-files/vm-support
+  dest: offline-files/nmstate
   tar: quay.io_nmstate_kubernetes-nmstate-operator_${NMSTATE_VERSION}.tar
 - key: vm-support:quay.io/nmstate/kubernetes-nmstate-handler
   source_ref: harbor.isuanova.com/mirrors/quay.io/nmstate/kubernetes-nmstate-handler
   version: ${NMSTATE_VERSION}
   digest: sha256:2ddb7fdee22b91bc64f631eb3389bf8877e209355438d1abe51a90fc52604566
-  dest: offline-files/vm-support
+  dest: offline-files/nmstate
   tar: quay.io_nmstate_kubernetes-nmstate-handler_${NMSTATE_VERSION}.tar
 - key: rdma:ghcr.io/mellanox/k8s-rdma-shared-dev-plugin
   catalog_id: gpu/rdma-shared-dev-plugin

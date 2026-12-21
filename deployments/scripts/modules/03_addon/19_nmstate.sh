@@ -12,7 +12,7 @@
 #   · 本模块只装 operator/CRD/CR; handler 由 NMState CR 拉起，等待由后续 VM 宿主/NNCP PR
 #     在装好 NetworkManager/打好 label 后完成。
 #   · OS 包(NetworkManager)由 OS 团队/手动包负责；本模块不安装宿主包。
-#   · 离线镜像: offline-files/vm-support/*.tar; 版本 pin 见 versions/base.yaml。
+#   · 离线镜像: offline-files/nmstate/*.tar; 版本 pin 见 versions/base.yaml。
 # 数据源: cluster.conf (VM_SUPPORT_ENABLED / NMSTATE_ENABLED / NMSTATE_VERSION / VM_HOST_LABEL_*)
 # 用法:   sudo ./deploy-cluster.sh --steps nmstate
 # ============================================================
@@ -23,7 +23,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
 ADDON_DIR="${REPO_ROOT}/deployments/cubestack-addon/nmstate"
-SAVE_DIR="${VM_SUPPORT_SAVE_DIR:-${REPO_ROOT}/deployments/offline-files/vm-support}"
+SAVE_DIR="${NMSTATE_SAVE_DIR:-${REPO_ROOT}/deployments/offline-files/nmstate}"
 
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     init_remote_kubectl || exit 1

@@ -19,6 +19,8 @@ chk_contains "merged manifest used" "nmstate.yaml" "$(cat "${MOD}")"
 chk_contains "base NMSTATE version" "NMSTATE_VERSION: v0.87.0" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "base operator pin" "kubernetes-nmstate-operator" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "base handler pin" "kubernetes-nmstate-handler" "$(cat "${REPO_ROOT}/versions/base.yaml")"
+chk_contains "module offline dir nmstate" "offline-files/nmstate" "$(cat "${MOD}")"
+chk_contains "base nmstate offline dir" "dest: offline-files/nmstate" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "group" "vm-support:" "$(cat "${REPO_ROOT}/versions/groups.yaml")"
 
 CONF="${TMP}/cluster.conf"

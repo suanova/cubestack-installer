@@ -46,6 +46,8 @@ sudo ./deploy-cluster.sh --steps vm_support
 
 安装顺序：Multus → CNAO(linuxBridge) → nmstate operator → label → handler → NNCP。
 
+离线安装时，镜像 tar 分别位于版本树的 `offline-files/cnao/` 与 `offline-files/nmstate/`。
+
 ## 4. 验证
 
 ```bash
