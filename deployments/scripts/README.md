@@ -108,8 +108,8 @@ deployments/scripts/
 │       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)
 │       ├── 14_lustre_csi.sh   #    Lustre CSI(P3-1 DEV-26, LUSTRE_CSI_ENABLED)
-│       ├── 18_cnao.sh         #    CNAO linuxBridge(cnv-bridge + bridge-marker; VM_SUPPORT_ENABLED)
-│       ├── 19_nmstate.sh      #    kubernetes-nmstate(operator/handler; VM_SUPPORT_ENABLED)
+│       ├── 18_cnao.sh         #    CNAO linuxBridge(cnv-bridge + bridge-marker; CNAO_ENABLED, 缺省跟随 VM_SUPPORT_ENABLED)
+│       ├── 19_nmstate.sh      #    kubernetes-nmstate(operator/handler; NMSTATE_ENABLED, 缺省跟随 VM_SUPPORT_ENABLED)
 │       ├── 20_vm_support.sh   #    VM 宿主 label + NNCP(OS 预检; VM_SUPPORT_ENABLED)
 │       ├── 31_verify_vm_support.sh # VM 支持端到端验证(--steps verify_vm_support)
 │       └── 2x_verify_*.sh     #    端到端验证(verify_metallb / verify_registry_storage / verify_metax_gpu

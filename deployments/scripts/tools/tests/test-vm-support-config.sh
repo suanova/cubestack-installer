@@ -76,6 +76,10 @@ chk_contains "CNAO operator image" "cluster-network-addons-operator:v0.103.0" "$
 chk_contains "module uses merged manifest" "cnao.yaml" "$(cat "${CNAO_MOD}" 2>/dev/null)"
 chk_contains "module linuxBridge" "linuxBridge: {}" "$(cat "${CNAO_MOD}" 2>/dev/null)"
 chk_contains "module checks Multus" "kube-multus-ds" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "CNAO TOGGLE 只认子开关" "TOGGLE: CNAO_ENABLED" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "CNAO 模块守卫只认子开关" 'CNAO_ENABLED:-false}" = "true" ] ||' "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "vm_support 总开关 TOGGLE" "TOGGLE: VM_SUPPORT_ENABLED" "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/20_vm_support.sh" 2>/dev/null)"
+chk_contains "verify_vm_support 以总开关为门禁" 'VM_SUPPORT_ENABLED:-false}" = "true" ] ||' "$(cat "${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh" 2>/dev/null)"
 chk_contains "base CNAO pin" "cluster-network-addons-operator" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "base bridge marker pin" "bridge-marker" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "module offline dir cnao" "offline-files/cnao" "$(cat "${CNAO_MOD}" 2>/dev/null)"
@@ -120,5 +124,131 @@ NMSTATE_ENABLED=on
 EOF
 out="$(CLUSTER_CONF="${TMP}/bool2.conf" LOG_VERBOSE=0 bash -c 'source "$1"; load_config; echo "$VM_SUPPORT_ENABLED $CNAO_ENABLED $NMSTATE_ENABLED"' _ "${LIB}" 2>&1 | tail -1)"
 chk "子开关 yes/on 归一化" "$out" "false true true"
+
+echo "== ⑦ 总开关/子开关独立语义(模块只认自己的开关) =="
+mk_vm_conf() {  # <path> [extra lines...]
+    local _f="$1"; shift
+    cat > "${_f}" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD="dummy"
+CEPH_MODE=none
+METAX_GPU_ENABLED=false
+NVIDIA_GPU_OPERATOR_ENABLED=false
+T_HEAD_PPU_ENABLED=false
+MULTUS_ENABLED=true
+NETSHOOT_ENABLED=false
+EOF
+    [ "$#" -gt 0 ] && printf '%s\n' "$@" >> "${_f}"
+    return 0
+}
+vm_plan_run() {  # <conf> <args...>
+    local _c="$1"; shift
+    CLUSTER_CONF="${_c}" LOG_VERBOSE=0 bash "${DEPLOY}" "$@" 2>&1
+}
+
+# ⑦-a 总开关开 + 子开关显式 false → 该组件真正跳过, 其余照常
+CONF_OPT_OUT="${TMP}/vm-optout.conf"
+mk_vm_conf "${CONF_OPT_OUT}" "VM_SUPPORT_ENABLED=true" "CNAO_ENABLED=false" 'VM_HOSTS="w1"'
+out="$(vm_plan_run "${CONF_OPT_OUT}" --list)"
+if plan_has cnao "$out"; then echo "  FAIL 总开关开+CNAO_ENABLED=false 仍调度 cnao"; fail=1; else echo "  ok  总开关开+CNAO_ENABLED=false 跳过 cnao"; fi
+if plan_has nmstate "$out"; then echo "  ok  总开关开仍调度 nmstate"; else echo "  FAIL 缺 nmstate"; fail=1; fi
+if plan_has vm_support "$out"; then echo "  ok  总开关开仍调度 vm_support"; else echo "  FAIL 缺 vm_support"; fail=1; fi
+
+# ⑦-b 总开关关 + CNAO_ENABLED=true → 只调度 cnao, 不连带 nmstate/vm_support
+CONF_CNAO_ONLY="${TMP}/vm-cnao-only.conf"
+mk_vm_conf "${CONF_CNAO_ONLY}" "VM_SUPPORT_ENABLED=false" "CNAO_ENABLED=true"
+out="$(vm_plan_run "${CONF_CNAO_ONLY}" --list)"
+if plan_has cnao "$out"; then echo "  ok  子开关 true 独立调度 cnao"; else echo "  FAIL 缺 cnao"; fail=1; fi
+for m in nmstate vm_support; do
+    if plan_has "$m" "$out"; then echo "  FAIL 子开关独立启用不应连带 $m"; fail=1; else echo "  ok  不连带 $m"; fi
+done
+
+# ⑦-c 总开关关 + NMSTATE_ENABLED=true → 只调度 nmstate
+CONF_NM_ONLY="${TMP}/vm-nmstate-only.conf"
+mk_vm_conf "${CONF_NM_ONLY}" "VM_SUPPORT_ENABLED=false" "NMSTATE_ENABLED=true"
+out="$(vm_plan_run "${CONF_NM_ONLY}" --list)"
+if plan_has nmstate "$out"; then echo "  ok  子开关 true 独立调度 nmstate"; else echo "  FAIL 缺 nmstate"; fail=1; fi
+for m in cnao vm_support; do
+    if plan_has "$m" "$out"; then echo "  FAIL 子开关独立启用不应连带 $m"; fail=1; else echo "  ok  不连带 $m"; fi
+done
+
+echo "== ⑧ --enable 持久化: 各模块只写自己的开关 =="
+# 预览(只读): 持久化目标与当次计划一致
+CONF_EN="${TMP}/vm-enable.conf"
+mk_vm_conf "${CONF_EN}"
+out="$(vm_plan_run "${CONF_EN}" --enable cnao --list)"
+if plan_has cnao "$out"; then echo "  ok  --enable cnao 计划含 cnao"; else echo "  FAIL --enable cnao 计划缺 cnao"; fail=1; fi
+for m in nmstate vm_support; do
+    if plan_has "$m" "$out"; then echo "  FAIL --enable cnao 不应连带 $m"; fail=1; else echo "  ok  --enable cnao 不连带 $m"; fi
+done
+chk_contains "--enable cnao 预览写 CNAO_ENABLED" "CNAO_ENABLED=true" "$out"
+
+CONF_EN2="${TMP}/vm-enable2.conf"
+mk_vm_conf "${CONF_EN2}"
+out="$(vm_plan_run "${CONF_EN2}" --enable vm_support --list)"
+for m in cnao nmstate vm_support; do
+    if plan_has "$m" "$out"; then echo "  ok  --enable vm_support 计划含 $m"; else echo "  FAIL --enable vm_support 计划缺 $m"; fail=1; fi
+done
+chk_contains "--enable vm_support 预览写 VM_SUPPORT_ENABLED" "VM_SUPPORT_ENABLED=true" "$out"
+
+# 真实写盘: 抽取 _enable_persist 单独执行(不触发 root/集群访问)
+LIB_MODULE="${REPO_ROOT}/deployments/scripts/lib-module.sh"
+sed -n '/^_enable_persist() {/,/^}$/p' "${DEPLOY}" > "${TMP}/enable_persist_fn.sh"
+[ -s "${TMP}/enable_persist_fn.sh" ] || { echo "  FAIL 无法抽取 _enable_persist"; fail=1; }
+vm_enable_persist() {  # <conf> <keys>
+    CLUSTER_CONF="$1" LOG_VERBOSE=0 bash -c '
+        set +u
+        source "$1" >/dev/null 2>&1
+        source "$2" >/dev/null 2>&1
+        load_config >/dev/null 2>&1
+        MODULE_KEY=(cnao nmstate vm_support)
+        MODULE_TOGGLE=(CNAO_ENABLED NMSTATE_ENABLED VM_SUPPORT_ENABLED)
+        MODULE_DEFAULT=(0 0 0)
+        module_index() {
+            local k="$1" i
+            for i in "${!MODULE_KEY[@]}"; do
+                [ "${MODULE_KEY[$i]}" = "${k}" ] && { printf "%s" "${i}"; return 0; }
+            done
+            return 1
+        }
+        _ENABLE_DEPLOY_KEYS=""; _ENABLE_DRY_RUN=0; _ENABLE_PERSIST_WROTE=0
+        source "$3"
+        _enable_persist "$4"
+        printf "VARS=%s,%s,%s\n" "$VM_SUPPORT_ENABLED" "$CNAO_ENABLED" "$NMSTATE_ENABLED"
+    ' _ "${LIB}" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" "$2" 2>&1 | tail -1
+}
+
+CONF_P1="${TMP}/vm-persist-cnao.conf"; mk_vm_conf "${CONF_P1}"
+out="$(vm_enable_persist "${CONF_P1}" cnao)"
+chk_contains "--enable cnao 只启用自身" "VARS=false,true,false" "$out"
+chk "写 CNAO_ENABLED=true" "$(grep -c '^CNAO_ENABLED=true' "${CONF_P1}")" "1"
+chk "不写 VM_SUPPORT_ENABLED" "$(grep -c '^VM_SUPPORT_ENABLED=' "${CONF_P1}" || true)" "0"
+chk "不写 NMSTATE_ENABLED" "$(grep -c '^NMSTATE_ENABLED=' "${CONF_P1}" || true)" "0"
+
+CONF_P2="${TMP}/vm-persist-nmstate.conf"; mk_vm_conf "${CONF_P2}"
+out="$(vm_enable_persist "${CONF_P2}" nmstate)"
+chk_contains "--enable nmstate 只启用自身" "VARS=false,false,true" "$out"
+chk "写 NMSTATE_ENABLED=true" "$(grep -c '^NMSTATE_ENABLED=true' "${CONF_P2}")" "1"
+
+# --enable vm_support: 写总开关, 当次进程内未显式配置的子开关继承为 true(与重载配置一致)
+CONF_P3="${TMP}/vm-persist-vm.conf"; mk_vm_conf "${CONF_P3}"
+out="$(vm_enable_persist "${CONF_P3}" vm_support)"
+chk_contains "--enable vm_support 继承启用子开关" "VARS=true,true,true" "$out"
+chk "写 VM_SUPPORT_ENABLED=true" "$(grep -c '^VM_SUPPORT_ENABLED=true' "${CONF_P3}")" "1"
+chk "不把继承子开关写入配置" "$(grep -cE '^(CNAO|NMSTATE)_ENABLED=' "${CONF_P3}" || true)" "0"
+
+# 显式 CNAO_ENABLED=false 是子开关 opt-out, --enable vm_support 不覆盖它
+CONF_P4="${TMP}/vm-persist-optout.conf"
+mk_vm_conf "${CONF_P4}" "CNAO_ENABLED=false"
+out="$(vm_enable_persist "${CONF_P4}" vm_support)"
+chk_contains "--enable vm_support 保留子开关 opt-out" "VARS=true,false,true" "$out"
+chk "CNAO_ENABLED=false 保留" "$(grep -c '^CNAO_ENABLED=false' "${CONF_P4}")" "1"
+
+# 继承来的 true 被 --enable 显式启用后落盘, 之后关总开关不会把它带关
+CONF_P5="${TMP}/vm-persist-inherit.conf"
+mk_vm_conf "${CONF_P5}" "VM_SUPPORT_ENABLED=true"
+out="$(vm_enable_persist "${CONF_P5}" cnao)"
+chk_contains "继承 true 的 --enable 结果不变" "VARS=true,true,true" "$out"
+chk "继承 true 落盘为显式 CNAO_ENABLED=true" "$(grep -c '^CNAO_ENABLED=true' "${CONF_P5}")" "1"
 
 exit "${fail}"

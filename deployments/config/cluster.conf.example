@@ -111,8 +111,11 @@ RDMA_ENABLED="${RDMA_ENABLED:-true}"                    # RDMA 共享设备插�
 T_HEAD_PPU_ENABLED="${T_HEAD_PPU_ENABLED:-true}"        # 平头哥真武 PPU 设备插件(默认启用, 2026-12-08 用户口径; --enable t_head_ppu; 见 4.8c)
 # ---- 虚拟机支持(默认关; OS 包由 OS 团队/手动包负责, installer 只做 K8s 前置) ----
 VM_SUPPORT_ENABLED="${VM_SUPPORT_ENABLED:-false}"
-CNAO_ENABLED="${CNAO_ENABLED:-${VM_SUPPORT_ENABLED}}"
-NMSTATE_ENABLED="${NMSTATE_ENABLED:-${VM_SUPPORT_ENABLED}}"
+# 子开关(可选覆盖, 留空=跟随 VM_SUPPORT_ENABLED): 显式 true/false 独立生效;
+#   CNAO_ENABLED=false 表示总开关开启但跳过 18_cnao(需外部已有 CNAO, 否则 vm_support 预检失败);
+#   单独 --enable cnao/nmstate 只持久化对应子开关, 不连带 vm_support。
+CNAO_ENABLED="${CNAO_ENABLED:-}"
+NMSTATE_ENABLED="${NMSTATE_ENABLED:-}"
 # 部署模式(offline|online) / 镜像前缀 / VM_HOSTS 等参数见 cluster.defaults.conf §4.5。
 # VM_HOSTS="worker01,worker02"        # 必填(hostname 或 IP); 默认拒绝 master
 # VM_HOST_BRIDGE="br0"                # 所有 VM 宿主必须同名网桥(NAD 是集群级)

@@ -635,11 +635,22 @@ _enable_persist() {   # <key,...>
             esac
         else
             case "${cur,,}" in
-                true|1|yes|on) ok "${tgl_var} 已是 true(${CLUSTER_CONF})"; continue ;;
+                true|1|yes|on)
+                    # 继承自总开关的 true 不算"已持久化": 显式落到 cluster.conf,
+                    # 避免之后关掉总开关时把已 --enable 的子组件一起带关。
+                    if ! cubestack_toggle_is_inherited "${tgl_var}"; then
+                        ok "${tgl_var} 已是 true(${CLUSTER_CONF})"; continue
+                    fi
+                    ;;
             esac
             tgl_val="true"
         fi
         export "${tgl_var}=${tgl_val}"   # 同步到当前环境(同一次调用内再 --enable 同一模块幂等跳过)
+        # 总开关/子开关联动(VM_SUPPORT_ENABLED → CNAO_ENABLED/NMSTATE_ENABLED):
+        # 被显式启用的开关不再跟随总开关; 其余仍跟随的子开关同步到最新总开关值,
+        # 保证 --enable vm_support 当次调度与重启后按 cluster.conf 加载的结果一致。
+        cubestack_toggle_mark_explicit "${tgl_var}"
+        cubestack_vm_reapply_inherited_toggles
         if [ "${_ENABLE_DRY_RUN:-0}" = "1" ]; then
             ok "预览(--list): ${nk} 将按 ${tgl_var}=${tgl_val} 部署(未写 cluster.conf)"
             continue

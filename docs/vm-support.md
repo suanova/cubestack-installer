@@ -28,7 +28,17 @@ VM_HOST_BRIDGE="br0"
 # VM_HOST_NET_OVERRIDES="worker01=ens3,<ip>/<prefix>,<gateway>"
 ```
 
-`CNAO_ENABLED` / `NMSTATE_ENABLED` 默认跟随总开关；`CNAO_VERSION` / `NMSTATE_VERSION` 由 `versions/base.yaml` 生成，默认 v0.103.0 / v0.87.0。
+`CNAO_ENABLED` / `NMSTATE_ENABLED` 是子开关：留空（或未设置）时跟随总开关 `VM_SUPPORT_ENABLED`，
+显式 `true`/`false` 时独立生效。三个模块各自只认自己的开关（`18_cnao.sh` → `CNAO_ENABLED`、
+`19_nmstate.sh` → `NMSTATE_ENABLED`、`20_vm_support.sh` → `VM_SUPPORT_ENABLED`），因此：
+
+- `VM_SUPPORT_ENABLED=true`（子开关留空）→ 部署 CNAO + nmstate + vm_support；
+- `VM_SUPPORT_ENABLED=true CNAO_ENABLED=false` → 跳过 CNAO（需外部已提供，否则 `vm_support` 预检失败）；
+- `--enable vm_support` 持久化 `VM_SUPPORT_ENABLED=true`，默认连带 CNAO + nmstate；
+- `--enable cnao` / `--enable nmstate` 只持久化对应子开关、只部署该组件，不会连带其余两个；
+- `verify_vm_support` 只在 `VM_SUPPORT_ENABLED=true` 时执行完整校验（单独组件启用不含 label/NNCP）。
+
+`CNAO_VERSION` / `NMSTATE_VERSION` 由 `versions/base.yaml` 生成，默认 v0.103.0 / v0.87.0。
 
 ## 3. 安装
 

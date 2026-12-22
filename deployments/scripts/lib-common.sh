@@ -1284,12 +1284,24 @@ load_config() {
         export "${_k}"
     done
     unset _pair _k _d _v
-    # VM 支持开关归一化(与 module_default_on 的 true/1/yes/on 一致): 调度器按
-    # true/1/yes/on 选中模块时, 模块内 `[ "$VAR" = true ]` 也必须成立; CNAO/NMSTATE
-    # 子开关缺省跟随 VM_SUPPORT_ENABLED 再统一归一化。
+    # VM 支持开关(2026-12-22 review 定案): 三个模块各管各的归一化开关 ——
+    #   18_cnao.sh→CNAO_ENABLED, 19_nmstate.sh→NMSTATE_ENABLED, 20_vm_support.sh→VM_SUPPORT_ENABLED;
+    #   VM_SUPPORT_ENABLED 是总开关, 同时是子开关的默认值来源: CNAO_ENABLED/NMSTATE_ENABLED
+    #   未显式配置(空/未设)时跟随总开关, 显式 true/false 独立生效。
+    #   CUBESTACK_VM_INHERITED_TOGGLES 记录"仍在跟随总开关"的子开关, 供 --enable 进程内
+    #   把 VM_SUPPORT_ENABLED 写成 true 后同步(cubestack_vm_reapply_inherited_toggles)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭)。
     _vm_sup="${VM_SUPPORT_ENABLED:-false}"
-    CNAO_ENABLED="${CNAO_ENABLED:-${_vm_sup}}"
-    NMSTATE_ENABLED="${NMSTATE_ENABLED:-${_vm_sup}}"
+    CUBESTACK_VM_INHERITED_TOGGLES=""
+    if [ -z "${CNAO_ENABLED:-}" ]; then
+        CNAO_ENABLED="${_vm_sup}"
+        CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES} CNAO_ENABLED"
+    fi
+    if [ -z "${NMSTATE_ENABLED:-}" ]; then
+        NMSTATE_ENABLED="${_vm_sup}"
+        CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES} NMSTATE_ENABLED"
+    fi
+    CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES# }"
     for _k in VM_SUPPORT_ENABLED CNAO_ENABLED NMSTATE_ENABLED; do
         _v="$(eval "printf '%s' \"\${${_k}:-false}\"")"
         _v="${_v//[[:space:]]/}"
@@ -1299,6 +1311,7 @@ load_config() {
         esac
         export "${_k}"
     done
+    export CUBESTACK_VM_INHERITED_TOGGLES
     unset _vm_sup _k _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
@@ -2798,6 +2811,46 @@ ceph_storage_hosts() {
         fi
     done
     return 0
+}
+
+# ---------------- VM 支持开关 master/sub 继承(--enable 进程内同步) ----------------
+# load_config 记录"未显式配置、跟随 VM_SUPPORT_ENABLED"的子开关(CUBESTACK_VM_INHERITED_TOGGLES)。
+# deploy-cluster --enable 在进程内持久化开关后调用下面两个 helper, 使本次 RUN_STEPS 的调度结果
+# 与重新加载 cluster.conf 一致:
+#   · cubestack_toggle_mark_explicit <VAR>: 被 --enable 显式写入的开关转为显式(不再跟随);
+#   · cubestack_vm_reapply_inherited_toggles: 其余仍跟随的子开关同步到当前总开关值。
+cubestack_toggle_mark_explicit() {   # <VAR>
+    local _var="${1:-}" _keep="" _v
+    [ -n "${_var}" ] || return 0
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        [ "${_v}" = "${_var}" ] || _keep="${_keep} ${_v}"
+    done
+    CUBESTACK_VM_INHERITED_TOGGLES="${_keep# }"
+    export CUBESTACK_VM_INHERITED_TOGGLES
+}
+
+cubestack_toggle_is_inherited() {   # <VAR> → 0=仍在跟随总开关
+    local _v
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        [ "${_v}" = "${1:-}" ] && return 0
+    done
+    return 1
+}
+
+cubestack_vm_reapply_inherited_toggles() {
+    local _v _keep="" _master="${VM_SUPPORT_ENABLED:-false}"
+    case "${_master,,}" in true|1|yes|on) _master="true" ;; *) _master="false" ;; esac
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        case "${_v}" in
+            CNAO_ENABLED|NMSTATE_ENABLED)
+                printf -v "${_v}" '%s' "${_master}"
+                export "${_v}"
+                _keep="${_keep} ${_v}"
+                ;;
+        esac
+    done
+    CUBESTACK_VM_INHERITED_TOGGLES="${_keep# }"
+    export CUBESTACK_VM_INHERITED_TOGGLES
 }
 
 # ---------------- VM 宿主选择(唯一实现) ----------------

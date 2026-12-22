@@ -5,16 +5,17 @@
 # PHASE: addon
 # DEFAULT: 0
 # REPEAT: 0
-# TOGGLE: VM_SUPPORT_ENABLED CNAO_ENABLED
+# TOGGLE: CNAO_ENABLED
 # UNINSTALL: 1
 # REQUIRES: multus k8s_deploy k8s_registry
 # 说明:
+#   · 只认自己的归一化开关 CNAO_ENABLED(缺省跟随总开关 VM_SUPPORT_ENABLED, 显式 false 可跳过)。
 #   · 默认模型 B: 复用 09_multus.sh 安装的 kube-multus-ds; CNAO CR 只写 linuxBridge。
 #     CNAO 不能同时启用 multus(会与独立 Multus 冲突)。
 #   · 本模块只做 Kubernetes 侧组件; OS 包(NetworkManager/KVM 模块)由 OS 团队/手动包负责。
 #   · 离线镜像: offline-files/cnao/*.tar; 版本 pin 见 versions/base.yaml。
 #   · 卸载: 删 NetworkAddonsConfig → operator → CRD; 不删 Multus/NAD。
-# 数据源: cluster.conf (VM_SUPPORT_ENABLED / CNAO_ENABLED / CNAO_* / REGISTRY_* / NODES)
+# 数据源: cluster.conf (CNAO_ENABLED / CNAO_* / REGISTRY_* / NODES)
 # 用法:   sudo ./deploy-cluster.sh --steps cnao
 # ============================================================
 set -euo pipefail
@@ -37,8 +38,8 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     exit 0
 fi
 
-[ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || [ "${CNAO_ENABLED:-false}" = "true" ] || {
-    say "VM_SUPPORT_ENABLED/CNAO_ENABLED 均非 true, 跳过 CNAO"; exit 0; }
+[ "${CNAO_ENABLED:-false}" = "true" ] || {
+    say "CNAO_ENABLED=false, 跳过 CNAO"; exit 0; }
 
 init_remote_kubectl || exit 1
 REG_IP="${REGISTRY_IP:-$(first_master_ip)}"

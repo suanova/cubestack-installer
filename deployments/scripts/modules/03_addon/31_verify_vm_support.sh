@@ -7,23 +7,20 @@
 # REPEAT: 1
 # REQUIRES: vm_support cnao nmstate
 # 说明:
-#   · 以实际部署为门禁: CNAO/NMState 不存在且开关关 → skip。
+#   · 完整 VM 支持端到端验证以总开关 VM_SUPPORT_ENABLED 为门禁: 总开关关 → skip
+#     (单独启用 CNAO_ENABLED/NMSTATE_ENABLED 不含 vm_support 的 label/NNCP, 无法完整验证)。
 #   · 只创建 dummy+linux-bridge 测试 NNCP, 不碰真实 uplink。
 #   · OS 包(NetworkManager/KVM)只检查, 不安装。
 # ============================================================
 set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
+
+[ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || {
+    say "VM_SUPPORT_ENABLED=false, 跳过 verify_vm_support"; exit 0; }
 init_remote_kubectl || exit 1
 
-if ! SSH "${K}" get networkaddonsconfig cluster >/dev/null 2>&1 \
-   && ! SSH "${K}" get nmstate nmstate >/dev/null 2>&1 \
-   && [ "${VM_SUPPORT_ENABLED:-false}" != "true" ]; then
-    say "CNAO/nmstate 未部署且 VM_SUPPORT_ENABLED!=true, 跳过 verify_vm_support"
-    exit 0
-fi
-
-if ! _hosts_out="$(VM_SUPPORT_ENABLED=true vm_hosts_resolve)"; then exit 1; fi
+if ! _hosts_out="$(vm_hosts_resolve)"; then exit 1; fi
 HOSTS=()
 if [ -n "${_hosts_out}" ]; then mapfile -t HOSTS <<< "${_hosts_out}"; fi
 [ "${#HOSTS[@]}" -gt 0 ] || { err "VM_HOSTS 未选出节点"; exit 1; }

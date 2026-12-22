@@ -5,15 +5,16 @@
 # PHASE: addon
 # DEFAULT: 0
 # REPEAT: 0
-# TOGGLE: VM_SUPPORT_ENABLED NMSTATE_ENABLED
+# TOGGLE: NMSTATE_ENABLED
 # UNINSTALL: 1
 # REQUIRES: k8s_deploy k8s_registry
 # 说明:
+#   · 只认自己的归一化开关 NMSTATE_ENABLED(缺省跟随总开关 VM_SUPPORT_ENABLED, 显式 false 可跳过)。
 #   · 本模块只装 operator/CRD/CR; handler 由 NMState CR 拉起，等待由后续 VM 宿主/NNCP PR
 #     在装好 NetworkManager/打好 label 后完成。
 #   · OS 包(NetworkManager)由 OS 团队/手动包负责；本模块不安装宿主包。
 #   · 离线镜像: offline-files/nmstate/*.tar; 版本 pin 见 versions/base.yaml。
-# 数据源: cluster.conf (VM_SUPPORT_ENABLED / NMSTATE_ENABLED / NMSTATE_VERSION / VM_HOST_LABEL_*)
+# 数据源: cluster.conf (NMSTATE_ENABLED / NMSTATE_VERSION / VM_HOST_LABEL_*)
 # 用法:   sudo ./deploy-cluster.sh --steps nmstate
 # ============================================================
 set -euo pipefail
@@ -38,8 +39,8 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     exit 0
 fi
 
-[ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || [ "${NMSTATE_ENABLED:-false}" = "true" ] || {
-    say "VM_SUPPORT_ENABLED/NMSTATE_ENABLED 均非 true, 跳过 nmstate"; exit 0; }
+[ "${NMSTATE_ENABLED:-false}" = "true" ] || {
+    say "NMSTATE_ENABLED=false, 跳过 nmstate"; exit 0; }
 
 init_remote_kubectl || exit 1
 REG_IP="${REGISTRY_IP:-$(first_master_ip)}"
