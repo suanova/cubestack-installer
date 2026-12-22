@@ -603,6 +603,10 @@ cmd_download() {
         log "容器运行时: ${runtime}"
     fi
 
+    # 刷新 offline.yml(安装树默认模板里的缓存路径是静态值; download 同样以本次 LOCAL_REPO_DIR 为准)
+    OFFLINE_VARS="${INVENTORY_DIR}/group_vars/all/offline.yml"
+    write_offline_vars "${OFFLINE_VARS}"
+
     build_extra_vars
 
     log "[1/4] 生成离线资源清单..."
@@ -2072,10 +2076,11 @@ print("%s|%s|%s" % (
     return 0
 }
 
-# 生成/刷新 offline.yml(install 与 scale 共用; 每次无条件覆盖, 绝不复用可能过期的旧文件)。
-# 背景(2026-12-21 实机): 仓库曾跟踪一份写死 /home/supperadm/... 的 offline.yml 并被打进 CLI 镜像;
-#   cmd_scale 只在文件不存在时才生成 → scale 沿用错误 download_cache_dir → kubespray 本地缓存
-#   命中失败, get_url 转而从 GitHub 慢速下载 crictl(挂起 15min+), 违反离线部署约束。
+# 生成/刷新 offline.yml(download/install/scale 共用; 每次无条件覆盖, 绝不复用可能过期的旧文件)。
+# 背景(2026-12-21 实机): inventory 内 offline.yml 是随 kubespray 安装树分发的默认模板
+#   (其中的缓存路径是静态默认值); cmd_scale 曾只在文件不存在时才生成 → 沿用模板/镜像里的
+#   旧 download_cache_dir → kubespray 本地缓存命中失败, get_url 转而从 GitHub 慢速下载
+#   crictl(挂起 15min+), 违反离线部署约束。
 # 要点:
 #   · download_cache_dir/local_release_dir 永远指向本次 LOCAL_REPO_DIR(版本目录);
 #   · download_keep_remote_cache: true 防止 download role 删除本地缓存(install/scale 都要)。

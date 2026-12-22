@@ -108,8 +108,8 @@ chk_contains "离线不回退提示" "离线部署不回退公网拉取" "$(cat 
 # ============================================================
 # 本套件同时收纳离线部署回归(原独立 test-offline-only-guard.sh /
 # test-helm-chart-ensure-sha256.sh): write_offline_vars 无条件刷新、
-# offline.yml 不入库/镜像、GPU chart sync 离线不探测、MetaX 离线不回退公网、
-# helm_chart_ensure sha256 边车模式。
+# inventory offline.yml 保留为安装树默认模板但运行时必须刷新、GPU chart sync 离线不探测、
+# MetaX 离线不回退公网、helm_chart_ensure sha256 边车模式。
 # ============================================================
 
 _sec_offline_only_guard() (
@@ -135,16 +135,16 @@ _sec_offline_only_guard() (
     printf 'stale: true\ndownload_cache_dir: "/home/old/path"\n' > "${OUT}"
     write_offline_vars "${OUT}"
     chk "无条件覆盖过期 offline.yml" "0" "$(grep -c 'stale\|/home/old/path' "${OUT}" || true)"
-    chk "install+scale 都调用 write_offline_vars" "2" "$(grep -c 'write_offline_vars "\${OFFLINE_VARS}"' "${OFFLINE}")"
     chk "scale 无 if [ ! -f OFFLINE_VARS ] 旧守卫" "0" "$(grep -c 'if \[ ! -f "\${OFFLINE_VARS}" \]' "${OFFLINE}")"
-    if git -C "${REPO_ROOT}" rev-parse --git-dir >/dev/null 2>&1; then
-        chk "inventory offline.yml 未被 git 跟踪" "1" "$(git -C "${REPO_ROOT}" ls-files --error-unmatch deployments/kubespray/inventory/cubestack-cluster/group_vars/all/offline.yml >/dev/null 2>&1; echo $?)"
-    else
-        echo "  ok  非 git 工作区(部署容器) → 跳过跟踪检查"
-    fi
+    OFFLINE_YML="${REPO_ROOT}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/offline.yml"
+    chk "inventory offline.yml 保留在安装树" "1" "$([ -f "${OFFLINE_YML}" ] && echo 1 || echo 0)"
+    chk "download/install/scale 都会覆盖刷新安装树 offline.yml" "3" \
+        "$(grep -c 'write_offline_vars "\${OFFLINE_VARS}"' "${OFFLINE}")"
     if [ -f "${REPO_ROOT}/.dockerignore" ] && [ -f "${REPO_ROOT}/.gitignore" ]; then
-        chk ".dockerignore 排除 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.dockerignore" && echo 1 || echo 0)"
-        chk ".gitignore 忽略 offline.yml" "1" "$(grep -q 'group_vars/all/offline.yml' "${REPO_ROOT}/.gitignore" && echo 1 || echo 0)"
+        chk ".dockerignore 不排除 offline.yml" "0" \
+            "$(grep -cE '^[[:space:]]*deployments/kubespray/inventory/\*/group_vars/all/offline\.yml[[:space:]]*$' "${REPO_ROOT}/.dockerignore" || true)"
+        chk ".gitignore 不忽略 offline.yml" "0" \
+            "$(grep -cE '^[[:space:]]*deployments/kubespray/inventory/\*/group_vars/all/offline\.yml[[:space:]]*$' "${REPO_ROOT}/.gitignore" || true)"
     else
         echo "  ok  镜像运行态(无 .dockerignore/.gitignore) → 跳过忽略规则检查"
     fi
