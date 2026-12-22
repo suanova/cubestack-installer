@@ -95,7 +95,9 @@ bash deployments/scripts/tools/k8s/vm-host-nncp.sh --cleanup-stale --yes
 自动回滚语义：`NNCP apply` 失败（含 SSH 瞬断但 API 已接受对象）、NNCP 未 `Available` 或健康检查/DNS
 校验失败时，工具会删除 NNCP 并立即执行节点侧回滚；只有 **NNCP 确认删除且节点回滚成功** 后才解除
 看门狗定时器（残留 NNCP 会在 API 恢复后重新迁移网络）。删除或回滚未确认时保留看门狗、清除
-`rollback-applied` 使超时兜底能真正重跑，并报错提示恢复后清理残留 NNCP；手动 `--rollback` 同样
+`rollback-applied`，若看门狗仍在倒计时则超时后可再执行一次回滚；**看门狗是一次性定时器，可能
+已触发/过期且不会自动续期**，此时恢复为手工操作：先清理残留 NNCP（`kubectl delete nncp <name>`），
+再执行 `vm-host-nncp.sh --rollback --nodes <node> --yes`。手动 `--rollback` 同样
 要求 NNCP 删除确认，删除失败时不执行节点恢复。回滚脚本会清掉备份后新增的 `/etc/netplan` 与 NM
 连接文件再拷回备份；`rollback-applied` 标记在 `netplan generate` 与 `netplan apply` 都成功后写入，
 迟到的定时器据此跳过、不会重复覆盖现场。

@@ -608,7 +608,8 @@ delete_nncp_confirmed() { # <nncp-name> [attempts]
 }
 
 # 清除节点上的 rollback-applied 标记: 回滚未完整完成(如 NNCP 删除失败)时,
-# 必须让看门狗超时后能真正重跑回滚, 而不是被幂等标记直接跳过。
+# 若看门狗仍在倒计时要让它真正重跑回滚, 而不是被幂等标记跳过
+# (看门狗是一次性定时器, 已触发/过期后不会自动续期, 只能手工恢复)。
 clear_rollback_marker() { # <ip> <user> <ts>
     local ip="$1" user="$2" ts="$3"
     ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${user}@${ip}" \
@@ -618,10 +619,10 @@ clear_rollback_marker() { # <ip> <user> <ts>
 # 失败回退统一路径(apply 失败与后续 Available/DNS 健康检查失败共用):
 #   删除 NNCP → 节点侧直接回滚 → 解除看门狗定时器。
 #   只有 NNCP 确认删除且节点回滚都成功才算完成(才能 disarm 看门狗): 残留 NNCP 是期望状态,
-#   API 恢复后 nmstate 会把网桥/默认路由重新迁移走。未完成时保留看门狗并清除 rollback-applied
-#   使超时回退能真正重跑, 同时报错要求清理残留 NNCP。
-rollback_after_failure() { # <nncp-name> <ip> <user> <ts>
-    local name="$1" ip="$2" user="$3" ts="$4" i del_ok=0 rb_ok=0
+#   API 恢复后 nmstate 会把网桥/默认路由重新迁移走。未完成时保留看门狗并清除 rollback-applied;
+#   看门狗是一次性定时器(可能已触发/过期, 不会自动续期), 失败消息给出超时后的手工恢复步骤。
+rollback_after_failure() { # <nncp-name> <node> <ip> <user> <ts>
+    local name="$1" node="$2" ip="$3" user="$4" ts="$5" i del_ok=0 rb_ok=0
     if delete_nncp_confirmed "${name}" 3; then del_ok=1; fi
     for i in 1 2 3; do
         if ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${user}@${ip}" \
@@ -637,14 +638,19 @@ rollback_after_failure() { # <nncp-name> <ip> <user> <ts>
     fi
     if [ "${rb_ok}" != "1" ] || [ "${del_ok}" != "1" ]; then
         if ! clear_rollback_marker "${ip}" "${user}" "${ts}"; then
-            warn "  ${name}: 清除 rollback-applied 标记失败; 看门狗可能无法重跑, 请检查节点 ${ip}"
+            warn "  ${name}: 清除 rollback-applied 标记失败; 看门狗若仍在倒计时可能跳过重跑, 请检查节点 ${ip}"
         fi
         if [ "${del_ok}" != "1" ]; then
-            err "  ${name}: 删除 NNCP 失败(已重试); 保留看门狗定时器并清除 rollback-applied 以便重跑回滚"
+            err "  ${name}: 删除 NNCP 失败(已重试); 保留看门狗定时器并清除 rollback-applied"
             err "  残留 NNCP ${name} 会在 API 恢复后重新应用网络迁移; 请恢复后执行: kubectl delete nncp ${name}"
+            err "  看门狗为一次性定时器(可能已触发/过期, 不会自动续期); 若节点仍未恢复请手工执行:"
+            err "    bash tools/k8s/vm-host-nncp.sh --rollback --nodes ${node} --yes"
         fi
         if [ "${rb_ok}" != "1" ]; then
-            err "  ${name}: 节点侧直接回滚失败; 保留看门狗定时器兜底(超时后自动回滚)"
+            err "  ${name}: 节点侧直接回滚失败; 看门狗定时器未解除(仍在倒计时则超时后触发一次)"
+            err "  看门狗为一次性定时器(可能已触发/过期, 不会自动续期); 若节点仍未恢复请手工执行:"
+            err "    bash tools/k8s/vm-host-nncp.sh --rollback --nodes ${node} --yes"
+            err "  (若手动 --rollback 报 NNCP 删除失败, 先清理: kubectl delete nncp ${name})"
         fi
         return 1
     fi
@@ -691,7 +697,7 @@ do_apply() {
         # 否则定时器会在超时后无人值守地再次回滚节点网络。
         if ! SSH "${K} apply -f -" < "${yaml}" >/dev/null; then
             err "${node}: NNCP apply 失败, 删除 NNCP 并回滚节点网络"
-            rollback_after_failure "${name}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
+            rollback_after_failure "${name}" "${node}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
             return 1
         fi
         if wait_available "${name}" "${node}" \
@@ -700,7 +706,7 @@ do_apply() {
             ok "${node}: NNCP Available, 节点健康检查通过"
         else
             err "${node}: 应用失败或看门狗已触发, 执行节点侧回滚"
-            rollback_after_failure "${name}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
+            rollback_after_failure "${name}" "${node}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
             return 1
         fi
     done

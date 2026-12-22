@@ -28,6 +28,7 @@ case "$*" in
     cat >/dev/null 2>&1 || true
     exit 0 ;;
   *"cubestack-vmhost-rollback"*)
+    [ "${FAKE_ROLLBACK_FAIL:-0}" = "1" ] && exit 1
     exit 0 ;;
   *)
     # 探测分支才从 stdin 读取远端片段; get nodes 不能读(可能等到真正的 EOF 才返回)
@@ -329,11 +330,29 @@ else
     echo "  ok  delete 失败后未解除看门狗"
 fi
 chk_contains "delete 失败: 报错含残留 NNCP 清理指引" "kubectl delete nncp br0-w1" "$(cat "${TMP}/apply-delete-fail.out")"
+chk_contains "delete 失败: 报错含手工恢复步骤" "--rollback --nodes w1 --yes" "$(cat "${TMP}/apply-delete-fail.out")"
+chk_contains "delete 失败: 说明看门狗一次性不会自动续期" "不会自动续期" "$(cat "${TMP}/apply-delete-fail.out")"
 _del_count="$(grep -c 'delete nncp br0-w1' "${dlog}" || true)"
 if [ "${_del_count:-0}" -ge 6 ]; then
     echo "  ok  delete 失败双阶段重试(${_del_count} 次尝试)"
 else
     echo "  FAIL delete 重试次数不足(${_del_count:-0}, 期望 ≥6)"; fail=1
+fi
+
+# ---- 直接回滚失败: 提示看门狗可能已过期, 给出手工 --rollback 步骤 ----
+rlog="${TMP}/apply-rollback-fail.log"; : > "${rlog}"
+FAKE_LOG="${rlog}" FAKE_APPLY_FAIL=1 FAKE_ROLLBACK_FAIL=1 CUBESTACK_ASSUME_YES=1 PATH="${TMP}/bin:${PATH}" \
+    CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --apply --nodes w1 >"${TMP}/apply-rollback-fail.out" 2>&1
+rc=$?
+chk "回滚失败场景退出非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "回滚失败: 报错含手工恢复步骤" "--rollback --nodes w1 --yes" "$(cat "${TMP}/apply-rollback-fail.out")"
+chk_contains "回滚失败: 说明看门狗一次性不会自动续期" "不会自动续期" "$(cat "${TMP}/apply-rollback-fail.out")"
+chk_contains "回滚失败: 提示 NNCP 清理顺序" "kubectl delete nncp br0-w1" "$(cat "${TMP}/apply-rollback-fail.out")"
+if grep -q 'sudo -n bash -s$' "${rlog}"; then
+    echo "  FAIL 回滚失败后仍解除了看门狗(应保持 armed)"; fail=1
+else
+    echo "  ok  回滚失败后未解除看门狗"
 fi
 
 # ---- 手动 --rollback: NNCP 删除失败必须失败退出且不恢复节点(残留 NNCP 会重新迁移) ----
