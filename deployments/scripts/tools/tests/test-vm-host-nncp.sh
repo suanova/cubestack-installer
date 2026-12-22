@@ -19,6 +19,7 @@ case "$*" in
     [ "${FAKE_APPLY_FAIL:-0}" = "1" ] && exit 1
     exit 0 ;;
   *"delete nncp"*)
+    [ "${FAKE_DELETE_FAIL:-0}" = "1" ] && exit 1
     exit 0 ;;
   *"sudo -n bash -s --"*)
     cat >/dev/null 2>&1 || true
@@ -311,6 +312,42 @@ if [ -n "${_del_ln}" ] && [ -n "${_rb_ln}" ] && [ -n "${_dis_ln}" ] \
     echo "  ok  apply 失败路径顺序: 删除 NNCP → 节点回滚 → 解除看门狗"
 else
     echo "  FAIL apply 失败路径顺序异常(del=${_del_ln:-?} rb=${_rb_ln:-?} disarm=${_dis_ln:-?})"; fail=1
+fi
+
+# ---- delete 失败 + 直接回滚成功: 不得 disarm 看门狗, 需清 marker 让兜底可重跑, 报错留清理指引 ----
+dlog="${TMP}/apply-delete-fail.log"; : > "${dlog}"
+FAKE_LOG="${dlog}" FAKE_APPLY_FAIL=1 FAKE_DELETE_FAIL=1 CUBESTACK_ASSUME_YES=1 PATH="${TMP}/bin:${PATH}" \
+    CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --apply --nodes w1 >"${TMP}/apply-delete-fail.out" 2>&1
+rc=$?
+chk "delete 失败场景退出非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "delete 失败: 直接回滚仍执行" "cubestack-vmhost-rollback '20260101000000'" "$(cat "${dlog}")"
+chk_contains "delete 失败: 清除 rollback-applied 让看门狗可重跑" "rm -f -- '/var/lib/cubestack/vm-host-backup/20260101000000/rollback-applied'" "$(cat "${dlog}")"
+if grep -q 'sudo -n bash -s$' "${dlog}"; then
+    echo "  FAIL delete 失败后仍解除了看门狗(应保持 armed)"; fail=1
+else
+    echo "  ok  delete 失败后未解除看门狗"
+fi
+chk_contains "delete 失败: 报错含残留 NNCP 清理指引" "kubectl delete nncp br0-w1" "$(cat "${TMP}/apply-delete-fail.out")"
+_del_count="$(grep -c 'delete nncp br0-w1' "${dlog}" || true)"
+if [ "${_del_count:-0}" -ge 6 ]; then
+    echo "  ok  delete 失败双阶段重试(${_del_count} 次尝试)"
+else
+    echo "  FAIL delete 重试次数不足(${_del_count:-0}, 期望 ≥6)"; fail=1
+fi
+
+# ---- 手动 --rollback: NNCP 删除失败必须失败退出且不恢复节点(残留 NNCP 会重新迁移) ----
+mlog="${TMP}/manual-rollback-delete-fail.log"; : > "${mlog}"
+FAKE_LOG="${mlog}" FAKE_DELETE_FAIL=1 PATH="${TMP}/bin:${PATH}" \
+    CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --rollback --nodes w1 --yes >"${TMP}/manual-rollback-delete-fail.out" 2>&1
+rc=$?
+chk "手动 --rollback: NNCP 删除失败退出非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "手动 --rollback: 报错含清理指引" "kubectl delete nncp br0-w1" "$(cat "${TMP}/manual-rollback-delete-fail.out")"
+if grep -q 'cubestack-vmhost-rollback' "${mlog}"; then
+    echo "  FAIL 手动 --rollback 在 NNCP 删除失败后仍执行了节点恢复"; fail=1
+else
+    echo "  ok  手动 --rollback NNCP 删除失败时不执行节点恢复"
 fi
 
 # ---- 回滚脚本行为回归: netplan generate/apply 失败传播 + marker + 对称恢复 ----

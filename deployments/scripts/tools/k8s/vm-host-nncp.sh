@@ -595,20 +595,34 @@ exit 0
 REMOTE
 }
 
+# 删除 NNCP(有界重试); 返回 0 仅表示已确认删除(或本就不存在 --ignore-not-found=true)。
+delete_nncp_confirmed() { # <nncp-name> [attempts]
+    local name="$1" attempts="${2:-3}" i
+    for i in $(seq 1 "${attempts}"); do
+        if SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1; then
+            return 0
+        fi
+        [ "${i}" -lt "${attempts}" ] && sleep 2
+    done
+    return 1
+}
+
+# 清除节点上的 rollback-applied 标记: 回滚未完整完成(如 NNCP 删除失败)时,
+# 必须让看门狗超时后能真正重跑回滚, 而不是被幂等标记直接跳过。
+clear_rollback_marker() { # <ip> <user> <ts>
+    local ip="$1" user="$2" ts="$3"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${user}@${ip}" \
+        "sudo -n rm -f -- '${VM_HOST_BACKUP_DIR}/${ts}/rollback-applied'" </dev/null >/dev/null 2>&1
+}
+
 # 失败回退统一路径(apply 失败与后续 Available/DNS 健康检查失败共用):
 #   删除 NNCP → 节点侧直接回滚 → 解除看门狗定时器。
-#   SSH/API 瞬时失败均做有界重试; 直接回滚失败时保留看门狗作为兜底(超时后执行同一回滚脚本,
-#   且回滚脚本按 rollback-applied 幂等跳过)。
+#   只有 NNCP 确认删除且节点回滚都成功才算完成(才能 disarm 看门狗): 残留 NNCP 是期望状态,
+#   API 恢复后 nmstate 会把网桥/默认路由重新迁移走。未完成时保留看门狗并清除 rollback-applied
+#   使超时回退能真正重跑, 同时报错要求清理残留 NNCP。
 rollback_after_failure() { # <nncp-name> <ip> <user> <ts>
     local name="$1" ip="$2" user="$3" ts="$4" i del_ok=0 rb_ok=0
-    for i in 1 2 3; do
-        if SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1; then
-            del_ok=1
-            break
-        fi
-        [ "${i}" -lt 3 ] && sleep 2
-    done
-    [ "${del_ok}" = "1" ] || warn "  ${name}: 删除 NNCP 失败(重试 3 次; 恢复后请检查/清理残留 NNCP)"
+    if delete_nncp_confirmed "${name}" 3; then del_ok=1; fi
     for i in 1 2 3; do
         if ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${user}@${ip}" \
             "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null >/dev/null 2>&1; then
@@ -617,15 +631,28 @@ rollback_after_failure() { # <nncp-name> <ip> <user> <ts>
         fi
         [ "${i}" -lt 3 ] && sleep 2
     done
-    if [ "${rb_ok}" != "1" ]; then
-        warn "  ${name}: 节点侧直接回滚失败; 保留看门狗定时器兜底(超时后自动回滚)"
-        return 0
+    # 节点回滚可能恢复 API/网络路径; 若首次删除未确认, 回滚后再确认一次
+    if [ "${del_ok}" != "1" ] && delete_nncp_confirmed "${name}" 3; then
+        del_ok=1
+    fi
+    if [ "${rb_ok}" != "1" ] || [ "${del_ok}" != "1" ]; then
+        if ! clear_rollback_marker "${ip}" "${user}" "${ts}"; then
+            warn "  ${name}: 清除 rollback-applied 标记失败; 看门狗可能无法重跑, 请检查节点 ${ip}"
+        fi
+        if [ "${del_ok}" != "1" ]; then
+            err "  ${name}: 删除 NNCP 失败(已重试); 保留看门狗定时器并清除 rollback-applied 以便重跑回滚"
+            err "  残留 NNCP ${name} 会在 API 恢复后重新应用网络迁移; 请恢复后执行: kubectl delete nncp ${name}"
+        fi
+        if [ "${rb_ok}" != "1" ]; then
+            err "  ${name}: 节点侧直接回滚失败; 保留看门狗定时器兜底(超时后自动回滚)"
+        fi
+        return 1
     fi
     for i in 1 2 3; do
         disarm_watchdog "${ip}" "${user}" >/dev/null 2>&1 && return 0
         [ "${i}" -lt 3 ] && sleep 2
     done
-    warn "  ${name}: 看门狗定时器解除未确认(回滚已成功; rollback-applied 会阻止重复执行)"
+    warn "  ${name}: 看门狗定时器解除未确认(回滚与 NNCP 删除均已完成; rollback-applied 会阻止重复执行)"
     return 0
 }
 
@@ -686,7 +713,12 @@ do_rollback() {
     confirm_yes_no "将删除 NNCP 并用最近备份恢复网络; 这是第二次断网操作" 0 || return 1
     for i in "${!NODE_NAMES[@]}"; do
         node="${NODE_NAMES[$i]}"
-        SSH "${K}" delete nncp "$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}")" --ignore-not-found=true >/dev/null 2>&1 || true
+        name="$(vm_host_nncp_name "${node}" "${BRIDGE_NAME}")"
+        if ! delete_nncp_confirmed "${name}" 3; then
+            err "${node}: 删除 NNCP ${name} 失败; 未执行节点侧恢复(残留 NNCP 会在 API 恢复后重新迁移网络)"
+            err "  API 恢复后重试 --rollback, 或手工清理: kubectl delete nncp ${name}"
+            return 1
+        fi
         ts="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$i]}@${HOST_IPS[$i]}" \
             "sudo -n sh -c 'ls -1dt ${VM_HOST_BACKUP_DIR}/* 2>/dev/null | head -1 | xargs -r basename'" </dev/null || true)"
         [ -n "${ts}" ] || { warn "${node}: 无备份目录, 跳过节点侧恢复"; continue; }
