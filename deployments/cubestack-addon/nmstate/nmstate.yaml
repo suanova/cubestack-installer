@@ -4417,6 +4417,10 @@ spec:
         name: kubernetes-nmstate-operator
     spec:
       serviceAccountName: nmstate-operator
+      # 默认将 operator(非 DaemonSet)钉到 master 节点; handler DaemonSet 由 NMState CR
+      # 的 nodeSelector 限定到 VM 宿主。
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
       tolerations:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
@@ -4424,14 +4428,9 @@ spec:
         - key: node-role.kubernetes.io/master
           operator: Exists
           effect: NoSchedule
-      affinity:
-        nodeAffinity:
-          preferredDuringSchedulingIgnoredDuringExecution:
-          - weight: 10
-            preference:
-              matchExpressions:
-              - key: node-role.kubernetes.io/control-plane
-                operator: Exists
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
       priorityClassName: system-cluster-critical
       securityContext:
         runAsNonRoot: true

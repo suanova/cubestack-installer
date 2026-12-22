@@ -153,6 +153,22 @@ metadata:
   name: cluster
 spec:
   linuxBridge: {}
+  # 非 DaemonSet 的 CNAO 基础设施组件默认钉到 master; 不设 workloads, 让
+  # bridge-marker 等 DaemonSet 保持默认全节点调度。
+  placementConfiguration:
+    infra:
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/master
+          operator: Exists
+          effect: NoSchedule
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
 EOF
 
 say "[4/4] 等待 NetworkAddonsConfig Available ..."

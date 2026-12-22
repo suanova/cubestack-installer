@@ -24,6 +24,33 @@ chk_contains "module offline dir nmstate" "offline-files/nmstate" "$(cat "${MOD}
 chk_contains "base nmstate offline dir" "dest: offline-files/nmstate" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "group" "vm-host-net:" "$(cat "${REPO_ROOT}/versions/groups.yaml")"
 
+# nmstate operator Deployment(非 DaemonSet)默认钉到 master; NMState CR 的
+# infraNodeSelector/infraTolerations 让 webhook/metrics/console-plugin Deployment 同样落
+# master, 同时 handler DaemonSet 的 nodeSelector 仍指向 VM 宿主标签。
+if python3 - "${MAN}" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)]
+deps = [d for d in docs
+        if d.get("kind") == "Deployment"
+        and d.get("metadata", {}).get("name") == "nmstate-operator"]
+assert len(deps) == 1, f"expected 1 nmstate operator Deployment, got {len(deps)}"
+ps = deps[0]["spec"]["template"]["spec"]
+assert ps.get("nodeSelector") == {"node-role.kubernetes.io/control-plane": ""}, (
+    f"unexpected nodeSelector: {ps.get('nodeSelector')}")
+tols = ps.get("tolerations") or []
+for key in ("node-role.kubernetes.io/control-plane",
+            "node-role.kubernetes.io/master",
+            "node.kubernetes.io/unschedulable"):
+    assert any(t.get("key") == key and t.get("operator") == "Exists"
+               and t.get("effect") == "NoSchedule" for t in tols), f"missing toleration {key}"
+PY
+then echo "  ok  nmstate operator Deployment 默认 master placement"; else echo "  FAIL nmstate operator Deployment 未按 master placement"; fail=1; fi
+chk_contains "NMState CR infraNodeSelector" "infraNodeSelector:" "$(cat "${MOD}")"
+chk_contains "NMState CR infra control-plane selector" 'node-role.kubernetes.io/control-plane: ""' "$(cat "${MOD}")"
+chk_contains "NMState CR infraTolerations" "infraTolerations:" "$(cat "${MOD}")"
+chk_contains "NMState CR infra unschedulable toleration" "node.kubernetes.io/unschedulable" "$(cat "${MOD}")"
+chk_contains "NMState CR handler nodeSelector kept" 'VM_HOST_LABEL_KEY:-cubestack.io/vm-host' "$(cat "${MOD}")"
+
 CONF="${TMP}/cluster.conf"
 cat > "${CONF}" <<'EOF'
 NODES=("master,m1,192.0.2.1,root,-")

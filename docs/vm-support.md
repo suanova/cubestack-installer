@@ -104,6 +104,7 @@ bash deployments/scripts/tools/k8s/vm-host-nncp.sh --cleanup-stale --yes
 
 ## 6. 注意
 
+- 调度约定：CNAO/nmstate 的非 DaemonSet 组件默认钉到 master（`node-role.kubernetes.io/control-plane` nodeSelector + tolerations）—— 包括 CNAO operator Deployment / `placementConfiguration.infra`、nmstate operator Deployment 以及 NMState CR 的 `infraNodeSelector`/`infraTolerations`（webhook/metrics/console-plugin）；`bridge-marker`、`cni-default-plugins` 与 `nmstate-handler` 等 DaemonSet 保持节点级调度（handler 仍只落带 `cubestack.io/vm-host=true` 的 VM 宿主）。
 - CNAO 与 Multus 只能有一个 owner；本实现使用模型 B(复用 `09_multus.sh`)。
 - per-VM `cnv-bridge` NAD/IPAM 由平台控制器(如 `cubestack-ipam`)创建，installer 不覆盖。
 - 应用 NNCP 是节点主网络迁移：会短暂断网，必须维护窗口 + 一次一台 + 看门狗。

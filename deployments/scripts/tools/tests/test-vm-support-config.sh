@@ -84,6 +84,34 @@ chk_contains "base CNAO pin" "cluster-network-addons-operator" "$(cat "${REPO_RO
 chk_contains "base bridge marker pin" "bridge-marker" "$(cat "${REPO_ROOT}/versions/base.yaml")"
 chk_contains "module offline dir cnao" "offline-files/cnao" "$(cat "${CNAO_MOD}" 2>/dev/null)"
 chk_contains "base CNAO offline dir" "dest: offline-files/cnao" "$(cat "${REPO_ROOT}/versions/base.yaml")"
+# CNAO operator 是 Deployment(非 DaemonSet): 默认钉到 master; bridge-marker 等
+# DaemonSet 由 CR placementConfiguration.workloads 保持默认全节点调度(不设置)。
+if python3 - "${CNAO_MAN}" <<'PY'
+import sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict)]
+deps = [d for d in docs
+        if d.get("kind") == "Deployment"
+        and d.get("metadata", {}).get("name") == "cluster-network-addons-operator"]
+assert len(deps) == 1, f"expected 1 CNAO operator Deployment, got {len(deps)}"
+ps = deps[0]["spec"]["template"]["spec"]
+assert ps.get("nodeSelector") == {"node-role.kubernetes.io/control-plane": ""}, (
+    f"unexpected nodeSelector: {ps.get('nodeSelector')}")
+tols = ps.get("tolerations") or []
+for key in ("node-role.kubernetes.io/control-plane",
+            "node-role.kubernetes.io/master",
+            "node.kubernetes.io/unschedulable"):
+    assert any(t.get("key") == key and t.get("operator") == "Exists"
+               and t.get("effect") == "NoSchedule" for t in tols), f"missing toleration {key}"
+PY
+then echo "  ok  CNAO operator Deployment 默认 master placement"; else echo "  FAIL CNAO operator Deployment 未按 master placement"; fail=1; fi
+chk_contains "CNAO CR infra placement" "placementConfiguration:" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "CNAO CR infra nodeSelector" 'node-role.kubernetes.io/control-plane: ""' "$(cat "${CNAO_MOD}" 2>/dev/null)"
+chk_contains "CNAO CR infra tolerations" "node.kubernetes.io/unschedulable" "$(cat "${CNAO_MOD}" 2>/dev/null)"
+if grep -q 'workloads:' "${CNAO_MOD}"; then
+    echo "  FAIL CNAO CR 不应设置 placementConfiguration.workloads(会限制 DaemonSet 仅 master)"; fail=1
+else
+    echo "  ok  CNAO CR 未设置 workloads(DaemonSet 保持全节点)"
+fi
 
 echo "== ⑤ 命名规范(接口名/NNCP 名) =="
 name_eval() {

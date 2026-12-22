@@ -127,8 +127,22 @@ kind: NMState
 metadata:
   name: nmstate
 spec:
+  # handler DaemonSet 仍按 VM 宿主标签调度
   nodeSelector:
     ${VM_HOST_LABEL_KEY:-cubestack.io/vm-host}: "${VM_HOST_LABEL_VALUE:-true}"
+  # 非 DaemonSet 的 nmstate 组件(webhook/metrics/console-plugin)默认钉到 master
+  infraNodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  infraTolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+    - key: node.kubernetes.io/unschedulable
+      operator: Exists
+      effect: NoSchedule
 EOF
 
 say "[4/4] nmstate operator 已就绪; handler 等待后续 VM 宿主/NNCP PR 装 NM/打 label 后拉起"
