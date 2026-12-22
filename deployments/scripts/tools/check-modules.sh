@@ -763,6 +763,7 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-nodeport-leak-preflight.sh test-sync-versions.sh \
            test-offline-addon-images.sh test-k8s-registry-storage.sh \
            test-deploy-enable-deploy.sh test-ceph-health-fast.sh \
+           test-ceph-mon-disk-guard.sh \
            test-extra-modules-dirs.sh test-platform-modules-adapter.sh \
            test-vm-support-config.sh test-vm-nmstate.sh \
            test-vm-host-nncp.sh test-vm-host-preflight.sh; do
