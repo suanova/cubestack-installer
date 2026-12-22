@@ -281,4 +281,67 @@ chk_contains "默认 cni-static 契约键" 'VM_HOST_CNI_STATIC_LABEL_KEY="${VM_H
 chk_contains "文档含节点标签契约节" "## 11. 节点标签契约" "$(cat "${VM_DOC}")"
 chk_contains "文档说明 cni-static NNCP 后打" "NNCP \`Available\` 后" "$(cat "${VM_DOC}")"
 
+echo "== ⑩ 重载路径保留继承标记(install-online → deploy-cluster) =="
+# 模拟两层 load_config: 父进程 set -a load_config 导出归一化开关 → 子进程重新 load_config
+# 后执行 _enable_persist; 子开关的非空导出值不得抹掉"跟随总开关"provenance。
+cat > "${TMP}/reload_enable_child.sh" <<'SH'
+source "$1" >/dev/null 2>&1
+source "$2" >/dev/null 2>&1
+load_config >/dev/null 2>&1
+MODULE_KEY=(cnao nmstate vm_support)
+MODULE_TOGGLE=(CNAO_ENABLED NMSTATE_ENABLED VM_SUPPORT_ENABLED)
+MODULE_DEFAULT=(0 0 0)
+module_index() {
+    local k="$1" i
+    for i in "${!MODULE_KEY[@]}"; do
+        [ "${MODULE_KEY[$i]}" = "${k}" ] && { printf "%s" "${i}"; return 0; }
+    done
+    return 1
+}
+_ENABLE_DEPLOY_KEYS=""; _ENABLE_DRY_RUN=0; _ENABLE_PERSIST_WROTE=0
+source "$3"
+[ -n "$4" ] && _enable_persist "$4"
+printf "VARS=%s,%s,%s MARK=[%s]\n" "${VM_SUPPORT_ENABLED}" "${CNAO_ENABLED}" "${NMSTATE_ENABLED}" "${CUBESTACK_VM_INHERITED_TOGGLES:-}"
+SH
+vm_reload_run() {  # <conf> <keys-or-empty>
+    CLUSTER_CONF="$1" LOG_VERBOSE=0 bash -c '
+        source "$1" >/dev/null 2>&1
+        set -a; load_config >/dev/null 2>&1; set +a
+        bash "$2" "$1" "$3" "$4" "$5"
+    ' _ "${LIB}" "${TMP}/reload_enable_child.sh" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" "$2" 2>&1 | tail -1
+}
+
+CONF_R1="${TMP}/vm-reload-base.conf"; mk_vm_conf "${CONF_R1}" "VM_SUPPORT_ENABLED=false"
+out="$(vm_reload_run "${CONF_R1}" "")"
+chk "重载保留继承标记(总开关关)" "$out" "VARS=false,false,false MARK=[CNAO_ENABLED NMSTATE_ENABLED]"
+
+CONF_R2="${TMP}/vm-reload-enable-vm.conf"; mk_vm_conf "${CONF_R2}" "VM_SUPPORT_ENABLED=false"
+out="$(vm_reload_run "${CONF_R2}" vm_support)"
+chk_contains "重载后 --enable vm_support 启用继承子开关" "VARS=true,true,true MARK=[CNAO_ENABLED NMSTATE_ENABLED]" "$out"
+chk "重载后写 VM_SUPPORT_ENABLED=true" "$(grep -c '^VM_SUPPORT_ENABLED=true' "${CONF_R2}")" "1"
+
+CONF_R3="${TMP}/vm-reload-enable-cnao.conf"; mk_vm_conf "${CONF_R3}" "VM_SUPPORT_ENABLED=true"
+out="$(vm_reload_run "${CONF_R3}" cnao)"
+chk_contains "重载后 --enable cnao 将继承 true 落盘" "VARS=true,true,true MARK=[NMSTATE_ENABLED]" "$out"
+chk "重载后写 CNAO_ENABLED=true" "$(grep -c '^CNAO_ENABLED=true' "${CONF_R3}")" "1"
+
+CONF_R4="${TMP}/vm-reload-explicit.conf"
+mk_vm_conf "${CONF_R4}" "VM_SUPPORT_ENABLED=true" "CNAO_ENABLED=false"
+out="$(vm_reload_run "${CONF_R4}" "")"
+chk "重载保留显式子开关覆盖" "$out" "VARS=true,false,true MARK=[NMSTATE_ENABLED]"
+
+CONF_R5="${TMP}/vm-reload-optout.conf"
+mk_vm_conf "${CONF_R5}" "VM_SUPPORT_ENABLED=false" "CNAO_ENABLED=false"
+out="$(vm_reload_run "${CONF_R5}" vm_support)"
+chk_contains "重载后 --enable vm_support 保留显式 opt-out" "VARS=true,false,true MARK=[NMSTATE_ENABLED]" "$out"
+
+# 子进程显式导出覆盖(与继承值不同)必须保留并退出继承标记
+CONF_R6="${TMP}/vm-reload-child-override.conf"; mk_vm_conf "${CONF_R6}" "VM_SUPPORT_ENABLED=false"
+out="$(CLUSTER_CONF="${CONF_R6}" LOG_VERBOSE=0 bash -c '
+    source "$1" >/dev/null 2>&1
+    set -a; load_config >/dev/null 2>&1; set +a
+    CNAO_ENABLED=true bash "$2" "$1" "$3" "$4" ""
+' _ "${LIB}" "${TMP}/reload_enable_child.sh" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" 2>&1 | tail -1)"
+chk "子进程显式覆盖不被继承标记覆盖" "$out" "VARS=false,true,false MARK=[NMSTATE_ENABLED]"
+
 exit "${fail}"
