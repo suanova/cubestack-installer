@@ -11,8 +11,23 @@ chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAI
 mkdir -p "${TMP}/bin"
 cat > "${TMP}/bin/ssh" <<'FAKE'
 #!/bin/bash
+[ -n "${FAKE_LOG:-}" ] && printf '%s\n' "$*" >> "${FAKE_LOG}"
 case "$*" in
   *"get nodes"*) echo "w1   Ready   <none>   1d   v1.35.8   192.0.2.2" ;;
+  *"apply -f -"*)
+    cat >/dev/null 2>&1 || true
+    [ "${FAKE_APPLY_FAIL:-0}" = "1" ] && exit 1
+    exit 0 ;;
+  *"delete nncp"*)
+    exit 0 ;;
+  *"sudo -n bash -s --"*)
+    cat >/dev/null 2>&1 || true
+    echo "20260101000000" ;;
+  *"sudo -n bash -s"*)
+    cat >/dev/null 2>&1 || true
+    exit 0 ;;
+  *"cubestack-vmhost-rollback"*)
+    exit 0 ;;
   *)
     # 探测分支才从 stdin 读取远端片段; get nodes 不能读(可能等到真正的 EOF 才返回)
     cat >/dev/null 2>&1 || true
@@ -276,6 +291,37 @@ if PATH="${TMP}/bin:${PATH}" CLUSTER_CONF="${TMP}/cluster.conf" LOG_VERBOSE=0 \
     echo "  FAIL 符号链接输出目录未被拒绝"; fail=1
 else
     echo "  ok  符号链接输出目录被拒绝"
+fi
+
+# ---- apply 失败路径: 删除 NNCP → 直接回滚 → 解除看门狗(不得留 armed) ----
+log="${TMP}/apply-fail.log"; : > "${log}"
+FAKE_LOG="${log}" FAKE_APPLY_FAIL=1 CUBESTACK_ASSUME_YES=1 PATH="${TMP}/bin:${PATH}" \
+    CLUSTER_CONF="${TMP}/cluster-nodns.conf" LOG_VERBOSE=0 \
+    bash "${TOOL}" --apply --nodes w1 >"${TMP}/apply-fail.out" 2>&1
+rc=$?
+chk "NNCP apply 失败退出非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk_contains "apply 失败提示删除并回滚" "NNCP apply 失败, 删除 NNCP 并回滚节点网络" "$(cat "${TMP}/apply-fail.out")"
+chk_contains "apply 失败删除 NNCP" "delete nncp br0-w1" "$(cat "${log}")"
+chk_contains "apply 失败执行节点回滚" "cubestack-vmhost-rollback '20260101000000'" "$(cat "${log}")"
+_del_ln="$(grep -n 'delete nncp br0-w1' "${log}" | head -1 | cut -d: -f1)"
+_rb_ln="$(grep -n 'cubestack-vmhost-rollback' "${log}" | head -1 | cut -d: -f1)"
+_dis_ln="$(grep -n 'sudo -n bash -s$' "${log}" | head -1 | cut -d: -f1)"
+if [ -n "${_del_ln}" ] && [ -n "${_rb_ln}" ] && [ -n "${_dis_ln}" ] \
+   && [ "${_del_ln}" -lt "${_rb_ln}" ] && [ "${_rb_ln}" -lt "${_dis_ln}" ]; then
+    echo "  ok  apply 失败路径顺序: 删除 NNCP → 节点回滚 → 解除看门狗"
+else
+    echo "  FAIL apply 失败路径顺序异常(del=${_del_ln:-?} rb=${_rb_ln:-?} disarm=${_dis_ln:-?})"; fail=1
+fi
+
+# ---- 回滚脚本: netplan 对称恢复 + 成功后写 marker(失败时定时器可重试) ----
+chk_contains "回滚脚本清理 netplan 新增文件" 'find /etc/netplan -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' "$(cat "${TOOL}")"
+chk_contains "回滚脚本按 marker 幂等跳过" '[ -e "\${case_dir}/rollback-applied" ] && exit 0' "$(cat "${TOOL}")"
+_marker_ln="$(grep -n 'touch ".*rollback-applied"' "${TOOL}" | tail -1 | cut -d: -f1)"
+_apply_ln="$(grep -n '^netplan generate && netplan apply$' "${TOOL}" | head -1 | cut -d: -f1)"
+if [ -n "${_marker_ln}" ] && [ -n "${_apply_ln}" ] && [ "${_apply_ln}" -lt "${_marker_ln}" ]; then
+    echo "  ok  rollback-applied 在 netplan apply 成功后写入"
+else
+    echo "  FAIL rollback-applied 写入时机异常(apply=${_apply_ln:-?} marker=${_marker_ln:-?})"; fail=1
 fi
 
 exit "${fail}"

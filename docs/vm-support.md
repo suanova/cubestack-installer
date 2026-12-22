@@ -92,6 +92,11 @@ bash deployments/scripts/tools/k8s/vm-host-nncp.sh --cleanup-stale --yes
 
 删除 NNCP 不会自动恢复网络；回滚依赖节点侧 `/var/lib/cubestack/vm-host-backup` 备份。
 
+自动回滚语义：`NNCP apply` 失败（含 SSH 瞬断但 API 已接受对象）、NNCP 未 `Available` 或健康检查/DNS
+校验失败时，工具会删除 NNCP、立即执行节点侧回滚，并在回滚成功后解除看门狗定时器；若直接回滚不可达，
+则保留看门狗在超时后兜底。回滚脚本会清掉备份后新增的 `/etc/netplan` 与 NM 连接文件再拷回备份；
+`rollback-applied` 标记在 `netplan apply` 成功后才写入，迟到的定时器据此跳过、不会重复覆盖现场。
+
 ## 6. 注意
 
 - CNAO 与 Multus 只能有一个 owner；本实现使用模型 B(复用 `09_multus.sh`)。
@@ -339,7 +344,7 @@ installer 的 NNCP 创建（`copy-mac-from <uplink>`、IP/默认路由迁到 br0
   - `vm-host-preflight` 也会用同一目标做只读解析校验，失败直接阻断（不会进入 label/NNCP）。
   - 若 `VM_HOST_DNS` 非空且 NNCP 写入了 `dns-resolver`，会优先直接向这些 DNS server 查询
     （`dig`/`nslookup`）；否则用节点系统 resolver（`getent ahostsv4`）。
-  - 解析失败时 `health_check` 失败 → 看门狗回滚；`verify_vm_support` 直接失败。
+  - 解析失败时 `health_check` 失败 → 立即节点侧回滚并解除看门狗；`verify_vm_support` 直接失败。
   - 离线/air-gapped 环境请把 `VM_HOST_DNS_CHECK_NAME` 设为**内部可解析域名**（如内部 Harbor
     或 NTP FQDN），不要依赖公网域名；确实不需要解析校验时显式设为 `-`。
 

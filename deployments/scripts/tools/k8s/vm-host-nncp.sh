@@ -527,16 +527,25 @@ cat > /usr/local/sbin/cubestack-vmhost-rollback <<SH
 #!/bin/bash
 set -e
 ts="\$1"
-touch "${backup_root}/\${ts}/rollback-applied"
-cp -a "${backup_root}/\${ts}/netplan/." /etc/netplan/
-if [ -d "${backup_root}/\${ts}/nm-system-connections" ]; then
+case_dir="${backup_root}/\${ts}"
+# 已成功回滚过则跳过: 防止直接回滚后看门狗定时器再次触发并覆盖现场
+[ -e "\${case_dir}/rollback-applied" ] && exit 0
+# netplan 与 NM 连接目录对称恢复: 先清掉备份后新增的文件, 再拷回备份
+if [ -d /etc/netplan ]; then
+    find /etc/netplan -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
+fi
+mkdir -p /etc/netplan
+cp -a "\${case_dir}/netplan/." /etc/netplan/
+if [ -d "\${case_dir}/nm-system-connections" ]; then
     mkdir -p /etc/NetworkManager/system-connections
     rm -rf /etc/NetworkManager/system-connections/*
-    cp -a "${backup_root}/\${ts}/nm-system-connections/." /etc/NetworkManager/system-connections/
+    cp -a "\${case_dir}/nm-system-connections/." /etc/NetworkManager/system-connections/
 elif [ -d /etc/NetworkManager/system-connections ]; then
     rm -rf /etc/NetworkManager/system-connections/*
 fi
 netplan generate && netplan apply
+# 标记放在 apply 成功之后: 失败时定时器仍可重试, 成功后定时器迟到触发也不会重复回滚
+touch "\${case_dir}/rollback-applied"
 SH
 chmod 0755 /usr/local/sbin/cubestack-vmhost-rollback
 systemd-run --on-active="${timeout}" --unit=cubestack-vmhost-rollback \
@@ -567,6 +576,55 @@ if systemctl is-active --quiet cubestack-vmhost-rollback.timer; then
 fi
 exit 0
 REMOTE
+}
+
+disarm_watchdog() { # <ip> <user> — 停掉看门狗定时器(不检查 rollback-applied; 回滚后解除用)
+    local ip="$1" u="$2"
+    ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${u}@${ip}" \
+        "sudo -n bash -s" <<'REMOTE'
+set -e
+systemctl stop cubestack-vmhost-rollback.timer cubestack-vmhost-rollback.service 2>/dev/null || true
+systemctl reset-failed cubestack-vmhost-rollback.service 2>/dev/null || true
+if systemctl is-active --quiet cubestack-vmhost-rollback.timer; then
+    echo "WATCHDOG_STILL_ACTIVE" >&2
+    exit 1
+fi
+exit 0
+REMOTE
+}
+
+# 失败回退统一路径(apply 失败与后续 Available/DNS 健康检查失败共用):
+#   删除 NNCP → 节点侧直接回滚 → 解除看门狗定时器。
+#   SSH/API 瞬时失败均做有界重试; 直接回滚失败时保留看门狗作为兜底(超时后执行同一回滚脚本,
+#   且回滚脚本按 rollback-applied 幂等跳过)。
+rollback_after_failure() { # <nncp-name> <ip> <user> <ts>
+    local name="$1" ip="$2" user="$3" ts="$4" i del_ok=0 rb_ok=0
+    for i in 1 2 3; do
+        if SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1; then
+            del_ok=1
+            break
+        fi
+        [ "${i}" -lt 3 ] && sleep 2
+    done
+    [ "${del_ok}" = "1" ] || warn "  ${name}: 删除 NNCP 失败(重试 3 次; 恢复后请检查/清理残留 NNCP)"
+    for i in 1 2 3; do
+        if ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${user}@${ip}" \
+            "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null >/dev/null 2>&1; then
+            rb_ok=1
+            break
+        fi
+        [ "${i}" -lt 3 ] && sleep 2
+    done
+    if [ "${rb_ok}" != "1" ]; then
+        warn "  ${name}: 节点侧直接回滚失败; 保留看门狗定时器兜底(超时后自动回滚)"
+        return 0
+    fi
+    for i in 1 2 3; do
+        disarm_watchdog "${ip}" "${user}" >/dev/null 2>&1 && return 0
+        [ "${i}" -lt 3 ] && sleep 2
+    done
+    warn "  ${name}: 看门狗定时器解除未确认(回滚已成功; rollback-applied 会阻止重复执行)"
+    return 0
 }
 
 do_generate() {
@@ -600,16 +658,20 @@ do_apply() {
         [ "${idx}" -ge 0 ] || { err "内部错误: 找不到 ${node} 的 SSH 信息"; return 1; }
         ts="$(backup_and_watchdog "${HOSTS[$idx]}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}")" \
             || { err "${node}: 备份/看门狗创建失败"; return 1; }
-        SSH "${K} apply -f -" < "${yaml}" >/dev/null || { err "${node}: NNCP apply 失败"; return 1; }
+        # apply 失败(含 SSH 瞬断但 API 已接受 NNCP)也必须走删除+回滚+解除看门狗路径,
+        # 否则定时器会在超时后无人值守地再次回滚节点网络。
+        if ! SSH "${K} apply -f -" < "${yaml}" >/dev/null; then
+            err "${node}: NNCP apply 失败, 删除 NNCP 并回滚节点网络"
+            rollback_after_failure "${name}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
+            return 1
+        fi
         if wait_available "${name}" "${node}" \
            && health_check "${node}" "${HOST_IPS[$idx]}" "${BRIDGE_NAME}" "${dns_expected}" "${dns_servers}" \
            && cancel_watchdog "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${VM_HOST_BACKUP_DIR}/${ts}"; then
             ok "${node}: NNCP Available, 节点健康检查通过"
         else
             err "${node}: 应用失败或看门狗已触发, 执行节点侧回滚"
-            SSH "${K}" delete nncp "${name}" --ignore-not-found=true >/dev/null 2>&1 || true
-            ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${HOST_USERS[$idx]}@${HOST_IPS[$idx]}" \
-                "sudo -n bash /usr/local/sbin/cubestack-vmhost-rollback '${ts}'" </dev/null || true
+            rollback_after_failure "${name}" "${HOST_IPS[$idx]}" "${HOST_USERS[$idx]}" "${ts}"
             return 1
         fi
     done
