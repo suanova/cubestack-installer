@@ -251,4 +251,34 @@ out="$(vm_enable_persist "${CONF_P5}" cnao)"
 chk_contains "继承 true 的 --enable 结果不变" "VARS=true,true,true" "$out"
 chk "继承 true 落盘为显式 CNAO_ENABLED=true" "$(grep -c '^CNAO_ENABLED=true' "${CONF_P5}")" "1"
 
+echo "== ⑨ 节点标签生命周期与契约 =="
+VM_MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/20_vm_support.sh"
+VERIFY_MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_vm_support.sh"
+VM_DOC="${REPO_ROOT}/docs/vm-support.md"
+VM_DEFAULTS="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
+chk_contains "vm_support 失败回退钩子" "trap cleanup_on_failure EXIT" "$(cat "${VM_MOD}")"
+chk_contains "vm_support NNCP 就绪探测" "_nncp_available" "$(cat "${VM_MOD}")"
+chk_contains "vm_support 仅 NNCP 就绪后打 cni-static" 'NNCP 已就绪, 打 underlay static IPAM' "$(cat "${VM_MOD}")"
+chk_contains "verify 校验 vm-host 标签集合" '_verify_label_matches_hosts "VM 宿主标签" "${VM_HOST_LABEL_KEY}"' "$(cat "${VERIFY_MOD}")"
+chk_contains "verify 校验 cni-static 标签集合" '_verify_label_matches_hosts "static CNI 能力标签" "${VM_HOST_CNI_STATIC_LABEL_KEY}"' "$(cat "${VERIFY_MOD}")"
+# 顺序: vm-host label → NNCP apply → cni-static label(cni-static 不得早于 NNCP)
+_vm_line="$(grep -n 'label node "${n}" "${VM_HOST_LABEL_KEY}=' "${VM_MOD}" | head -1 | cut -d: -f1)"
+_apply_line="$(grep -n 'vm-host-nncp.sh" --apply' "${VM_MOD}" | head -1 | cut -d: -f1)"
+_cs_line="$(grep -n 'label node "${n}" "${VM_HOST_CNI_STATIC_LABEL_KEY}=' "${VM_MOD}" | head -1 | cut -d: -f1)"
+if [ -n "${_vm_line}" ] && [ -n "${_apply_line}" ] && [ -n "${_cs_line}" ] \
+   && [ "${_vm_line}" -lt "${_apply_line}" ] && [ "${_apply_line}" -lt "${_cs_line}" ]; then
+    echo "  ok  打标顺序: vm-host → NNCP apply → cni-static"
+else
+    echo "  FAIL 打标顺序异常(vm-host=${_vm_line:-?} apply=${_apply_line:-?} cni-static=${_cs_line:-?})"; fail=1
+fi
+# 卸载按两个标签的并集清理(残留 cni-static-only 节点也能清掉)
+_uninstall_blk="$(sed -n '/CUBESTACK_MODULE_ACTION/,/^fi$/p' "${VM_MOD}")"
+chk_contains "uninstall 查询 vm-host 节点" 'get nodes -l "${VM_HOST_LABEL_KEY}=${VM_HOST_LABEL_VALUE}"' "${_uninstall_blk}"
+chk_contains "uninstall 查询 cni-static 节点" 'get nodes -l "${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}"' "${_uninstall_blk}"
+# 跨仓契约默认键固定, 防止误改导致 operator 端门控失配
+chk_contains "默认 vm-host 契约键" 'VM_HOST_LABEL_KEY="${VM_HOST_LABEL_KEY:-cubestack.io/vm-host}"' "$(cat "${VM_DEFAULTS}")"
+chk_contains "默认 cni-static 契约键" 'VM_HOST_CNI_STATIC_LABEL_KEY="${VM_HOST_CNI_STATIC_LABEL_KEY:-cubestack.io/cni-static}"' "$(cat "${VM_DEFAULTS}")"
+chk_contains "文档含节点标签契约节" "## 11. 节点标签契约" "$(cat "${VM_DOC}")"
+chk_contains "文档说明 cni-static NNCP 后打" "NNCP \`Available\` 后" "$(cat "${VM_DOC}")"
+
 exit "${fail}"

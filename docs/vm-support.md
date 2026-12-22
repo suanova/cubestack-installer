@@ -55,7 +55,7 @@ sudo ./deploy-cluster.sh --steps nmstate
 sudo ./deploy-cluster.sh --steps vm_support
 ```
 
-安装顺序：Multus → CNAO(linuxBridge) → nmstate operator → label → handler → NNCP。
+安装顺序：Multus → CNAO(linuxBridge) → nmstate operator → vm-host label → handler → NNCP → cni-static 就绪 label。
 
 离线安装时，镜像 tar 分别位于版本树的 `offline-files/cnao/` 与 `offline-files/nmstate/`。
 
@@ -69,11 +69,12 @@ sudo ./deploy-cluster.sh --steps verify_vm_support
 
 - CNAO `NetworkAddonsConfig/cluster` Available；节点有 `/opt/cni/bin/cnv-bridge`。
 - nmstate operator/handler Running；每节点 NNCP `Available=True`。
-- 节点 label 与 `VM_HOSTS` 一致。
+- 节点标签与 `VM_HOSTS` 一致：选中节点均带 `cubestack.io/vm-host=true` 与
+  `cubestack.io/cni-static=true`，且不存在 `VM_HOSTS` 之外带这两种标签的节点。
 - 节点无 libvirt/qemu；KVM/NetworkManager 就绪。
 - 共享 `cnv-bridge` NAD 可创建；dummy+linux-bridge 测试 NNCP 可用并清理。
 - 节点 `/opt/cni/bin/cnv-bridge` 与 `/opt/cni/bin/static` 均存在，且带
-  `cubestack.io/cni-static=true` 能力标签（`vm_support` 预检通过后自动打）。
+  `cubestack.io/cni-static=true` 就绪标签（`vm_support` 仅在 NNCP Available 后自动打）。
 - 若 KubeVirt 已安装，`devices.kubevirt.io/kvm` 等资源可分配。
 
 ## 5. 回滚
@@ -199,8 +200,9 @@ spec:
   中写死的地址/网关，不分配/不记账/不检冲突）。该二进制由 CNAO `cni-default-plugins`
   带入，但 installer 不再隐含假设：`vm-host-preflight` 与 `verify_vm_support` 都会检查
   `test -x /opt/cni/bin/static`，缺失即失败（否则 virt-launcher 会卡在 CNI-ADD）。
-  预检通过后 `vm_support` 会给节点打 `cubestack.io/cni-static=true` 标签（可用
-  `VM_HOST_CNI_STATIC_LABEL_KEY/VALUE` 覆盖），供 operator 判断 `UnderlayUnavailable`。
+  预检通过且该节点 NNCP `Available` 后 `vm_support` 才会打 `cubestack.io/cni-static=true`
+  就绪标签（可用 `VM_HOST_CNI_STATIC_LABEL_KEY/VALUE` 覆盖），供 operator 判断
+  `UnderlayUnavailable` 并门控 underlay VM 调度；未就绪/失败节点的标签会被回退。
 - 若宿主与 VM 不同网段，则不能仅靠当前模板(copy host IP 到 br0)：需要额外的
   子接口/VLAN、路由转发/代理 ARP 或 NAT；当前工具只覆盖同网段主网络迁移。
 
@@ -214,7 +216,8 @@ CPU/内存 requests。网络侧需要同时满足：
 1. NNCP 在 VM 宿主创建名为 `br0` 的 Linux bridge(名字与 NAD/注解一致，<=15 字符)；
 2. 共享或 per-VM NAD 带 `k8s.v1.cni.cncf.io/resourceName: bridge.network.kubevirt.io/br0`
    (KubeVirt 的 network-resources-injector 会据此把该资源 request 注入 virt-launcher Pod)；
-3. VM 调度到已运行 NNCP 并带 `cubestack.io/vm-host=true` 的节点。
+3. VM 调度到已运行 NNCP 并带 `cubestack.io/vm-host=true` 的节点（underlay VM 还要求
+   `cubestack.io/cni-static=true` 就绪标签，见 §11 节点标签契约）。
 
 VM 网络片段示例：
 
@@ -354,3 +357,23 @@ test -x /opt/cni/bin/cnv-bridge && test -x /opt/cni/bin/static   # CNAO cni-defa
 
 满足以上条件后 installer 侧重复执行 `deploy-cluster.sh --steps vm_support --yes` 是幂等的
 （label 覆盖、handler 等待、NNCP apply/replay、看门狗取消均可重复执行）。
+
+## 11. 节点标签契约(installer ↔ operator)
+
+installer 通过两个节点标签向 operator/VMEnvironment 控制器暴露 VM 宿主与 underlay 就绪状态；
+默认键值即跨仓契约（可用 `cluster.defaults.conf` 的 `VM_HOST_*_LABEL_KEY/VALUE` 覆盖，
+消费方必须读取同一配置值，默认勿改）：
+
+| 标签 | 默认值 | 写入时机 | 语义 / 消费方 |
+|---|---|---|---|
+| `cubestack.io/vm-host` | `true` | `vm_support` 在 `nmstate-handler` 等待前打上（`NMState/nmstate` 的 `nodeSelector` 依赖它） | 选中的 VM 宿主；VM/VMPool `nodeSelector` 使用 |
+| `cubestack.io/cni-static` | `true` | `vm_support` 在每台节点 NNCP `Available` 且健康检查通过后才打上 | underlay static IPAM 就绪能力（`/opt/cni/bin/static` 可由 installer 探测但控制器不能读节点文件系统）；控制器据此判断 `UnderlayUnavailable`，并应同时要求 `vm-host` 与 `cni-static` 才调度 underlay VM |
+
+生命周期与失败语义：
+
+- 预检前不改任何标签；预检失败不会留下标签。
+- `handler` 等待或 NNCP apply/健康检查失败时，`vm_support` 的 EXIT 钩子会移除
+  NNCP 未 `Available` 节点的两个标签（已就绪节点保留）；`cni-static` 不会出现在没有 `br0` 的节点上。
+- 卸载（`UNINSTALL: 1`）按**两个标签的并集**清理节点，部分失败残留的单一标签也会被移除；
+  `br0`/NetworkManager 回滚仍用 `vm-host-nncp.sh --rollback` 显式执行。
+- `verify_vm_support` 校验两个标签的集合与 `VM_HOSTS` **完全一致**（无缺失/无多余）。

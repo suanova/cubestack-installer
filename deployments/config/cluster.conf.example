@@ -121,7 +121,7 @@ NMSTATE_ENABLED="${NMSTATE_ENABLED:-}"
 # VM_HOST_BRIDGE="br0"                # 所有 VM 宿主必须同名网桥(NAD 是集群级)
 # VM_HOST_DNS=""                      # 空=不改节点 DNS; 预检会检查迁移是否丢 DNS
 # VM_HOST_DNS_CHECK_NAME=""           # DNS 解析校验目标(默认 Harbor 域名; - = 跳过解析校验)
-# VM_HOST_CNI_STATIC_LABEL_KEY="cubestack.io/cni-static"  # /opt/cni/bin/static 探针通过后打的节点标签
+# VM_HOST_CNI_STATIC_LABEL_KEY="cubestack.io/cni-static"  # NNCP Available 后打上的 underlay 就绪标签
 # VM_SUPPORT_DEPLOY_MODE="offline"    # offline(默认) | online; 在线镜像前缀见 cluster.defaults.conf §4.5
 # CNAO_VERSION / NMSTATE_VERSION 默认使用实测组合, 见 cluster.defaults.conf §4.5
 # 仅官方 ACK 镜像方案(registry-cn-wulanchabu.ack.aliyuncs.com/acs/ppu-device-plugin);

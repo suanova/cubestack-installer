@@ -10,6 +10,7 @@
 #   · 完整 VM 支持端到端验证以总开关 VM_SUPPORT_ENABLED 为门禁: 总开关关 → skip
 #     (单独启用 CNAO_ENABLED/NMSTATE_ENABLED 不含 vm_support 的 label/NNCP, 无法完整验证)。
 #   · 只创建 dummy+linux-bridge 测试 NNCP, 不碰真实 uplink。
+#   · 检查节点标签契约(§11): vm-host 与 cni-static 均与 VM_HOSTS 完全一致。
 #   · OS 包(NetworkManager/KVM)只检查, 不安装。
 # ============================================================
 set -euo pipefail
@@ -43,6 +44,25 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# 节点标签与 VM_HOSTS 必须**集合一致**(设计验收 A4): 选中的每台节点都有标签,
+# 且带标签的节点都在 VM_HOSTS 中(无缺失/无多余)。
+_verify_label_matches_hosts() {  # <desc> <key> <value>
+    local desc="$1" key="$2" value="$3" labeled expected missing="" extra="" n
+    labeled="$(SSH "${K}" get nodes -l "${key}=${value}" --no-headers 2>/dev/null | awk '{print $1}' | sort)"
+    expected="$(printf '%s\n' "${NODE_NAMES[@]}" | sort)"
+    while IFS= read -r n; do
+        [ -n "${n}" ] || continue
+        printf '%s\n' "${labeled}" | grep -qx "${n}" || missing="${missing} ${n}"
+    done <<< "${expected}"
+    [ -z "${missing}" ] || { err "${desc}: 缺少节点标签 ${key}=${value}:${missing}"; return 1; }
+    while IFS= read -r n; do
+        [ -n "${n}" ] || continue
+        printf '%s\n' "${expected}" | grep -qx "${n}" || extra="${extra} ${n}"
+    done <<< "${labeled}"
+    [ -z "${extra}" ] || { err "${desc}: 存在不在 VM_HOSTS 中的节点(${key}=${value}):${extra}"; return 1; }
+    ok "  ${key}=${value} 与 VM_HOSTS 一致(${#NODE_NAMES[@]} 节点)"
+}
+
 say "① CNAO linuxBridge / bridge-marker ..."
 SSH "${K}" wait --for=condition=Available networkaddonsconfig/cluster --timeout=5m >/dev/null 2>&1 \
     || { err "NetworkAddonsConfig 未 Available"; exit 1; }
@@ -55,13 +75,13 @@ for i in "${!NODE_NAMES[@]}"; do
     [ -z "${_missing}" ] \
         || { err "${NODE_NAMES[$i]}: /opt/cni/bin 缺少: ${_missing}(cnv-bridge=linuxBridge, static=underlay static IPAM)"; exit 1; }
 done
-# underlay static IPAM 能力标签: 由 20_vm_support 在预检通过后打上, operator 据此判断 UnderlayUnavailable
-_static_labeled="$(SSH "${K}" get nodes -l "${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE}" --no-headers 2>/dev/null | awk '{print $1}')"
-for n in "${NODE_NAMES[@]}"; do
-    printf '%s\n' "${_static_labeled}" | grep -qx "${n}" \
-        || { err "${n}: 缺少 ${VM_HOST_CNI_STATIC_LABEL_KEY}=${VM_HOST_CNI_STATIC_LABEL_VALUE} 标签(20_vm_support 在预检通过后打标)"; exit 1; }
-done
-ok "CNAO Available, cnv-bridge/static 存在, 节点 cni-static 能力标签就绪"
+# 节点标签契约(installer ↔ operator/VMEnvironment, 见 docs/vm-support.md §11):
+#   · vm-host: 选中的 VM 宿主(handler nodeSelector / VM nodeSelector);
+#   · cni-static: underlay static IPAM 就绪能力标签, 20_vm_support 仅在 NNCP Available 后打上,
+#     operator 据此判断 UnderlayUnavailable / 是否可调度 underlay VM。
+_verify_label_matches_hosts "VM 宿主标签" "${VM_HOST_LABEL_KEY}" "${VM_HOST_LABEL_VALUE}" || exit 1
+_verify_label_matches_hosts "static CNI 能力标签" "${VM_HOST_CNI_STATIC_LABEL_KEY}" "${VM_HOST_CNI_STATIC_LABEL_VALUE}" || exit 1
+ok "CNAO Available, cnv-bridge/static 存在, 节点 vm-host/cni-static 标签与 VM_HOSTS 一致"
 
 say "② nmstate handler / NNCP ..."
 SSH "${K}" get nmstate nmstate >/dev/null 2>&1 || { err "NMState/nmstate 不存在"; exit 1; }
