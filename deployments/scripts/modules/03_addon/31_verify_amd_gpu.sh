@@ -14,6 +14,8 @@
 #   · DeviceConfig 在无卡集群上的 Ready=False/NoMatchingNodes 是预期状态, 视为组件级通过。
 #   · rocm-terminal 样例镜像由 16_amd_gpu 模块一并推入集群 registry(离线可用);
 #     未就绪时该步明确跳过(不误报)。
+#   · 默认(AMD_GPU_OPERATOR_MASTER_PLACEMENT=true)校验非 DaemonSet Pod 实际落点均在 master;
+#     DaemonSet 组件(device plugin / labeller / exporter / NFD worker)不受此约束。
 # 用法:   sudo ./deploy-cluster.sh --steps verify_amd_gpu
 # ============================================================
 set -euo pipefail
@@ -64,6 +66,59 @@ else
 fi
 POD="amd-rocm-vectoradd-$$"
 SAMPLE_NS="verify-amd-gpu-$$"
+# 与 16_amd_gpu.sh 共用 bool_normalize 口径(空白/大小写不敏感; 非法值直接中止, 不静默跳过校验)
+_MP_MODE=""
+if ! _MP_MODE="$(bool_normalize "${AMD_GPU_OPERATOR_MASTER_PLACEMENT:-true}")"; then
+    err "AMD_GPU_OPERATOR_MASTER_PLACEMENT 值非法: ${AMD_GPU_OPERATOR_MASTER_PLACEMENT:-}(仅支持 true|false/1|0/yes|no/on|off)"
+    exit 1
+fi
+
+# 输出带 control-plane/master 角色标签的 master 节点名(空白分隔); 输入(stdin)=nodes JSON。
+_amd_master_nodes() {
+    python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+names = []
+for n in items:
+    md = n.get("metadata") or {}
+    labels = md.get("labels") or {}
+    if "node-role.kubernetes.io/control-plane" in labels or "node-role.kubernetes.io/master" in labels:
+        name = md.get("name")
+        if name:
+            names.append(name)
+print(" ".join(names))
+'
+}
+
+# 输出未调度到 master 的活跃非 DaemonSet Pod(<pod>@<node>, 每行一个)。
+# 输入(stdin)=pods JSON; 参数 $1=master 节点名(空白分隔)。忽略 DaemonSet-owned Pod、
+# 已完成 Job Pod 与终止中的 Pod(升级/清理过程中的旧副本)。解析失败返回非 0。
+_amd_non_ds_off_master() {
+    python3 -c '
+import json, sys
+masters = set(sys.argv[1].split())
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+off = []
+for p in items:
+    md = p.get("metadata") or {}
+    if md.get("deletionTimestamp"):
+        continue
+    if (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+        continue
+    if any(o.get("kind") == "DaemonSet" for o in (md.get("ownerReferences") or [])):
+        continue
+    node = (p.get("spec") or {}).get("nodeName") or ""
+    if node not in masters:
+        off.append("%s@%s" % (md.get("name", "?"), node or "<unscheduled>"))
+print("\n".join(off))
+' "$1"
+}
 
 # 组件未装 → 跳过(仅当查询成功且确认命名空间不存在时 exit 0; SSH/API 失败必须报错)
 if ! _ns_out="$(SSH "${K} get ns ${NS} --ignore-not-found -o name 2>/dev/null")"; then
@@ -94,6 +149,40 @@ else
     _cnt="$( (SSH "${K} -n ${NS} get pods --no-headers 2>/dev/null") || true )"$'\n'
     _cnt="$(printf '%s' "${_cnt}" | sed '/^$/d' | wc -l | tr -d ' ')"
     ok "  全部 Pod Running/Completed(共 ${_cnt} 个)"
+fi
+
+# ①b 非 DaemonSet Pod 应位于 master(与安装端 AMD_GPU_OPERATOR_MASTER_PLACEMENT 默认一致)
+if [ "${_MP_MODE}" = "true" ]; then
+    _nodes_json="$( (SSH "${K} get nodes -o json 2>/dev/null") || true )"
+    _masters=""
+    _masters_rc=0
+    if [ -n "${_nodes_json}" ]; then
+        _masters="$(printf '%s' "${_nodes_json}" | _amd_master_nodes 2>/dev/null)" || _masters_rc=$?
+    fi
+    if [ -z "${_nodes_json}" ] || [ "${_masters_rc}" -ne 0 ]; then
+        err "  获取/解析节点列表失败 → 无法校验非 DaemonSet Pod 调度位置"
+        FAIL=1
+    elif [ -z "${_masters}" ]; then
+        warn "  未找到带 control-plane/master 标签的节点 → 跳过非 DaemonSet Pod 调度位置校验"
+    else
+        _pods_json="$( (SSH "${K} -n ${NS} get pods -o json 2>/dev/null") || true )"
+        _off_rc=0
+        _off="$(printf '%s' "${_pods_json}" | _amd_non_ds_off_master "${_masters}" 2>/dev/null)" || _off_rc=$?
+        if [ "${_off_rc}" -ne 0 ]; then
+            err "  非 DaemonSet Pod 调度位置校验失败(读取/解析 Pod 列表失败)"
+            FAIL=1
+        elif [ -n "${_off}" ]; then
+            err "  以下非 DaemonSet Pod 未位于 master(期望非 DaemonSet 组件均调度到 master):"
+            printf '%s\n' "${_off}" | sed 's/^/    /'
+            err "    排查: kubectl -n ${NS} get pods -o wide; 核对 master 标签/污点与 deployment affinity/toleration;"
+            err "    或确认是否显式设置了 AMD_GPU_OPERATOR_MASTER_PLACEMENT=false"
+            FAIL=1
+        else
+            ok "  非 DaemonSet Pod 均位于 master 节点"
+        fi
+    fi
+else
+    say "  AMD_GPU_OPERATOR_MASTER_PLACEMENT=false: 跳过非 DaemonSet Pod master 调度位置校验"
 fi
 
 # ② DeviceConfig 状态(Ready=True 或 无卡 NoMatchingNodes 都算预期)

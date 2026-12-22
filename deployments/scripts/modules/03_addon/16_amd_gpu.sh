@@ -37,6 +37,13 @@
 #     DeviceConfig.metricsExporter.config 引用它; Instinct 等专业卡不启用该兼容。
 #   · 支持边界(如实标注): DRA / test-runner / DCM / ANR(remediation) 默认关闭且未纳入离线镜像集;
 #     KMM 离线仅支持预编译驱动镜像, 集群内构建需外网包源; 无 AMD 卡集群走组件级快路径。
+#   · master placement(AMD_GPU_OPERATOR_MASTER_PLACEMENT, 默认 true): 非 DaemonSet 组件
+#     (gpu-operator controller、KMM controller/webhook、内嵌 NFD master/gc 及 Helm hook Job)
+#     通过 values-master-placement.yaml 强制调度到 master(control-plane required 亲和 +
+#     control-plane/master/unschedulable toleration); DaemonSet 组件(device plugin /
+#     node labeller / metrics exporter / NFD worker / KMM worker)不受约束。
+#     remediation 恒关闭(remediation.enabled=false)且 chart 未暴露其 tolerations values,
+#     不纳入该 values。
 # 数据源: cluster.conf (AMD_GPU_* / ONLINE_DEPLOY_AMD_GPU_OPERATOR / NFD_ENABLED /
 #         REGISTRY_* / NODES / SSH_KEY_NAME)
 # 用法:   sudo ./deploy-cluster.sh --steps amd_gpu
@@ -172,6 +179,8 @@ CHART_REF="${AMD_GPU_OPERATOR_CHART_REF:-gpu-operator-charts}"
 CHART_REPO="${AMD_GPU_OPERATOR_CHART_REPO:-https://rocm.github.io/gpu-operator}"
 CHART_DIR="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator"
 CHART_TGZ="${CHART_DIR}/gpu-operator-charts-${CHART_VER}.tgz"
+PLACEMENT_VALUES="${CHART_DIR}/values-master-placement.yaml"
+MASTER_PLACEMENT="${AMD_GPU_OPERATOR_MASTER_PLACEMENT:-true}"
 SYNC_MODE="${AMD_GPU_OPERATOR_CHART_SYNC:-auto}"
 ONLINE_DEPLOY="${ONLINE_DEPLOY_AMD_GPU_OPERATOR:-false}"
 PLUGIN_VER="${AMD_GPU_DEVICE_PLUGIN_VERSION:-1.31.0.12}"
@@ -310,6 +319,22 @@ esac
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
 skopeo_require "amd_gpu"
 [ -f "${CHART_TGZ}" ] || { err "vendored chart 缺失: ${CHART_TGZ}"; exit 1; }
+
+# master placement(默认启用): 非 DaemonSet 组件钉 master; 显式 false 时按 chart 默认调度。
+if ! _MASTER_PLACEMENT_MODE="$(bool_normalize "${MASTER_PLACEMENT}")"; then
+    err "AMD_GPU_OPERATOR_MASTER_PLACEMENT 仅支持 true|false(当前=${MASTER_PLACEMENT})"; exit 1
+fi
+_PLACEMENT_ARGS=()
+case "${_MASTER_PLACEMENT_MODE}" in
+    true)
+        [ -f "${PLACEMENT_VALUES}" ] \
+            || { err "master placement values 缺失: ${PLACEMENT_VALUES}"; exit 1; }
+        _PLACEMENT_ARGS=( -f "${PLACEMENT_VALUES}" )
+        ;;
+    false)
+        warn "  AMD_GPU_OPERATOR_MASTER_PLACEMENT=false: 非 DaemonSet 组件不强制调度到 master(按 chart 默认)"
+        ;;
+esac
 
 # ---------------- [1/6] 前置检查 + AMD 卡探测 + 驱动裁决 ----------------
 say "[1/6] 前置检查(registry/集群/kubeconfig) + AMD 卡探测 ..."
@@ -699,11 +724,13 @@ if [ -n "${_helm_log}" ]; then
     helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
         --namespace "${NS}" --create-namespace \
         "${_ALL_SET[@]}" \
+        "${_PLACEMENT_ARGS[@]}" \
         --wait --timeout 300s 2>&1 | tee "${_helm_log}" || _helm_rc=$?
 else
     helm upgrade --install "${RELEASE}" "${CHART_TGZ}" \
         --namespace "${NS}" --create-namespace \
         "${_ALL_SET[@]}" \
+        "${_PLACEMENT_ARGS[@]}" \
         --wait --timeout 300s || _helm_rc=$?
 fi
 if [ "${_helm_rc}" -ne 0 ]; then
@@ -1075,6 +1102,7 @@ fi
 echo "  namespace:   ${NS}"
 echo "  部署模式:    $([ "${ONLINE_DEPLOY}" = "true" ] && echo "在线(按 chart 定义${_MIRROR:+ / ${_MIRROR}})恒拉" || echo "离线(镜像已推 ${REG_BASE}/mirrors/**)")"
 echo "  驱动:        ${_DRIVER_RESOLVED}$([ "${_DRIVER_RESOLVED}" = "kmm" ] && echo "(KMM, 驱动 ${DRIVER_VERSION}, 镜像仓库 ${DRIVER_IMAGE})" || echo "(driver.enable=false, 使用宿主 amdgpu)")"
+echo "  master 调度: $([ "${#_PLACEMENT_ARGS[@]}" -gt 0 ] && echo "已启用(非 DaemonSet 组件钉 master; DaemonSet 不受约束)" || echo "未启用(按 chart 默认)")"
 [ "${_UMC_HEALTH_WORKAROUND}" = "1" ] && echo "  ECC 健康:    Radeon 兼容已启用(${EXPORTER_HEALTH_CM}: GPU_ECC_UNCORRECT_UMC 阈值=${UMC_ECC_THRESHOLD})"
 echo "  资源查看:    kubectl -n ${NS} get pods,ds; kubectl -n ${NS} get deviceconfig ${_dc_name}"
 echo "  端到端验证:  sudo ./deploy-cluster.sh --steps verify_amd_gpu"

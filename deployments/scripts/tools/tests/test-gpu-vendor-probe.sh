@@ -15,7 +15,7 @@
 #   ⑨ 旧两字段契约兼容
 #   ⑩ 宿主驱动选择: PCI 状态未知必须回退容器驱动
 #   ⑪ 文件下部合并节: AMD chart 镜像提取/完整性绊线、驱动裁决、卸载归属、
-#      Radeon UMC ECC 健康阈值兼容(原独立 test-amd-*.sh)
+#      Radeon UMC ECC 健康阈值兼容、非 DaemonSet 组件 master placement(原独立 test-amd-*.sh)
 # 隔离: 假 ssh(纯离线, 不连集群)
 # 用法: bash deployments/scripts/tools/tests/test-gpu-vendor-probe.sh
 # ============================================================
@@ -480,6 +480,215 @@ _sec_amd_ecc_health() (
     exit "${fail}"
 )
 
+_sec_amd_master_placement() (
+    set -uo pipefail
+    fail=0
+    chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
+    chk_rc() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望退出码[$2] 实际[$3]"; fail=1; fi; }
+    has() { case "$2" in *"$1"*) echo 1 ;; *) echo 0 ;; esac; }
+    TMP="${TMP}/amd-master-placement"; mkdir -p "${TMP}"
+    MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    VERIFY="${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_amd_gpu.sh"
+    DEFAULTS="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
+    VALUES="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator/values-master-placement.yaml"
+    CHART="${REPO_ROOT}/deployments/cubestack-addon/amd-gpu-operator/gpu-operator-charts-v1.5.1.tgz"
+    [ -f "${VALUES}" ] || { echo "  FAIL 缺少 ${VALUES}"; fail=1; }
+    MODTXT="$(cat "${MOD}")"
+    chk "模块引用 values-master-placement.yaml" "1" "$(has 'values-master-placement.yaml' "${MODTXT}")"
+    chk "模块读取 AMD_GPU_OPERATOR_MASTER_PLACEMENT" "1" "$(has 'AMD_GPU_OPERATOR_MASTER_PLACEMENT' "${MODTXT}")"
+    chk "模块恒关闭 remediation(chart 无 toleration values, 不纳入 placement)" "1" \
+        "$(has '--set "remediation.enabled=false"' "${MODTXT}")"
+    chk "defaults 默认开启 master placement" "1" \
+        "$(grep -cE '^AMD_GPU_OPERATOR_MASTER_PLACEMENT=.*:-true' "${DEFAULTS}" | awk '{print ($1==1)?1:0}')"
+    chk "helm 安装/升级均传 placement 参数" "2" \
+        "$(grep -cF '"${_PLACEMENT_ARGS[@]}"' "${MOD}" || true)"
+    awk '/^bool_normalize\(\)/,/^}/' "${REPO_ROOT}/deployments/scripts/lib-common.sh" \
+        > "${TMP}/fn-bool-normalize.sh"
+    chk "bool_normalize 可提取" "1" "$([ -s "${TMP}/fn-bool-normalize.sh" ] && echo 1 || echo 0)"
+    # shellcheck disable=SC1090
+    source "${TMP}/fn-bool-normalize.sh"
+    chk "bool_normalize true" "true" "$(bool_normalize true)"
+    chk "bool_normalize TRUE+空白" "true" "$(bool_normalize ' TRUE ')"
+    chk "bool_normalize yes → true" "true" "$(bool_normalize yes)"
+    chk "bool_normalize false" "false" "$(bool_normalize false)"
+    chk "bool_normalize 0 → false" "false" "$(bool_normalize 0)"
+    bool_normalize maybe >/dev/null 2>&1
+    chk_rc "bool_normalize 非法值 → 非 0" "1" "$?"
+    _PBLOCK="$(sed -n '/^if ! _MASTER_PLACEMENT_MODE=/,/^esac$/p' "${MOD}")"
+    [ -n "${_PBLOCK}" ] || { echo "  FAIL 无法抽取 placement 开关块"; fail=1; }
+    : > "${TMP}/placement-values.yaml"
+    _placement_run() {   # <value> [values_path] → 输出 args 数组; 返回块退出码
+        (
+            set +u
+            MASTER_PLACEMENT="$1"
+            PLACEMENT_VALUES="${2:-${TMP}/placement-values.yaml}"
+            _PLACEMENT_ARGS=()
+            err() { :; }; warn() { :; }
+            eval "${_PBLOCK}"
+            printf '%s' "${_PLACEMENT_ARGS[*]}"
+        )
+    }
+    chk "placement 默认 true → 传 -f values" "-f ${TMP}/placement-values.yaml" \
+        "$(_placement_run true)"
+    chk "placement 大写/空白兼容( TRUE )" "-f ${TMP}/placement-values.yaml" \
+        "$(_placement_run ' TRUE ')"
+    chk "placement yes 别名 → 传 -f" "-f ${TMP}/placement-values.yaml" \
+        "$(_placement_run yes)"
+    chk "placement false → 不传 -f" "" "$(_placement_run false)"
+    _placement_run true "${TMP}/missing.yaml" >/dev/null 2>&1
+    chk_rc "placement true 但 values 缺失 → 失败" "1" "$?"
+    _placement_run maybe >/dev/null 2>&1
+    chk_rc "placement 非法值 → 失败" "1" "$?"
+
+    if command -v helm >/dev/null 2>&1 && [ -f "${VALUES}" ] && [ -f "${CHART}" ] \
+       && python3 -c 'import yaml' >/dev/null 2>&1; then
+        RENDER="${TMP}/render.yaml"
+        if ! helm template amd-gpu-operator "${CHART}" \
+                -f "${VALUES}" \
+                --set remediation.enabled=false \
+                --set kmm.enabled=true --set kmm.watch=true \
+                --set node-feature-discovery.enabled=true \
+                --set deviceConfig.spec.driver.enable=false > "${RENDER}" 2>"${TMP}/helm.err"; then
+            echo "  FAIL helm template 渲染失败: $(head -2 "${TMP}/helm.err" | tr '\n' ' ')"
+            fail=1
+        else
+            python3 - "${RENDER}" <<'PY' || fail=1
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as fh:
+    docs = [d for d in yaml.safe_load_all(fh) if isinstance(d, dict)]
+workloads = {}
+for d in docs:
+    kind = d.get("kind")
+    if kind in ("Deployment", "DaemonSet", "Job", "StatefulSet"):
+        workloads[(kind, (d.get("metadata") or {}).get("name", ""))] = d
+fail = False
+CP = "node-role.kubernetes.io/control-plane"
+UNC = "node.kubernetes.io/unschedulable"
+
+
+def ok(msg):
+    print("  ok  " + msg)
+
+
+def bad(msg):
+    global fail
+    fail = True
+    print("  FAIL " + msg)
+
+
+def podspec(d):
+    return ((d.get("spec") or {}).get("template") or {}).get("spec") or {}
+
+
+def has_master_selector(d):
+    return (podspec(d).get("nodeSelector") or {}).get(CP) == ""
+
+
+def has_required_master_affinity(d):
+    na = (podspec(d).get("affinity") or {}).get("nodeAffinity") or {}
+    req = na.get("requiredDuringSchedulingIgnoredDuringExecution") or {}
+    for term in req.get("nodeSelectorTerms") or []:
+        for expr in term.get("matchExpressions") or []:
+            if expr.get("key") == CP and expr.get("operator") == "Exists":
+                return True
+    return False
+
+
+def has_toleration(d, key):
+    return any(
+        t.get("key") == key and t.get("effect") == "NoSchedule"
+        for t in podspec(d).get("tolerations") or []
+    )
+
+
+non_ds = {k: v for k, v in workloads.items() if k[0] != "DaemonSet"}
+if not non_ds:
+    bad("未渲染任何非 DaemonSet 工作负载")
+for (kind, name), d in sorted(non_ds.items()):
+    if has_required_master_affinity(d):
+        ok(f"{kind}/{name} required master affinity")
+    else:
+        bad(f"{kind}/{name} 缺 required master affinity")
+
+# Deployment 与 NFD prune Job 要求 master nodeSelector + control-plane/unschedulable toleration;
+# AMD Helm hook Job 只消费 controllerManager.manager.tolerations + affinity(chart 不渲染 nodeSelector)。
+for (kind, name), d in sorted(non_ds.items()):
+    if kind == "Job" and name != "amd-gpu-operator-node-feature-discovery-prune":
+        if has_toleration(d, CP) and has_toleration(d, UNC):
+            ok(f"Hook Job/{name} master tolerations")
+        else:
+            bad(f"Hook Job/{name} 缺 control-plane/unschedulable toleration")
+        continue
+    if has_master_selector(d):
+        ok(f"{kind}/{name} master nodeSelector")
+    else:
+        bad(f"{kind}/{name} 缺 master nodeSelector")
+    if has_toleration(d, CP) and has_toleration(d, UNC):
+        ok(f"{kind}/{name} master tolerations")
+    else:
+        bad(f"{kind}/{name} 缺 control-plane/unschedulable toleration")
+
+# DaemonSet(如 NFD worker)必须保持非 master 约束(仍按节点能力/DeviceConfig 调度)
+ds = {k: v for k, v in workloads.items() if k[0] == "DaemonSet"}
+if not ds:
+    bad("未渲染 DaemonSet(NFD worker 等)")
+for (kind, name), d in sorted(ds.items()):
+    if has_master_selector(d) or has_required_master_affinity(d):
+        bad(f"DaemonSet/{name} 不应被约束到 master")
+    else:
+        ok(f"DaemonSet/{name} 保持非 master 约束")
+sys.exit(1 if fail else 0)
+PY
+        fi
+    else
+        echo "  skip helm 渲染校验(helm / PyYAML / chart 不可用)"
+    fi
+
+    # verify 端核对函数: master 节点识别 + 非 DaemonSet Pod 落点排查
+    awk '/^_amd_master_nodes\(\)/,/^}/' "${VERIFY}" > "${TMP}/fn-masters.sh"
+    awk '/^_amd_non_ds_off_master\(\)/,/^}/' "${VERIFY}" > "${TMP}/fn-off.sh"
+    chk "verify 可提取 _amd_master_nodes" "1" "$([ -s "${TMP}/fn-masters.sh" ] && echo 1 || echo 0)"
+    chk "verify 可提取 _amd_non_ds_off_master" "1" "$([ -s "${TMP}/fn-off.sh" ] && echo 1 || echo 0)"
+    VERIFY_TXT="$(cat "${VERIFY}")"
+    chk "verify 按开关校验 master placement" "1" "$(has 'AMD_GPU_OPERATOR_MASTER_PLACEMENT' "${VERIFY_TXT}")"
+    chk "verify 复用 bool_normalize 口径" "1" \
+        "$(has 'bool_normalize "${AMD_GPU_OPERATOR_MASTER_PLACEMENT:-true}"' "${VERIFY_TXT}")"
+    chk "模块复用 bool_normalize 口径" "1" \
+        "$(has 'bool_normalize "${MASTER_PLACEMENT}"' "${MODTXT}")"
+    chk "verify 非法开关值中止(不静默跳过)" "1" \
+        "$(has 'AMD_GPU_OPERATOR_MASTER_PLACEMENT 值非法' "${VERIFY_TXT}")"
+    if [ -s "${TMP}/fn-masters.sh" ] && [ -s "${TMP}/fn-off.sh" ]; then
+        # shellcheck disable=SC1090
+        source "${TMP}/fn-masters.sh"
+        # shellcheck disable=SC1090
+        source "${TMP}/fn-off.sh"
+        _NODES='{"items":[
+          {"metadata":{"name":"m1","labels":{"node-role.kubernetes.io/control-plane":""}}},
+          {"metadata":{"name":"m2","labels":{"node-role.kubernetes.io/master":""}}},
+          {"metadata":{"name":"w1","labels":{"kubernetes.io/hostname":"w1"}}}
+        ]}'
+        chk "master 节点列表(control-plane/master, 排除 worker)" "m1 m2" \
+            "$(printf '%s' "${_NODES}" | _amd_master_nodes)"
+        printf 'not-json' | _amd_master_nodes >/dev/null 2>&1
+        chk_rc "非法节点 JSON → 非 0" "2" "$?"
+        _PODS='{"items":[
+          {"metadata":{"name":"op","ownerReferences":[{"kind":"ReplicaSet"}]},"spec":{"nodeName":"m1"},"status":{"phase":"Running"}},
+          {"metadata":{"name":"drift","ownerReferences":[{"kind":"ReplicaSet"}]},"spec":{"nodeName":"w1"},"status":{"phase":"Running"}},
+          {"metadata":{"name":"ds-w","ownerReferences":[{"kind":"DaemonSet"}]},"spec":{"nodeName":"w1"},"status":{"phase":"Running"}},
+          {"metadata":{"name":"job-done","ownerReferences":[{"kind":"Job"}]},"spec":{"nodeName":"w1"},"status":{"phase":"Succeeded"}},
+          {"metadata":{"name":"job-pending","ownerReferences":[{"kind":"Job"}]},"spec":{},"status":{"phase":"Pending"}},
+          {"metadata":{"name":"terminating","ownerReferences":[{"kind":"ReplicaSet"}],"deletionTimestamp":"2026-01-01T00:00:00Z"},"spec":{"nodeName":"w1"},"status":{"phase":"Running"}}
+        ]}'
+        chk "仅标记非 DaemonSet 活跃 Pod 偏离 master" $'drift@w1\njob-pending@<unscheduled>' \
+            "$(printf '%s' "${_PODS}" | _amd_non_ds_off_master "m1 m2")"
+        printf 'not-json' | _amd_non_ds_off_master "m1" >/dev/null 2>&1
+        chk_rc "非法 Pod JSON → 非 0" "2" "$?"
+    fi
+    exit "${fail}"
+)
+
 echo "===== AMD chart 镜像提取(含完整性绊线) ====="
 _sec_amd_chart_images || fail=1
 echo "===== AMD 驱动裁决 + 卸载归属 ====="
@@ -490,6 +699,8 @@ echo "===== AMD 存量命名空间解析 ====="
 _sec_amd_namespace_resolution || fail=1
 echo "===== Radeon UMC ECC 健康阈值兼容 ====="
 _sec_amd_ecc_health || fail=1
+echo "===== AMD 非 DaemonSet 组件 master placement ====="
+_sec_amd_master_placement || fail=1
 
 echo ""
 if [ "${fail}" = "0" ]; then

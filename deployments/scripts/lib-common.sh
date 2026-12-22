@@ -2584,6 +2584,17 @@ kube_vip_resolve_target() {
 # 布尔归一化(cluster.conf 里 true/1/yes/on 都算开) —— 与 sync-kubespray-config.sh 的 _bool 同语义
 bool_is_true() { case "${1:-0}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
 
+# 严格布尔归一化(空白/大小写不敏感): 输出 true|false; 非法值返回 1(供需要校验非法配置的开关使用)。
+bool_normalize() {
+    local _v="${1:-}"
+    _v="${_v//[[:space:]]/}"
+    case "${_v,,}" in
+        true|1|yes|on) printf 'true' ;;
+        false|0|no|off) printf 'false' ;;
+        *) return 1 ;;
+    esac
+}
+
 # ---------------- API 入口: 模式判定与地址解析(见 docs/api-ha/04-decision.md §2) ----------------
 
 # 节点侧本地代理(kubespray nginx-proxy 静态 Pod)是否启用。

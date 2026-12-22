@@ -1536,6 +1536,31 @@ release 的遗留对象;③ 再删 CRD 与命名空间。只删同时匹配 rele
 
 ---
 
+### 18. 【2026-12-22】AMD GPU Operator 非 DaemonSet Pod 落到 worker / verify 报未位于 master
+
+**症状:** `kubectl -n amd-operator get pods -o wide` 中 controller-manager / KMM controller/webhook /
+内嵌 NFD master/gc 落在 worker; `--steps verify_amd_gpu` 报「非 DaemonSet Pod 未位于 master」
+(或显示 `<unscheduled>`)。
+
+**根因:** 旧安装尚未应用 `values-master-placement.yaml`; 显式配置了
+`AMD_GPU_OPERATOR_MASTER_PLACEMENT=false`; master 缺少 `node-role.kubernetes.io/control-plane` 标签;
+或节点存在 control-plane/master/unschedulable 之外的自定义污点导致 required 亲和放置无法调度。
+
+**解法:** 保持默认开启(`AMD_GPU_OPERATOR_MASTER_PLACEMENT=true`), 按 `REPEAT:0` 既有重跑方式
+(清 `amd_gpu` 断点状态/重装流程)重跑 `--steps amd_gpu`, 由 helm upgrade 以
+`values-master-placement.yaml` 滚动到新模板; 确认 master 带 control-plane 标签且污点为
+control-plane/master NoSchedule 或 unschedulable(均已在 tolerations 覆盖)。DaemonSet 组件
+(device plugin / node labeller / metrics exporter / NFD worker)不受 master 约束。
+确需关闭时设 `AMD_GPU_OPERATOR_MASTER_PLACEMENT=false`。
+
+**验证:** `verify_amd_gpu` ①b 打印「非 DaemonSet Pod 均位于 master 节点」;
+`bash deployments/scripts/tools/tests/test-gpu-vendor-probe.sh` 的「AMD 非 DaemonSet 组件 master placement」节通过。
+
+**相关命令:** `kubectl -n amd-operator get pods -o wide`; `kubectl get nodes --show-labels | grep control-plane`;
+`kubectl -n amd-operator get deploy -o yaml | grep -A12 -E 'nodeSelector|affinity'`。
+
+---
+
 ## 四、离线部署
 
 ### 1. 【单机/重装】`Drain node` → `Remove-node | List nodes` 报 `error: stat /etc/kubernetes/admin.conf: no such file or directory`

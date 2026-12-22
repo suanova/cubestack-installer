@@ -1,0 +1,136 @@
+# AMD GPU Operator master placement(由 16_amd_gpu.sh 通过 helm -f 传入, 默认启用)
+#
+# 目标: 除 DaemonSet 外的所有 operator Pod 默认调度到 master(control-plane)节点,
+#   把 GPU worker 留给 device plugin / node labeller / metrics exporter 等 DaemonSet
+#   与业务负载。受控对象:
+#     · gpu-operator controllerManager Deployment(含 pre-delete/post-delete/pre-upgrade hook Job,
+#       它们只读取 controllerManager.manager.tolerations 与 controllerManager.affinity)
+#     · KMM controller / webhook-server Deployment(KMM 启用时)
+#     · 内嵌 NFD master / gc Deployment 与 NFD prune Job(使用 master.nodeSelector/affinity/tolerations)
+#   不受控对象: 所有 DaemonSet(device plugin、node labeller、metrics exporter、NFD worker、
+#     topology-updater、KMM worker)不在此加 master 约束, 仍按节点能力/DeviceConfig 调度。
+#     remediation workflow controller 不在此列: 模块恒 remediation.enabled=false, 且 chart 未暴露
+#     其 tolerations values —— 单独加 required 亲和会在 master 污点/cordon 时造成 Pending。
+#
+# 说明:
+#   · required nodeAffinity 必须设置: Helm hook Job 不渲染 nodeSelector, 仅读取
+#     controllerManager.affinity; 若只加 nodeSelector, 升级/卸载 hook Pod 仍可能落 worker。
+#   · tolerations 覆盖 control-plane/master NoSchedule 与 node.kubernetes.io/unschedulable
+#     (兼容 master 保持 cordon 的集群, 与 master-placement.sh 口径一致)。
+#   · 开关: cluster.conf / cluster.defaults.conf 的 AMD_GPU_OPERATOR_MASTER_PLACEMENT=false
+#     可不传本文件(按 chart 默认调度)。
+controllerManager:
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+  manager:
+    tolerations:
+      - key: node-role.kubernetes.io/master
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node-role.kubernetes.io/control-plane
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node.kubernetes.io/unschedulable
+        operator: Exists
+        effect: NoSchedule
+kmm:
+  controller:
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: ""
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+    manager:
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Equal
+          value: ""
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Equal
+          value: ""
+          effect: NoSchedule
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
+  webhookServer:
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: ""
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+    webhookServer:
+      tolerations:
+        - key: node-role.kubernetes.io/master
+          operator: Equal
+          value: ""
+          effect: NoSchedule
+        - key: node-role.kubernetes.io/control-plane
+          operator: Equal
+          value: ""
+          effect: NoSchedule
+        - key: node.kubernetes.io/unschedulable
+          operator: Exists
+          effect: NoSchedule
+node-feature-discovery:
+  master:
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: ""
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+    tolerations:
+      - key: node-role.kubernetes.io/master
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node-role.kubernetes.io/control-plane
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node.kubernetes.io/unschedulable
+        operator: Exists
+        effect: NoSchedule
+  gc:
+    nodeSelector:
+      node-role.kubernetes.io/control-plane: ""
+    affinity:
+      nodeAffinity:
+        requiredDuringSchedulingIgnoredDuringExecution:
+          nodeSelectorTerms:
+            - matchExpressions:
+                - key: node-role.kubernetes.io/control-plane
+                  operator: Exists
+    tolerations:
+      - key: node-role.kubernetes.io/master
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node-role.kubernetes.io/control-plane
+        operator: Equal
+        value: ""
+        effect: NoSchedule
+      - key: node.kubernetes.io/unschedulable
+        operator: Exists
+        effect: NoSchedule

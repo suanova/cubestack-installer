@@ -22,6 +22,21 @@ operator 在运行期投递):
 | KMM | out-of-tree 驱动加载(容器驱动) | ⚠ opt-in(`AMD_GPU_DRIVER_DEPLOY=kmm`) |
 | DRA / test-runner / DCM / ANR | 未纳入本版离线支持(默认关) | ❌ |
 
+### 1.1 调度位置(默认)
+
+默认开启 `AMD_GPU_OPERATOR_MASTER_PLACEMENT=true`: **除 DaemonSet 外的所有已部署组件**
+(gpu-operator controller、KMM controller/webhook、内嵌 NFD master/gc 及 Helm hook Job)
+通过 `deployments/cubestack-addon/amd-gpu-operator/values-master-placement.yaml`
+强制调度到 master(`node-role.kubernetes.io/control-plane` required 亲和 + control-plane/master/
+`node.kubernetes.io/unschedulable` toleration, 与 `master-placement.sh` 口径一致)。
+DaemonSet 组件(device plugin / node labeller / metrics exporter / NFD worker / KMM worker)
+不受约束, 仍按节点能力与 DeviceConfig 部署。remediation controller 恒关闭
+(`remediation.enabled=false`)且 chart 未暴露其 tolerations values, 不纳入该 values。
+部署/升级时模块通过 helm `-f` 应用该约束; 存量安装按既有 `REPEAT:0` 重跑方式(清断点状态或
+重装流程)执行后由 helm upgrade 滚动生效。显式设 `AMD_GPU_OPERATOR_MASTER_PLACEMENT=false`
+可恢复 chart 默认调度(非 master 强制)。`verify_amd_gpu` 按同一开关校验非 DaemonSet Pod 的
+实际落点; 开关值空白/大小写不敏感, 兼容 `1/yes/on` 与 `0/no/off`。
+
 ## 2. 前置条件
 
 - 集群由本仓库部署完成(`k8s_deploy` + `k8s_registry` 可达);
@@ -130,6 +145,7 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 | `AMD_GPU_DRIVER_DEPLOY` | auto | auto/inbox/kmm |
 | `AMD_GPU_DRIVER_VERSION` | 30.20.1 | KMM 驱动版本(chart 默认; 仅 kmm 用) |
 | `AMD_GPU_DRIVER_IMAGE` | 空 | KMM 驱动镜像仓库(不含 tag; kmm 必填) |
+| `AMD_GPU_OPERATOR_MASTER_PLACEMENT` | true | 非 DaemonSet 组件默认钉 master(required 亲和 + toleration; 兼容 1/yes/on, 忽略空白/大小写); false=按 chart 默认 |
 | `NFD_ENABLED` | true | true=使用集群级 NFD, operator 内嵌 NFD 关闭 |
 
 > **存量命名空间兼容(2026-12-22)**: 默认命名空间由 `kube-amd-gpu` 改为 `amd-operator` 后,
@@ -140,7 +156,8 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 
 ## 7. 验证与边界
 
-`--steps verify_amd_gpu` 四步: ①全部 Pod Running/Completed ②DeviceConfig Ready
+`--steps verify_amd_gpu` 四步: ①全部 Pod Running/Completed, 并校验非 DaemonSet Pod 均在 master
+(受 `AMD_GPU_OPERATOR_MASTER_PLACEMENT` 门控) ②DeviceConfig Ready
 (无卡时 `NoMatchingNodes` 视为预期) ③AMD PCI 探测(0x1002 + display class, 或 `/dev/kfd`)
 ④**有卡**: NFD `amd-gpu` 标签 + `amd.com/gpu` allocatable + `rocm-terminal` 样例输出
 `ROCm available: True`; **无 AMD 卡**: 组件级通过 + 醒目"未验真卡"边界提示。
@@ -190,12 +207,15 @@ KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
 | `amd.com/gpu` allocatable 为空 | 设备插件日志 / DeviceConfig 条件 / `kubectl get node <node> -o json \| grep metricsexporter` | 驱动未加载、kubelet device-plugins 路径不一致; 或 Radeon 卡在 GECC 未启用时 exporter 报 `GPU_ECC_UNCORRECT_UMC` 假计数 → 节点 labels `metricsexporter.amd.com.gpu.*.state=unhealthy`(模块检测到 Radeon 会自动下发 `amd-exporter-health-config` 放宽 UMC 阈值并写入 DeviceConfig) |
 | KMM Module 不 Ready | `kubectl get modules -A`; 驱动构建 pod 日志 | 预编译镜像 tag 不存在 / cert-manager 未就绪 |
 | 只有部分节点有 GPU | `kubectl get nodes -o wide`; 节点 `uname -r` | 内核/OS 与预编译驱动 tag 不匹配 |
+| 非 DaemonSet Pod 落到 worker / verify 报未位于 master | `kubectl -n amd-operator get pods -o wide`; `kubectl get nodes --show-labels \| grep control-plane` | 未重跑 `--steps amd_gpu` 应用 placement values / master 缺 `control-plane` 标签 / 显式关了 `AMD_GPU_OPERATOR_MASTER_PLACEMENT` |
 | chart 升级后推送集异常 | `bash tools/images/amd-chart-images.sh <tgz>` | 提取绊线报错 = chart 形态漂移, 核对提取逻辑 |
 
 ## 10. chart 离线副本与升级流程(运维)
 
 **vendored 副本**: `deployments/cubestack-addon/amd-gpu-operator/gpu-operator-charts-v1.5.1.tgz`
-+ `.digest` 边车; 模块部署**恒用**这份本地副本,在线模式只用于比对刷新。
++ `.digest` 边车; 同目录 `values-master-placement.yaml` 为非 DaemonSet 组件 master placement
+覆写(升级 chart 时需确认 `controllerManager`/`kmm`/`node-feature-discovery` 字段仍兼容);
+模块部署**恒用**这份本地副本,在线模式只用于比对刷新。
 上游为普通 HTTP Helm 仓库 `https://rocm.github.io/gpu-operator`(仓库名 `rocm`,
 chart `gpu-operator-charts`),`helm pull` **不输出** OCI `Digest:` 行,因此边车记录
 tgz 文件的 sha256(`sha256:<hex>`),不是 OCI manifest digest。
