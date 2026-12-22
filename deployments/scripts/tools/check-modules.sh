@@ -736,6 +736,8 @@ fi
 # ★ 2026-09-28: 把 api-ha 线写的三个套件也挂进来 —— 它们此前**从来没被调度过** ⇒ test-sync-api-entry
 #   在 sync 新增"10 个版本钉子"要求后静默变红(用例 ⑤ 断言退出码)而无人发现。这四类回归
 #   (补丁层 / 收编映射 / 入口模式 / 本地代理)现在每轮 check-modules 都会跑到。
+# ★ 2026-12-22(PR #256 review): VM 支持四套离线回归(开关/标签契约、nmstate、
+#   NNCP 生成/apply 失败回退、OS 预检)接入 ⑮, 每次 PR 自动执行。
 for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-api-entry-mode.sh test-api-local-lb.sh test-sync-api-entry.sh \
            test-kubespray-version-select.sh \
@@ -761,7 +763,9 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-nodeport-leak-preflight.sh test-sync-versions.sh \
            test-offline-addon-images.sh test-k8s-registry-storage.sh \
            test-deploy-enable-deploy.sh test-ceph-health-fast.sh \
-           test-extra-modules-dirs.sh test-platform-modules-adapter.sh; do
+           test-extra-modules-dirs.sh test-platform-modules-adapter.sh \
+           test-vm-support-config.sh test-vm-nmstate.sh \
+           test-vm-host-nncp.sh test-vm-host-preflight.sh; do
     _tp="${REPO_ROOT}/deployments/scripts/tools/tests/${_t}"
     if [ ! -f "${_tp}" ]; then
         ck_fail "⑮ 离线套件缺失: ${_tp#${REPO_ROOT}/}(⑮ 的回归证据没了)"
