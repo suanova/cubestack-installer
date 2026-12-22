@@ -1750,8 +1750,65 @@ _ceph_host_ip() {   # <hostname> → stdout IP; 未找到返回 1
     return 1
 }
 
+# ---------------- Ceph 根盘空间 / mon_data_avail_warn 纯函数(共享: 预检 + 02_ceph.sh 复检) ----------------
+# 根盘可用 GiB + 可用百分比解析(与 Ceph mon statfs 的 bavail/blocks 口径一致)
+# 用法: ceph_root_avail_parse <total_mb> <avail_mb> → 输出 "<free_gib> <avail_pct>"(各一位小数)
+# 返回: 0=成功; 2=输入非法/total<=0
+ceph_root_avail_parse() {
+    local _total_mb="${1:-}" _avail_mb="${2:-}"
+    case "${_total_mb}" in ''|*[!0-9]*) return 2 ;; esac
+    case "${_avail_mb}" in ''|*[!0-9]*) return 2 ;; esac
+    [ "${_total_mb}" -gt 0 ] 2>/dev/null || return 2
+    awk -v t="${_total_mb}" -v a="${_avail_mb}" \
+        'BEGIN{printf "%.1f %.1f", a/1024, (a*100)/t}'
+}
+
+# Ceph mon_data_avail_warn 有效值(百分比整数 0-99)
+# 用法: ceph_mon_data_avail_warn_effective <显式值> <拓扑 single|multi>
+#   显式非空 → 校验并使用; 空 → single: 20, 其它: 30(Ceph 默认)
+# 返回: 0=成功(打印有效值); 1=显式值非法
+ceph_mon_data_avail_warn_effective() {
+    local _raw="${1:-}" _topo="${2:-multi}"
+    if [ -z "${_raw}" ]; then
+        if [ "${_topo}" = "single" ]; then echo 20; else echo 30; fi
+        return 0
+    fi
+    case "${_raw}" in
+        *[!0-9]*) err "CEPH_MON_DATA_AVAIL_WARN 必须是 0-99 的整数: '${_raw}'"; return 1 ;;
+    esac
+    _raw=$((10#${_raw}))
+    if [ "${_raw}" -gt 99 ]; then
+        err "CEPH_MON_DATA_AVAIL_WARN 必须是 0-99 的整数: '${_raw}'"
+        return 1
+    fi
+    echo "${_raw}"
+}
+
+# 存储节点根盘可用率预检阈值(百分比整数 1-99)
+# 用法: ceph_node_min_free_pct_effective <显式值> <有效 mon_data_avail_warn>
+#   显式非空 → 校验并使用; 空 → 有效 mon_data_avail_warn + 5(安全余量; 多节点默认 35, 单节点默认 25)
+#   说明: 对照 Ceph mon_data_avail_warn 默认 30% 要求根盘可用率高于阈值, 避免进入 [7/8] 空等 900s。
+# 返回: 0=成功(打印阈值); 1=显式值非法
+ceph_node_min_free_pct_effective() {
+    local _raw="${1:-}" _mon="${2:-30}" _p
+    case "${_mon}" in ''|*[!0-9]*) _mon=30 ;; esac
+    if [ -n "${_raw}" ]; then
+        case "${_raw}" in *[!0-9]*) err "CEPH_NODE_MIN_FREE_PCT 必须是 1-99 的整数: '${_raw}'"; return 1 ;; esac
+        _raw=$((10#${_raw}))
+        if [ "${_raw}" -lt 1 ] || [ "${_raw}" -gt 99 ]; then
+            err "CEPH_NODE_MIN_FREE_PCT 必须是 1-99 的整数: '${_raw}'"
+            return 1
+        fi
+        echo "${_raw}"
+        return 0
+    fi
+    _p=$(( _mon + 5 ))
+    [ "${_p}" -gt 99 ] && _p=99
+    echo "${_p}"
+}
+
 ceph_installable_check() {
-    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _avail_kb _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
+    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _min_pct _mon_warn="" _root_out="" _total_mb="" _avail_mb="" _free="" _avail_pct="" _parse_rc=0 _parsed="" _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
     [ "${1:-}" = "--probe" ] && _probe=1
     # ---------------- external ----------------
     if [ "${CEPH_MODE:-internal}" = "external" ]; then
@@ -1829,9 +1886,20 @@ ceph_installable_check() {
         return 1
     fi
     # 逐节点探测: 磁盘分类(显式盘校验是否为在用/混合/缺失; 自动模式取 free ∪ ceph)
-    #   + lvm2 + 根盘可用空间
+    #   + lvm2 + 根盘可用空间/可用率
     _min_free="${CEPH_NODE_MIN_FREE_GB:-20}"
     case "${_min_free}" in ''|*[!0-9]*) _min_free=20 ;; esac
+    # 与 02_ceph.sh 预检同口径的有效根盘可用率阈值(有效 mon_data_avail_warn + 5% 余量):
+    # 必须在清理旧 Ceph 集群之前拦截, 否则会出现"预检放行 → 删除旧集群 → 模块复检失败"的半破坏状态。
+    # 显式 CEPH_MON_DATA_AVAIL_WARN / CEPH_NODE_MIN_FREE_PCT 覆盖与模块一致; 非法值按不具备处理。
+    _mon_warn="$(ceph_mon_data_avail_warn_effective "${CEPH_MON_DATA_AVAIL_WARN:-}" "${_topo}" 2>/dev/null)" || {
+        echo "CEPH_MON_DATA_AVAIL_WARN 非法(需 0-99 整数)"
+        return 1
+    }
+    _min_pct="$(ceph_node_min_free_pct_effective "${CEPH_NODE_MIN_FREE_PCT:-}" "${_mon_warn}" 2>/dev/null)" || {
+        echo "CEPH_NODE_MIN_FREE_PCT 非法(需 1-99 整数)"
+        return 1
+    }
     while IFS= read -r _hn; do
         [ -n "${_hn}" ] || continue
         _ip="$(_ceph_host_ip "${_hn}" || true)"
@@ -1887,12 +1955,22 @@ ceph_installable_check() {
         fi
         ceph_preflight_node_ssh "${_ip}" 'command -v lvs >/dev/null 2>&1 || [ -x /usr/sbin/lvs ] || [ -x /sbin/lvs ]' >/dev/null 2>&1 \
             || _miss="${_miss} lvm2@${_hn}"
-        _avail_kb="$(ceph_preflight_node_ssh "${_ip}" "df -Pk / | awk 'NR==2{print \$4}'" 2>/dev/null || true)"
-        case "${_avail_kb}" in
-            ''|*[!0-9]*) _miss="${_miss} 根盘空间未知@${_hn}" ;;
-            *) [ "${_avail_kb}" -ge $(( _min_free * 1024 * 1024 )) ] \
-                   || _miss="${_miss} 根盘可用<${_min_free}GiB@${_hn}" ;;
-        esac
+        # 与 02_ceph.sh 的 _ceph_node_root_avail 同命令/同口径(df -Pm: total_mb avail_mb)
+        _root_out="$(ceph_preflight_node_ssh "${_ip}" "df -Pm / | awk 'NR==2{print \$2, \$4}'" 2>/dev/null || true)"
+        _total_mb=""; _avail_mb=""; _free=""; _avail_pct=""
+        read -r _total_mb _avail_mb <<< "${_root_out}" || true
+        _parse_rc=0
+        _parsed="$(ceph_root_avail_parse "${_total_mb:-}" "${_avail_mb:-}" 2>/dev/null)" || _parse_rc=$?
+        if [ "${_parse_rc}" -ne 0 ]; then
+            _miss="${_miss} 根盘空间未知@${_hn}"
+        else
+            read -r _free _avail_pct <<< "${_parsed}"
+            [ "${_avail_mb}" -ge $(( _min_free * 1024 )) ] \
+                || _miss="${_miss} 根盘可用<${_min_free}GiB@${_hn}"
+            if awk -v p="${_avail_pct}" -v m="${_min_pct}" 'BEGIN{exit !(p < m)}'; then
+                _miss="${_miss} 根盘可用率${_avail_pct}%<${_min_pct}%(mon_data_avail_warn=${_mon_warn}%+5%; CEPH_NODE_MIN_FREE_PCT 可覆盖)@${_hn}"
+            fi
+        fi
     done < <(ceph_storage_hosts)
     if [ "${_skip_disk}" = "0" ]; then
         [ "${_disk_nodes}" -gt 0 ] || {

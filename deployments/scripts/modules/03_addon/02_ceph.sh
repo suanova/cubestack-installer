@@ -109,63 +109,6 @@ ceph_engine_uninstall() {
     exit 0
 }
 
-# ---------------- Ceph 根盘空间 / mon_data_avail_warn 纯函数(便于离线回归) ----------------
-# 根盘可用 GiB + 可用百分比解析(与 Ceph mon statfs 的 bavail/blocks 口径一致)
-# 用法: ceph_root_avail_parse <total_mb> <avail_mb> → 输出 "<free_gib> <avail_pct>"(各一位小数)
-# 返回: 0=成功; 2=输入非法/total<=0
-ceph_root_avail_parse() {
-    local _total_mb="${1:-}" _avail_mb="${2:-}"
-    case "${_total_mb}" in ''|*[!0-9]*) return 2 ;; esac
-    case "${_avail_mb}" in ''|*[!0-9]*) return 2 ;; esac
-    [ "${_total_mb}" -gt 0 ] 2>/dev/null || return 2
-    awk -v t="${_total_mb}" -v a="${_avail_mb}" \
-        'BEGIN{printf "%.1f %.1f", a/1024, (a*100)/t}'
-}
-
-# Ceph mon_data_avail_warn 有效值(百分比整数 0-99)
-# 用法: ceph_mon_data_avail_warn_effective <显式值> <拓扑 single|multi>
-#   显式非空 → 校验并使用; 空 → single: 20, 其它: 30(Ceph 默认)
-# 返回: 0=成功(打印有效值); 1=显式值非法
-ceph_mon_data_avail_warn_effective() {
-    local _raw="${1:-}" _topo="${2:-multi}"
-    if [ -z "${_raw}" ]; then
-        if [ "${_topo}" = "single" ]; then echo 20; else echo 30; fi
-        return 0
-    fi
-    case "${_raw}" in
-        *[!0-9]*) err "CEPH_MON_DATA_AVAIL_WARN 必须是 0-99 的整数: '${_raw}'"; return 1 ;;
-    esac
-    _raw=$((10#${_raw}))
-    if [ "${_raw}" -gt 99 ]; then
-        err "CEPH_MON_DATA_AVAIL_WARN 必须是 0-99 的整数: '${_raw}'"
-        return 1
-    fi
-    echo "${_raw}"
-}
-
-# 存储节点根盘可用率预检阈值(百分比整数 1-99)
-# 用法: ceph_node_min_free_pct_effective <显式值> <有效 mon_data_avail_warn>
-#   显式非空 → 校验并使用; 空 → 有效 mon_data_avail_warn + 5(安全余量; 多节点默认 35, 单节点默认 25)
-#   说明: 对照 Ceph mon_data_avail_warn 默认 30% 要求根盘可用率高于阈值, 避免进入 [7/8] 空等 900s。
-# 返回: 0=成功(打印阈值); 1=显式值非法
-ceph_node_min_free_pct_effective() {
-    local _raw="${1:-}" _mon="${2:-30}" _p
-    case "${_mon}" in ''|*[!0-9]*) _mon=30 ;; esac
-    if [ -n "${_raw}" ]; then
-        case "${_raw}" in *[!0-9]*) err "CEPH_NODE_MIN_FREE_PCT 必须是 1-99 的整数: '${_raw}'"; return 1 ;; esac
-        _raw=$((10#${_raw}))
-        if [ "${_raw}" -lt 1 ] || [ "${_raw}" -gt 99 ]; then
-            err "CEPH_NODE_MIN_FREE_PCT 必须是 1-99 的整数: '${_raw}'"
-            return 1
-        fi
-        echo "${_raw}"
-        return 0
-    fi
-    _p=$(( _mon + 5 ))
-    [ "${_p}" -gt 99 ] && _p=99
-    echo "${_p}"
-}
-
 # ---------------- 共享 Rook-Ceph 部署引擎 ----------------
 # 多节点(02 模块自身)与单节点(tools/k8s/ceph-single-node.sh)共用同一套引擎:
 #   · 单节点脚本设置 profile(mon=1/mgr=1/size=1/CEPH_MIN_NODES=1)后

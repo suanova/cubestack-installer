@@ -18,6 +18,8 @@
 #   ⑬ 自动检测无可用盘(全为 inuse) → 不具备(日志列出当前磁盘/占用)
 #   ⑭ 分类器: 排除盘 excluded / 挂载盘 inuse / 旧 Ceph 盘 ceph(允许覆盖安装)
 #   ⑮ local-path 回退根盘容量检查(>=LOCAL_PATH_MIN_ROOT_DISK_GB; 不足红色警告但不阻断)
+#   ⑯ 共享预检根盘可用率阈值(与 02_ceph.sh 同口径: 有效 mon_data_avail_warn + 5%; 显式覆盖;
+#      百分比不足在清理/回退判定前拦截; 保留 GiB 要求)
 #
 # 用法: bash deployments/scripts/tools/tests/test-ceph-fallback.sh
 # ============================================================
@@ -35,7 +37,7 @@ _CLS_INUSE_N1='timeout() { case "$*" in *ceph-detect-disks.sh*) printf "n1\t/dev
 _CLS_MIXED_N1='timeout() { case "$*" in *ceph-detect-disks.sh*) printf "n1\t/dev/vdb\tmixed\tceph + 已挂载 /data\n" ;; *) command timeout "$@" ;; esac; }'
 _CLS_MISS_N1='timeout() { case "$*" in *ceph-detect-disks.sh*) printf "n1\t/dev/vdc\tfree\tok\n" ;; *) command timeout "$@" ;; esac; }'
 _CLS_CEPH_N1='timeout() { case "$*" in *ceph-detect-disks.sh*) printf "n1\t/dev/vdb\tceph\tvdb: 文件系统 ceph_bluestore\n" ;; *) command timeout "$@" ;; esac; }'
-_NODE1_STUB='ceph_preflight_node_ssh() { case "$2" in *df*) echo 104857600 ;; *) return 0 ;; esac; }; NODES=("master,n1,10.0.0.1,root,pw");'
+_NODE1_STUB='ceph_preflight_node_ssh() { case "$2" in *df*) echo "102400 102400" ;; *) return 0 ;; esac; }; NODES=("master,n1,10.0.0.1,root,pw");'
 
 run() {  # run <shell-code>
     ( set +u
@@ -114,7 +116,7 @@ chk "单节点显式 2 盘 size=2 通过" "$(run "${_CLS_FREE_N1}; ${_NODE1_STUB
 
 echo "== ⑩ 多节点容量按有效故障域计量 =="
 # 3 块盘分布在 2 台主机: osd 域满足 3 副本, host 域不满足(n3 只有 inuse 盘)
-_fd_stub='ceph_preflight_node_ssh() { case "$2" in *df*) echo 104857600 ;; *) return 0 ;; esac; }; timeout() { case "$*" in *ceph-detect-disks.sh*--node\ n1*) printf "n1\t/dev/vdb\tfree\tok\nn1\t/dev/vdc\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n2*) printf "n2\t/dev/vdb\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n3*) printf "n3\t/dev/vdb\tinuse\t已挂载 /data（ext4）\n" ;; *) return 0 ;; esac; }; NODES=("master,n1,10.0.0.1,root,pw" "master,n2,10.0.0.2,root,pw" "master,n3,10.0.0.3,root,pw"); CEPH_MODE=internal CEPH_TOPOLOGY=auto CEPH_POOL_REPLICAS=3 '
+_fd_stub='ceph_preflight_node_ssh() { case "$2" in *df*) echo "102400 102400" ;; *) return 0 ;; esac; }; timeout() { case "$*" in *ceph-detect-disks.sh*--node\ n1*) printf "n1\t/dev/vdb\tfree\tok\nn1\t/dev/vdc\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n2*) printf "n2\t/dev/vdb\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n3*) printf "n3\t/dev/vdb\tinuse\t已挂载 /data（ext4）\n" ;; *) return 0 ;; esac; }; NODES=("master,n1,10.0.0.1,root,pw" "master,n2,10.0.0.2,root,pw" "master,n3,10.0.0.3,root,pw"); CEPH_MODE=internal CEPH_TOPOLOGY=auto CEPH_POOL_REPLICAS=3 '
 chk "osd 故障域 3 OSD/2 主机通过" "$(run "${_fd_stub}CEPH_POOL_FAILURE_DOMAIN=osd; ceph_installable_check --probe >/dev/null 2>&1; echo \$?")" "0"
 chk "host 故障域 2 主机拒绝" "$(run "${_fd_stub}CEPH_POOL_FAILURE_DOMAIN=host; ceph_installable_check --probe >/dev/null 2>&1; echo \$?")" "1"
 
@@ -168,5 +170,50 @@ out="$(run '
     ceph_apply_fallback_decision; echo "RC=$?"' 2>&1)"
 chk_contains "回退根盘不足仍返回 10(警告不阻断)" "RC=10" "${out}"
 chk_contains "回退输出含红底警告" $'\033[41m\033[97m' "${out}"
+
+echo "== ⑯ 共享预检根盘可用率阈值(清理/回退判定之前拦截) =="
+# 500GiB 根盘 / 160GiB 可用 = 32.0%; 单节点默认阈值 25%(mon_data_avail_warn 20 + 5), 多节点默认 35%(30 + 5)
+_pct_df_stub() {  # <total_mb> <avail_mb> → single-node ceph_preflight_node_ssh 桩
+    printf 'ceph_preflight_node_ssh() { case "$2" in *df*) echo "%s %s" ;; *) return 0 ;; esac; }' "$1" "$2"
+}
+_PCT_SINGLE='NODES=("master,n1,10.0.0.1,root,pw"); CEPH_MODE=internal CEPH_TOPOLOGY=single CEPH_DATA_DISKS="n1:/dev/vdb"; '
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "单节点 32% >= 25% → rc=0" "${rc}" "0"
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 128000); ${_PCT_SINGLE} ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "单节点 25.0% 边界(等于阈值) → rc=0" "${rc}" "0"
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 122880); ${_PCT_SINGLE} ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "单节点 24% < 25% → rc=1" "${rc}" "1"
+chk_contains "指出根盘可用率不足及阈值/覆盖变量" "根盘可用率24.0%<25%(mon_data_avail_warn=20%+5%; CEPH_NODE_MIN_FREE_PCT 可覆盖)" "${out}"
+# 显式 CEPH_MON_DATA_AVAIL_WARN 参与阈值: 15+5=20 → 24% 通过; 25+5=30 → 24% 拒绝
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 122880); ${_PCT_SINGLE} CEPH_MON_DATA_AVAIL_WARN=15 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "显式 CEPH_MON_DATA_AVAIL_WARN=15(阈值 20) → 24% 通过" "${rc}" "0"
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 122880); ${_PCT_SINGLE} CEPH_MON_DATA_AVAIL_WARN=25 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "显式 CEPH_MON_DATA_AVAIL_WARN=25(阈值 30) → 24% 拒绝" "${rc}" "1"
+# 显式 CEPH_NODE_MIN_FREE_PCT 覆盖: 32% 下阈值 33 拒绝 / 阈值 30 通过
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} CEPH_NODE_MIN_FREE_PCT=33 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "显式 CEPH_NODE_MIN_FREE_PCT=33 → 32% 拒绝" "${rc}" "1"
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} CEPH_NODE_MIN_FREE_PCT=30 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "显式 CEPH_NODE_MIN_FREE_PCT=30 → 32% 通过" "${rc}" "0"
+# 多节点默认阈值 35%(mon_data_avail_warn=30+5): 32% 拒绝; 显式 warn=25(阈值 30)时通过
+_multi_pct_stub='timeout() { case "$*" in *ceph-detect-disks.sh*--node\ n1*) printf "n1\t/dev/vdb\tfree\tok\nn1\t/dev/vdc\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n2*) printf "n2\t/dev/vdb\tfree\tok\n" ;; *ceph-detect-disks.sh*--node\ n3*) printf "n3\t/dev/vdb\tinuse\t已挂载 /data（ext4）\n" ;; *) return 0 ;; esac; }; ceph_preflight_node_ssh() { case "$2" in *df*) echo "512000 163840" ;; *) return 0 ;; esac; }; NODES=("master,n1,10.0.0.1,root,pw" "master,n2,10.0.0.2,root,pw" "master,n3,10.0.0.3,root,pw"); CEPH_MODE=internal CEPH_TOPOLOGY=auto CEPH_POOL_REPLICAS=3 CEPH_POOL_FAILURE_DOMAIN=osd '
+out="$(run "${_multi_pct_stub}; ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "多节点默认 35% → 32% 拒绝" "${rc}" "1"
+chk_contains "多节点提示默认阈值 35%" "根盘可用率32.0%<35%" "${out}"
+out="$(run "${_multi_pct_stub}; CEPH_MON_DATA_AVAIL_WARN=25 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "多节点显式 warn=25(阈值 30) → 32% 通过" "${rc}" "0"
+# 百分比不足时 fallback decision 在清理前回退(10 + none/local-path), 不会进入删除旧集群路径
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 122880); ${_PCT_SINGLE} CEPH_FALLBACK_TO_LOCALPATH=true ceph_apply_fallback_decision >/dev/null 2>&1; printf '%s|%s|%s|%s\n' \"\$?\" \"\$CEPH_MODE\" \"\$REGISTRY_STORAGE_CLASS\" \"\$LOCAL_PATH_ENABLED\"")"
+chk "百分比不足 → 回退 decision 10 + none/local-path/true" "${out}" "10|none|local-path|true"
+# 保留既有 GiB 要求: 50GiB 根盘 / 15GiB 可用(30% 通过百分比)但 < CEPH_NODE_MIN_FREE_GB=20 → 拒绝
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 51200 15360); ${_PCT_SINGLE} ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "GiB 要求保留: 15GiB < 20GiB → rc=1" "${rc}" "1"
+chk_contains "保留 GiB 不足提示" "根盘可用<20GiB" "${out}"
+# 非法显式阈值 → 不具备(返回 1), 不进入部署
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} CEPH_NODE_MIN_FREE_PCT=0 ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "非法 CEPH_NODE_MIN_FREE_PCT=0 → rc=1" "${rc}" "1"
+chk_contains "非法阈值提示变量名" "CEPH_NODE_MIN_FREE_PCT 非法" "${out}"
+out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} CEPH_MON_DATA_AVAIL_WARN=abc ceph_installable_check --probe" 2>&1)"; rc=$?
+chk "非法 CEPH_MON_DATA_AVAIL_WARN=abc → rc=1" "${rc}" "1"
+chk_contains "非法 mon 阈值提示变量名" "CEPH_MON_DATA_AVAIL_WARN 非法" "${out}"
 
 exit "${fail}"
