@@ -79,7 +79,7 @@ sudo ./deploy-cluster.sh --steps amd_gpu
 ```
 
 > 在线物化/安装:`amd-gpu-operator` 镜像组非 optional,`install-online.sh` 物化时默认包含;
-> 启用模块用 `AMD_GPU_OPERATOR_ENABLED=true`(或集群就绪后 `--enable amd_gpu`),
+> 启用模块默认开启(显式关闭用 `AMD_GPU_OPERATOR_ENABLED=false`; 或集群就绪后 `--enable amd_gpu`),
 > 无需额外的厂商专用开关。
 
 chart 刷新: `AMD_GPU_OPERATOR_CHART_SYNC=auto`(默认)仅在在线部署
@@ -116,14 +116,14 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `AMD_GPU_OPERATOR_ENABLED` | false | 总开关(`--enable amd_gpu` / `--steps amd_gpu`) |
+| `AMD_GPU_OPERATOR_ENABLED` | true | 总开关(默认启用; 显式 false 关闭; `--enable amd_gpu` / `--steps amd_gpu`) |
 | `ONLINE_DEPLOY_AMD_GPU_OPERATOR` | false | false=离线(tar→内网 registry) / true=在线 |
 | `AMD_GPU_OPERATOR_VERSION` | v1.5.1 | chart 与组件版本(★ 升级只改 `versions/base.yaml`) |
 | `AMD_GPU_DEVICE_PLUGIN_VERSION` | 1.31.0.12 | device plugin tag(labeller = `labeller-<ver>`) <!-- secret-scan: allow(AMD device plugin version, not a public IPv4) -->
 | `AMD_GPU_NFD_VERSION` | v0.18.3 | chart 自带 NFD tag |
 | `AMD_GPU_BUSYBOX_TAG` | 1.36 | init container |
 | `AMD_GPU_ROCM_TERMINAL_TAG` | 6.4 | 验证样例 |
-| `AMD_GPU_OPERATOR_NAMESPACE` | kube-amd-gpu | 命名空间 |
+| `AMD_GPU_OPERATOR_NAMESPACE` | amd-operator | 命名空间 |
 | `AMD_GPU_OPERATOR_RELEASE` | amd-gpu-operator | Helm release |
 | `AMD_GPU_OPERATOR_CHART_SYNC` | auto | chart 刷新 auto/online/offline |
 | `AMD_GPU_OPERATOR_ONLINE_IMAGE_BASE` | 空 | 仅在线: 镜像前缀(如 Harbor mirrors) |
@@ -146,7 +146,7 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 真卡首验清单:
 
 ```bash
-kubectl -n kube-amd-gpu get pods,ds            # 全绿
+kubectl -n amd-operator get pods,ds            # 全绿
 kubectl get nodes -l feature.node.kubernetes.io/amd-gpu=true
 kubectl get nodes -o json | grep -A2 'amd.com/gpu'
 sudo ./deploy-cluster.sh --steps verify_amd_gpu
@@ -154,9 +154,18 @@ sudo ./deploy-cluster.sh --steps verify_amd_gpu
 
 ## 8. 卸载与残留
 
-`cluster-teardown` 反序优雅卸载,或 `helm uninstall amd-gpu-operator -n kube-amd-gpu`。
-模块清理: DeviceConfig(finalizer)→ `deviceconfigs.amd.com` / `remediationworkflowstatuses.amd.com` /
+`cluster-teardown` 反序优雅卸载,或 `helm uninstall amd-gpu-operator -n amd-operator`。
+模块卸载顺序: 先摘 DeviceConfig finalizer 并删除该 CR(避免 `helm uninstall --wait` 卡在
+finalizer 上超时)→ `helm uninstall`(尽力)→ 按 Helm 注记(`meta.helm.sh/release-name` +
+`meta.helm.sh/release-namespace`)清理遗留的集群级资源(ClusterRole/Binding、DeviceClass、
+AMD NodeFeatureRule、webhook)→ `deviceconfigs.amd.com` / `remediationworkflowstatuses.amd.com` /
 KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
+
+> **跨命名空间重装**: 若旧 `helm uninstall --wait` 曾超时且命名空间已被删除, release secret
+> 会随命名空间消失, 但 chart 的集群级资源仍带旧 `release-namespace` 注记, 新命名空间
+> `helm install` 会报 `invalid ownership metadata`。新版卸载分支已按上述注记幂等清理;
+> 手工卸载残留时可查 `kubectl get clusterrole,clusterrolebinding,deviceclasses.resource.k8s.io,nodefeaturerules.nfd.k8s-sigs.io -o json`
+> 中 `meta.helm.sh/release-name=amd-gpu-operator` 的对象。
 
 > **归属保护**: 卸载分支只处理本安装器登记过的安装(`kube-system/cubestack-install-record`
 > 含 `amd_gpu`)。命名空间或 CRD 存在本身不算所有权证据 —— 手工安装的同名 chart / 其它
@@ -171,7 +180,7 @@ KMM CRD → chart 自带 NFD 的 CRD(集群级 NFD 时保留)→ 命名空间。
 |---|---|---|
 | Pod ImagePullBackOff(离线) | 镜像是否推入 registry:`curl <registry>/v2/.../tags/list` | 离线 tar 缺料(看模块推送日志"未就绪") |
 | DeviceConfig `NoMatchingNodes` | `kubectl get nodes -l feature.node.kubernetes.io/amd-gpu=true` | NFD 未就绪/NodeFeatureRule 缺失 |
-| device plugin pod CrashLoop | `kubectl -n kube-amd-gpu logs ds/<device-plugin>` | `/dev/kfd` 不存在(宿主驱动未装) |
+| device plugin pod CrashLoop | `kubectl -n amd-operator logs ds/<device-plugin>` | `/dev/kfd` 不存在(宿主驱动未装) |
 | `amd.com/gpu` allocatable 为空 | 设备插件日志 / DeviceConfig 条件 / `kubectl get node <node> -o json \| grep metricsexporter` | 驱动未加载、kubelet device-plugins 路径不一致; 或 Radeon 卡在 GECC 未启用时 exporter 报 `GPU_ECC_UNCORRECT_UMC` 假计数 → 节点 labels `metricsexporter.amd.com.gpu.*.state=unhealthy`(模块检测到 Radeon 会自动下发 `amd-exporter-health-config` 放宽 UMC 阈值并写入 DeviceConfig) |
 | KMM Module 不 Ready | `kubectl get modules -A`; 驱动构建 pod 日志 | 预编译镜像 tag 不存在 / cert-manager 未就绪 |
 | 只有部分节点有 GPU | `kubectl get nodes -o wide`; 节点 `uname -r` | 内核/OS 与预编译驱动 tag 不匹配 |

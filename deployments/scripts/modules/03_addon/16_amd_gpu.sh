@@ -47,12 +47,53 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
+# 清理 Helm release 遗留/孤儿的集群级资源(按 Helm 注记精确匹配 release-name + release-namespace)。
+# 背景(2026-12-22 实机): helm uninstall --wait 会卡在带 finalizer 的 DeviceConfig 上超时;
+# 随后命名空间被强制删除 → release secret 消失, Helm 无法再追踪, 但 chart 的集群级资源
+# (ClusterRole/Binding、DeviceClass、NodeFeatureRule、webhook)仍带旧 release-namespace 注记,
+# 换命名空间重装时 helm install 报 "invalid ownership metadata"。这里不依赖 release secret,
+# 按注记幂等清理; 只删同时匹配 release-name 与 release-namespace 的资源, 不误伤同名 release。
+_amd_cleanup_helm_cluster_resources() {   # <namespace> <release>
+    local _ns="$1" _rel="$2" _kind _json _names
+    for _kind in clusterrole clusterrolebinding \
+                 deviceclasses.resource.k8s.io \
+                 nodefeaturerules.nfd.k8s-sigs.io \
+                 validatingwebhookconfigurations.admissionregistration.k8s.io \
+                 mutatingwebhookconfigurations.admissionregistration.k8s.io; do
+        _json="$( (SSH "${K}" get "${_kind}" -o json 2>/dev/null) || true )"
+        [ -n "${_json}" ] || continue
+        _names="$(printf '%s' "${_json}" | python3 -c '
+import json, sys
+rel, ns = sys.argv[1], sys.argv[2]
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+names = []
+for it in d.get("items", []) or []:
+    md = it.get("metadata", {}) or {}
+    ann = md.get("annotations") or {}
+    if ann.get("meta.helm.sh/release-name") == rel and ann.get("meta.helm.sh/release-namespace") == ns:
+        name = md.get("name", "")
+        if name:
+            names.append(name)
+if names:
+    print(" ".join(names))
+' "${_rel}" "${_ns}" 2>/dev/null || true)"
+        [ -n "${_names}" ] || continue
+        say "  amd: 清理遗留集群级资源 ${_kind}: ${_names}"
+        # shellcheck disable=SC2086
+        SSH "${K}" delete "${_kind}" ${_names} --ignore-not-found --wait=false >/dev/null 2>&1 </dev/null || true
+    done
+}
+
 # 卸载分支(优雅覆盖): 位于 TOGGLE 检查之前(GPU 开关关掉也要能卸旧装)。
-# 序列: 安装登记归属校验 → helm uninstall(尽力) → DeviceConfig/CRD → 命名空间。
+# 序列: 安装登记归属校验 → DeviceConfig(finalizer 预清) → helm uninstall(尽力)
+#       → 集群级 Helm 遗留清理 → CRD → 命名空间。
 # ⚠ 资源存在不构成所有权: 只有登记(cubestack-install-record 含 amd_gpu)才允许删除。
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     init_remote_kubectl || exit 1
-    _ns="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+    _ns="${AMD_GPU_OPERATOR_NAMESPACE:-amd-operator}"
     _rel="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
     # ★ 归属判定(2026-12-21 CodeRabbit Major): 命名空间/DeviceConfig CRD 的存在**不能**
     #   当作所有权证据 —— 它们可能属于其它控制器(手工安装的同名 chart、共享 KMM/NFD),
@@ -80,6 +121,13 @@ else:
         say "    保留命名空间 ${_ns}/CRD; 确认是残留需手工清理时见 docs/amd-gpu-operator.md 卸载节"
         exit 0
     fi
+    # DeviceConfig 带 operator finalizer: 必须在 helm uninstall **之前**摘除并有界删除 ——
+    # 否则 helm uninstall --wait 会卡在 finalizer 上超时, 随后命名空间被删、release secret
+    # 消失, chart 的集群级资源(ClusterRole/Binding、DeviceClass、NodeFeatureRule)成为孤儿,
+    # 换命名空间重装时报 Helm "invalid ownership metadata"。
+    say "  预清理 DeviceConfig(finalizer)..."
+    SSH "${K} -n ${_ns} patch deviceconfig default --type=merge -p '{\"metadata\":{\"finalizers\":null}}' >/dev/null 2>&1" || true
+    SSH "timeout 30 ${K} -n ${_ns} delete deviceconfig default --ignore-not-found --wait=false >/dev/null 2>&1" || true
     if command -v helm >/dev/null 2>&1 && sync_kubeconfig >/dev/null 2>&1; then
         say "  amd: helm uninstall ${_rel}(ns=${_ns})..."
         helm uninstall "${_rel}" -n "${_ns}" --wait --timeout 180s >/dev/null 2>&1 \
@@ -87,10 +135,9 @@ else:
     else
         warn "  helm 不可用 / kubeconfig 同步失败 → 跳过 helm uninstall, 直接残留清理"
     fi
-    say "  清理 DeviceConfig 与 CRD/命名空间残留(幂等)..."
-    # DeviceConfig 带 operator finalizer: 先显式摘除再有界删除, 防 CR 永久 Terminating。
-    SSH "${K} -n ${_ns} patch deviceconfig default --type=merge -p '{\"metadata\":{\"finalizers\":null}}' >/dev/null 2>&1" || true
-    SSH "timeout 30 ${K} -n ${_ns} delete deviceconfig default --ignore-not-found --wait=false >/dev/null 2>&1" || true
+    # 无论 helm uninstall 成功/超时/无 release, 都按 Helm 注记清理遗留的集群级资源(幂等)。
+    _amd_cleanup_helm_cluster_resources "${_ns}" "${_rel}"
+    say "  清理 CRD 与命名空间残留(幂等)..."
     for _crd in deviceconfigs.amd.com remediationworkflowstatuses.amd.com \
                 modules.kmm.sigs.x-k8s.io nodemodulesconfigs.kmm.sigs.x-k8s.io; do
         delete_crd_with_finalizer_cleanup "${_crd}"
@@ -111,7 +158,7 @@ else:
 fi
 
 # ---------------- 派生变量(全部来自 cluster.conf) ----------------
-NS="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+NS="${AMD_GPU_OPERATOR_NAMESPACE:-amd-operator}"
 RELEASE="${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}"
 CHART_VER="${AMD_GPU_OPERATOR_VERSION:-v1.5.1}"
 CHART_REF="${AMD_GPU_OPERATOR_CHART_REF:-gpu-operator-charts}"
@@ -223,11 +270,11 @@ if [ "${AMD_LIST_IMAGES:-false}" = "true" ]; then
 fi
 
 # ---- 开关 ----
-_amd_enabled="${AMD_GPU_OPERATOR_ENABLED:-false}"
+_amd_enabled="${AMD_GPU_OPERATOR_ENABLED:-true}"
 _amd_enabled="${_amd_enabled//[[:space:]]/}"
 case "${_amd_enabled,,}" in
     true|1|yes|on) ;;
-    *) say "AMD_GPU_OPERATOR_ENABLED=${AMD_GPU_OPERATOR_ENABLED:-false}, 跳过 AMD GPU Operator"; exit 0 ;;
+    *) say "AMD_GPU_OPERATOR_ENABLED=${AMD_GPU_OPERATOR_ENABLED:-true}, 跳过 AMD GPU Operator"; exit 0 ;;
 esac
 unset _amd_enabled
 

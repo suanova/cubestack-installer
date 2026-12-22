@@ -154,7 +154,7 @@ def main() -> int:
 sys.exit(main())
 PY
 
-if ! helm template amd-gpu-operator "${CHART}" -n kube-amd-gpu "$@" \
+if ! helm template amd-gpu-operator "${CHART}" -n amd-operator "$@" \
         | python3 "${_workdir}/extract.py" "${_require_kmm}" "${_require_nfd}"; then
     echo "【错误】chart 渲染或镜像提取失败: ${CHART}" >&2
     exit 1

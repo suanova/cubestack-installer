@@ -24,7 +24,7 @@ load_config
 
 init_remote_kubectl || exit 1
 
-NS="${AMD_GPU_OPERATOR_NAMESPACE:-kube-amd-gpu}"
+NS="${AMD_GPU_OPERATOR_NAMESPACE:-amd-operator}"
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 # 直连端点(NodePort 模式下端口是 REGISTRY_NODEPORT 而非 5000; 部署机预检必须走直连端点)
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"

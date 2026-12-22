@@ -273,6 +273,72 @@ _sec_amd_driver_policy() (
     exit "${fail}"
 )
 
+_sec_amd_uninstall_cleanup() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/amd-uninstall-cleanup"; mkdir -p "${TMP}"
+    MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    awk '/^_amd_cleanup_helm_cluster_resources\(\)/,/^}/' "${MOD}" > "${TMP}/fn.sh"
+    [ -s "${TMP}/fn.sh" ] || { echo "  FAIL 无法抽取 _amd_cleanup_helm_cluster_resources"; exit 1; }
+    cat > "${TMP}/fixture-cr.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"amd-match","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"kube-amd-gpu"}}},
+ {"metadata":{"name":"other-ns","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"other-ns"}}},
+ {"metadata":{"name":"other-rel","annotations":{"meta.helm.sh/release-name":"other-release","meta.helm.sh/release-namespace":"kube-amd-gpu"}}},
+ {"metadata":{"name":"no-annotations"}}
+]}
+JSON
+    cat > "${TMP}/fixture-nfr.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"amd-gpu-label-nfd-rule","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"kube-amd-gpu"}}},
+ {"metadata":{"name":"other-nfr","annotations":{}}}
+]}
+JSON
+    cat > "${TMP}/fixture-dc.json" <<'JSON'
+{"items":[
+ {"metadata":{"name":"gpu.amd.com","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"kube-amd-gpu"}}}
+]}
+JSON
+    : > "${TMP}/deleted.log"
+    SSH() {
+        case "$*" in
+            *"get clusterrole -o json"*) cat "${TMP}/fixture-cr.json" ;;
+            *"get nodefeaturerules.nfd.k8s-sigs.io -o json"*) cat "${TMP}/fixture-nfr.json" ;;
+            *"get deviceclasses.resource.k8s.io -o json"*) cat "${TMP}/fixture-dc.json" ;;
+            *" delete "*) printf '%s\n' "$*" >> "${TMP}/deleted.log" ;;
+            *) return 1 ;;
+        esac
+    }
+    say() { :; }
+    K="sudo kubectl"
+    source "${TMP}/fn.sh"
+    set -e
+    _amd_cleanup_helm_cluster_resources "kube-amd-gpu" "amd-gpu-operator"
+    chk "清理仅删本 release 的 ClusterRole" "1" "$(grep -cF 'delete clusterrole amd-match' "${TMP}/deleted.log" || true)"
+    chk "不误删其它 namespace 的 ClusterRole" "0" "$(grep -cF 'other-ns' "${TMP}/deleted.log" || true)"
+    chk "不误删其它 release 的 ClusterRole" "0" "$(grep -cF 'other-rel' "${TMP}/deleted.log" || true)"
+    chk "不误删无 Helm 注记的 ClusterRole" "0" "$(grep -cF 'no-annotations' "${TMP}/deleted.log" || true)"
+    chk "清理本 release 的 NodeFeatureRule" "1" "$(grep -cF 'delete nodefeaturerules.nfd.k8s-sigs.io amd-gpu-label-nfd-rule' "${TMP}/deleted.log" || true)"
+    chk "不误删无 Helm 注记的 NodeFeatureRule" "0" "$(grep -cF 'other-nfr' "${TMP}/deleted.log" || true)"
+    chk "清理本 release 的 DeviceClass" "1" "$(grep -cF 'delete deviceclasses.resource.k8s.io gpu.amd.com' "${TMP}/deleted.log" || true)"
+    # 顺序围栏: finalizer 预清 → helm uninstall → 集群级遗留清理 → 删命名空间
+    MODTXT="$(cat "${MOD}")"
+    _dc_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'patch deviceconfig default --type=merge' | head -1 | cut -d: -f1)"
+    _helm_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'helm uninstall "${_rel}" -n "${_ns}"' | head -1 | cut -d: -f1)"
+    _clean_line="$(printf '%s\n' "${MODTXT}" | grep -nF '_amd_cleanup_helm_cluster_resources "${_ns}" "${_rel}"' | head -1 | cut -d: -f1)"
+    _ns_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'delete ns ${_ns}' | head -1 | cut -d: -f1)"
+    chk "DeviceConfig finalizer 预清在 helm uninstall 之前" "1" \
+        "$([ -n "${_dc_line}" ] && [ -n "${_helm_line}" ] && [ "${_dc_line}" -lt "${_helm_line}" ] && echo 1 || echo 0)"
+    chk "集群级遗留清理在 helm uninstall 之后" "1" \
+        "$([ -n "${_helm_line}" ] && [ -n "${_clean_line}" ] && [ "${_helm_line}" -lt "${_clean_line}" ] && echo 1 || echo 0)"
+    chk "集群级遗留清理在删除命名空间之前" "1" \
+        "$([ -n "${_clean_line}" ] && [ -n "${_ns_line}" ] && [ "${_clean_line}" -lt "${_ns_line}" ] && echo 1 || echo 0)"
+    for _need in 'meta.helm.sh/release-name' 'meta.helm.sh/release-namespace'; do
+        case "${MODTXT}" in *"${_need}"*) echo "  ok  ${_need}" ;; *) echo "  FAIL 缺少 ${_need}"; fail=1 ;; esac
+    done
+    exit "${fail}"
+)
+
 _sec_amd_ecc_health() (
     set -uo pipefail
     fail=0
@@ -304,6 +370,8 @@ echo "===== AMD chart 镜像提取(含完整性绊线) ====="
 _sec_amd_chart_images || fail=1
 echo "===== AMD 驱动裁决 + 卸载归属 ====="
 _sec_amd_driver_policy || fail=1
+echo "===== AMD 卸载清理集群级 Helm 遗留 ====="
+_sec_amd_uninstall_cleanup || fail=1
 echo "===== Radeon UMC ECC 健康阈值兼容 ====="
 _sec_amd_ecc_health || fail=1
 
