@@ -313,15 +313,24 @@ else
     echo "  FAIL apply 失败路径顺序异常(del=${_del_ln:-?} rb=${_rb_ln:-?} disarm=${_dis_ln:-?})"; fail=1
 fi
 
-# ---- 回滚脚本: netplan 对称恢复 + 成功后写 marker(失败时定时器可重试) ----
+# ---- 回滚脚本: netplan 对称恢复 + 两条 netplan 命令失败均传播 + 成功后写 marker ----
 chk_contains "回滚脚本清理 netplan 新增文件" 'find /etc/netplan -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' "$(cat "${TOOL}")"
 chk_contains "回滚脚本按 marker 幂等跳过" '[ -e "\${case_dir}/rollback-applied" ] && exit 0' "$(cat "${TOOL}")"
-_marker_ln="$(grep -n 'touch ".*rollback-applied"' "${TOOL}" | tail -1 | cut -d: -f1)"
-_apply_ln="$(grep -n '^netplan generate && netplan apply$' "${TOOL}" | head -1 | cut -d: -f1)"
-if [ -n "${_marker_ln}" ] && [ -n "${_apply_ln}" ] && [ "${_apply_ln}" -lt "${_marker_ln}" ]; then
-    echo "  ok  rollback-applied 在 netplan apply 成功后写入"
+chk_contains "netplan generate 失败显式退出" 'netplan generate || exit 1' "$(cat "${TOOL}")"
+chk_contains "netplan apply 失败显式退出" 'netplan apply || exit 1' "$(cat "${TOOL}")"
+if grep -q '^netplan generate && netplan apply$' "${TOOL}"; then
+    echo "  FAIL 回滚脚本仍使用 && 连接 netplan(左侧失败不会中断)"; fail=1
 else
-    echo "  FAIL rollback-applied 写入时机异常(apply=${_apply_ln:-?} marker=${_marker_ln:-?})"; fail=1
+    echo "  ok  回滚脚本未用 && 连接 netplan 命令"
+fi
+_gen_ln="$(grep -n '^netplan generate || exit 1$' "${TOOL}" | head -1 | cut -d: -f1)"
+_apply_ln="$(grep -n '^netplan apply || exit 1$' "${TOOL}" | head -1 | cut -d: -f1)"
+_marker_ln="$(grep -n 'touch ".*rollback-applied"' "${TOOL}" | tail -1 | cut -d: -f1)"
+if [ -n "${_gen_ln}" ] && [ -n "${_apply_ln}" ] && [ -n "${_marker_ln}" ] \
+   && [ "${_gen_ln}" -lt "${_apply_ln}" ] && [ "${_apply_ln}" -lt "${_marker_ln}" ]; then
+    echo "  ok  rollback-applied 在 netplan generate/apply 都成功后写入"
+else
+    echo "  FAIL rollback-applied 写入时机异常(gen=${_gen_ln:-?} apply=${_apply_ln:-?} marker=${_marker_ln:-?})"; fail=1
 fi
 
 exit "${fail}"

@@ -543,8 +543,10 @@ if [ -d "\${case_dir}/nm-system-connections" ]; then
 elif [ -d /etc/NetworkManager/system-connections ]; then
     rm -rf /etc/NetworkManager/system-connections/*
 fi
-netplan generate && netplan apply
-# 标记放在 apply 成功之后: 失败时定时器仍可重试, 成功后定时器迟到触发也不会重复回滚
+# 两条命令分别显式传播失败(set -e 不覆盖 && 左侧失败); 全部成功后才写回滚标记
+netplan generate || exit 1
+netplan apply || exit 1
+# 标记放在 generate+apply 都成功之后: 失败时定时器仍可重试, 成功后定时器迟到触发也不会重复回滚
 touch "\${case_dir}/rollback-applied"
 SH
 chmod 0755 /usr/local/sbin/cubestack-vmhost-rollback
