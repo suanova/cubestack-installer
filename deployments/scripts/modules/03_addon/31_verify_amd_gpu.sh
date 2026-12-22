@@ -27,13 +27,25 @@ init_remote_kubectl || exit 1
 NS="${AMD_GPU_OPERATOR_NAMESPACE:-amd-operator}"
 # ★ 默认命名空间变更兼容(CodeRabbit Major 2026-12-22): 已登记存量安装在旧默认
 #   kube-amd-gpu 时, 解析其实际 release 命名空间再验证(避免误报未部署直接跳过)。
-if component_is_recorded amd_gpu amd_gpu_operator; then
-    _cfg_ns="${NS}"
-    NS="$(resolve_helm_release_namespace "${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}" "${_cfg_ns}" "kube-amd-gpu")"
-    if [ "${NS}" != "${_cfg_ns}" ]; then
-        say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 使用现有命名空间验证"
-    fi
-fi
+#   component_is_recorded 返回 2(读取登记失败)必须中止, 不能当"未登记"跳过验证。
+_amd_rec_rc=0
+component_is_recorded amd_gpu amd_gpu_operator || _amd_rec_rc=$?
+case "${_amd_rec_rc}" in
+    0)
+        _cfg_ns="${NS}"
+        NS="$(resolve_helm_release_namespace "${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}" "${_cfg_ns}" "kube-amd-gpu")"
+        if [ "${NS}" != "${_cfg_ns}" ]; then
+            say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 使用现有命名空间验证"
+        fi
+        ;;
+    1)
+        ;;
+    *)
+        err "  读取安装登记(cubestack-install-record)失败(rc=${_amd_rec_rc}) → 中止验证(无法判断存量 amd_gpu 命名空间)"
+        err "  → 检查集群/SSH 连通性后重试"
+        exit 1
+        ;;
+esac
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 # 直连端点(NodePort 模式下端口是 REGISTRY_NODEPORT 而非 5000; 部署机预检必须走直连端点)
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"

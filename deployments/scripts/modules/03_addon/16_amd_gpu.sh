@@ -288,13 +288,25 @@ unset _amd_enabled
 init_remote_kubectl || exit 1
 # ★ 默认命名空间变更兼容(CodeRabbit Major 2026-12-22): 已登记存量安装若在旧默认
 #   kube-amd-gpu, 沿用它实际 release 命名空间升级, 避免重复安装在 amd-operator。
-if component_is_recorded amd_gpu amd_gpu_operator; then
-    _cfg_ns="${NS}"
-    NS="$(resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu")"
-    if [ "${NS}" != "${_cfg_ns}" ]; then
-        say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 沿用现有命名空间升级"
-    fi
-fi
+#   component_is_recorded 返回 2(读取登记失败)必须中止, 绝不能当"未登记"落到新默认命名空间。
+_amd_rec_rc=0
+component_is_recorded amd_gpu amd_gpu_operator || _amd_rec_rc=$?
+case "${_amd_rec_rc}" in
+    0)
+        _cfg_ns="${NS}"
+        NS="$(resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu")"
+        if [ "${NS}" != "${_cfg_ns}" ]; then
+            say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 沿用现有命名空间升级"
+        fi
+        ;;
+    1)
+        ;;
+    *)
+        err "  读取安装登记(cubestack-install-record)失败(rc=${_amd_rec_rc}) → 中止安装(无法判断存量 amd_gpu 命名空间)"
+        err "  → 检查集群/SSH 连通性后重试; 避免误在 amd-operator 重复安装触发 Helm 所有权冲突"
+        exit 1
+        ;;
+esac
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
 skopeo_require "amd_gpu"
 [ -f "${CHART_TGZ}" ] || { err "vendored chart 缺失: ${CHART_TGZ}"; exit 1; }

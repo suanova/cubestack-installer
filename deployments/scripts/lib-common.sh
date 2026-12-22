@@ -4616,21 +4616,32 @@ init_remote_kubectl() {
 }
 
 # 判断组件是否在安装登记(kube-system/cubestack-install-record)中(含 key 别名)。
-# 前置: init_remote_kubectl 已执行; 读取失败/无登记返回 1(调用方按未登记处理)。
+# 前置: init_remote_kubectl 已执行。
+# 返回: 0=已登记含 key; 1=确认无登记/不含 key(新装继续); 2=读取/解析失败
+#       (调用方必须中止, 不能当作"未登记"继续, 否则会选错默认命名空间)。
 # 用法: component_is_recorded <key> [alias...]
 component_is_recorded() {
-    local _rec
-    [ "${_INIT_REMOTE_KUBECTL:-0}" = "1" ] || return 1
-    [ "$#" -gt 0 ] || return 1
-    _rec="$( (SSH "${K}" -n "${RECORD_CM_NS:-kube-system}" get cm "${RECORD_CM_NAME:-cubestack-install-record}" -o json 2>/dev/null) || true )"
-    [ -n "${_rec}" ] || return 1
+    local _rec _rc=0
+    [ "${_INIT_REMOTE_KUBECTL:-0}" = "1" ] || return 2
+    [ "$#" -gt 0 ] || return 2
+    _rec="$( (SSH "${K}" -n "${RECORD_CM_NS:-kube-system}" get cm "${RECORD_CM_NAME:-cubestack-install-record}" -o json 2>&1) )" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+        case "${_rec}" in
+            *"(NotFound)"*) return 1 ;;
+            *) return 2 ;;
+        esac
+    fi
+    [ -n "${_rec}" ] || return 2
     printf '%s' "${_rec}" | python3 -c '
 import json, sys
 try:
     cm = json.load(sys.stdin)
-    rec = json.loads((cm.get("data") or {}).get("record.json") or "{}")
+    record = (cm.get("data") or {}).get("record.json")
+    rec = json.loads(record) if record else {}
+    if not isinstance(rec, dict):
+        raise ValueError("record is not an object")
 except Exception:
-    sys.exit(1)
+    sys.exit(2)
 keys = set(sys.argv[1:])
 for c in (rec.get("components") or []):
     if isinstance(c, dict) and c.get("key") in keys:
@@ -4641,7 +4652,8 @@ sys.exit(1)
 
 # 解析 Helm release 实际所在命名空间(默认命名空间变更后兼容存量安装)。
 # 检测顺序:
-#   ① Helm release secret(kubectl get secrets -A -l owner=helm,name=<release>);
+#   ① Helm release secret: 优先 status=deployed(活 release); 无 deployed 才查全部状态
+#      (覆盖仅残留 failed/pending 等非 deployed release 的命名空间);
 #   ② 集群级 Helm 资源注记(meta.helm.sh/release-name=<release> → release-namespace)
 #      —— 覆盖 release secret 已随命名空间丢失的孤儿资源;
 #   ③ 均无命中 → fallback_ns。
@@ -4657,8 +4669,12 @@ resolve_helm_release_namespace() {
     _rel="$1"; _fallback="$2"
     shift 2
     [ -n "${_rel}" ] || { printf '%s\n' "${_fallback}"; return 0; }
-    _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel}" \
+    _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel},status=deployed" \
         -o custom-columns=NS:.metadata.namespace --no-headers 2>/dev/null) || true )"
+    if [ -z "${_found//[[:space:]]/}" ]; then
+        _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel}" \
+            -o custom-columns=NS:.metadata.namespace --no-headers 2>/dev/null) || true )"
+    fi
     if [ -z "${_found//[[:space:]]/}" ]; then
         for _kind in clusterrole clusterrolebinding \
                      deviceclasses.resource.k8s.io \
@@ -4685,19 +4701,22 @@ for it in d.get("items", []) or []:
         done
     fi
     _ns="$(printf '%s\n' "${_found}" | python3 -c '
-import sys
+import re, sys
+NS_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+def valid_ns(value):
+    return bool(value) and len(value) <= 63 and NS_RE.fullmatch(value) is not None
 fallback = sys.argv[1]
 preferred = sys.argv[2:]
 found = []
 seen = set()
 for line in sys.stdin:
     s = line.strip()
-    if s and s != "<none>" and s not in seen:
+    if s and s != "<none>" and valid_ns(s) and s not in seen:
         seen.add(s); found.append(s)
 if not found:
     print(fallback); sys.exit(0)
 for cand in [fallback] + preferred:
-    if cand and cand in found:
+    if valid_ns(cand) and cand in found:
         print(cand); sys.exit(0)
 print(sorted(found)[0])
 ' "${_fallback}" "$@" 2>/dev/null || true)"

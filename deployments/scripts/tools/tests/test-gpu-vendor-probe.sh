@@ -363,6 +363,17 @@ _sec_amd_namespace_resolution() (
             component_is_recorded "$@"
         )
     }
+    _run_recorded_cmd() { # <output> <rc> <key...>
+        local out="$1" rc="$2"; shift 2
+        (
+            set +u
+            SSH() { printf '%s' "${out}"; return "${rc}"; }
+            K="kubectl"; _INIT_REMOTE_KUBECTL=1
+            RECORD_CM_NS="kube-system"; RECORD_CM_NAME="cubestack-install-record"
+            source "${TMP}/fn-recorded.sh"
+            component_is_recorded "$@"
+        )
+    }
     _CM_AMD='{"data":{"record.json":"{\"components\":[{\"key\":\"amd_gpu\",\"seq\":1}]}"}}'
     _CM_ALIAS='{"data":{"record.json":"{\"components\":[{\"key\":\"amd_gpu_operator\",\"seq\":1}]}"}}'
     _run_recorded "${_CM_AMD}" amd_gpu; chk_rc "登记含 amd_gpu → 已记录" "0" "$?"
@@ -370,14 +381,20 @@ _sec_amd_namespace_resolution() (
     _run_recorded "${_CM_ALIAS}" amd_gpu amd_gpu_operator; chk_rc "旧别名登记可被 key+别名匹配" "0" "$?"
     _run_recorded "${_CM_AMD}" other_component; chk_rc "登记不含其它组件" "1" "$?"
     _run_recorded '{}' amd_gpu; chk_rc "无登记 ConfigMap → 未记录" "1" "$?"
+    _run_recorded_cmd '' 255 amd_gpu; chk_rc "读取登记失败(SSH) → 返回 2" "2" "$?"
+    _run_recorded_cmd 'Error from server (NotFound): configmaps "cubestack-install-record" not found' 1 amd_gpu; chk_rc "确认无登记 ConfigMap → 返回 1" "1" "$?"
+    _run_recorded_cmd 'Error from server (Forbidden): configmaps is forbidden' 1 amd_gpu; chk_rc "读取登记被拒 → 返回 2" "2" "$?"
+    _run_recorded_cmd 'sudo: kubectl: command not found' 1 amd_gpu; chk_rc "kubectl 不可用 → 返回 2" "2" "$?"
+    _run_recorded 'not-json' amd_gpu; chk_rc "登记 JSON 损坏 → 返回 2" "2" "$?"
 
-    _run_resolve() { # <secrets_cols> <clusterrole_json> <fallback> [preferred...]
-        local sec="$1" cr="$2"; shift 2
+    _run_resolve() { # <deployed_cols> <all_cols> <clusterrole_json> <fallback> [preferred...]
+        local sec_dep="$1" sec_all="$2" cr="$3"; shift 3
         (
             set +u
             SSH() {
                 case "$*" in
-                    *"get secrets -A -l owner=helm,name=amd-gpu-operator"*) printf '%s' "${sec}" ;;
+                    *"owner=helm,name=amd-gpu-operator,status=deployed"*) printf '%s' "${sec_dep}" ;;
+                    *"get secrets -A -l owner=helm,name=amd-gpu-operator"*) printf '%s' "${sec_all}" ;;
                     *"get clusterrole -o json"*) printf '%s' "${cr}" ;;
                     *) : ;;
                 esac
@@ -389,16 +406,26 @@ _sec_amd_namespace_resolution() (
     }
     _CR_OLD='{"items":[{"metadata":{"name":"amd-gpu-operator-x","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"kube-amd-gpu"}}}]}'
     _CR_OTHER='{"items":[{"metadata":{"name":"other","annotations":{"meta.helm.sh/release-name":"other-rel","meta.helm.sh/release-namespace":"other-ns"}}}]}'
+    _CR_EVIL='{"items":[{"metadata":{"name":"evil","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"a;id;#"}}},{"metadata":{"name":"legacy","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"legacy-amd"}}}]}'
+    _CR_ONLY_EVIL='{"items":[{"metadata":{"name":"evil","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"a;id;#"}}}]}'
     chk "存量旧命名空间 release → 解析为 kube-amd-gpu" "kube-amd-gpu" \
-        "$(_run_resolve "$(printf 'kube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
+        "$(_run_resolve "$(printf 'kube-amd-gpu\n')" "" "" "amd-operator" "kube-amd-gpu")"
     chk "新命名空间 release 优先 fallback" "amd-operator" \
-        "$(_run_resolve "$(printf 'amd-operator\nkube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
+        "$(_run_resolve "$(printf 'amd-operator\nkube-amd-gpu\n')" "" "" "amd-operator" "kube-amd-gpu")"
+    chk "deployed secret 优先于 fallback 的 stale 记录" "kube-amd-gpu" \
+        "$(_run_resolve "$(printf 'kube-amd-gpu\n')" "$(printf 'amd-operator\nkube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
+    chk "无 deployed 才回退全部状态 secret" "kube-amd-gpu" \
+        "$(_run_resolve "" "$(printf 'kube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
     chk "secret 丢失 → 按 Helm 注记解析旧命名空间" "kube-amd-gpu" \
-        "$(_run_resolve "" "${_CR_OLD}" "amd-operator" "kube-amd-gpu")"
+        "$(_run_resolve "" "" "${_CR_OLD}" "amd-operator" "kube-amd-gpu")"
+    chk "恶意注记命名空间被过滤, 选合法候选" "legacy-amd" \
+        "$(_run_resolve "" "" "${_CR_EVIL}" "amd-operator" "kube-amd-gpu")"
+    chk "仅有恶意注记 → 回退 fallback" "amd-operator" \
+        "$(_run_resolve "" "" "${_CR_ONLY_EVIL}" "amd-operator" "kube-amd-gpu")"
     chk "无关 release 注记不误判" "amd-operator" \
-        "$(_run_resolve "" "${_CR_OTHER}" "amd-operator" "kube-amd-gpu")"
+        "$(_run_resolve "" "" "${_CR_OTHER}" "amd-operator" "kube-amd-gpu")"
     chk "全无命中 → fallback 配置值" "amd-operator" \
-        "$(_run_resolve "" "" "amd-operator" "kube-amd-gpu")"
+        "$(_run_resolve "" "" "" "amd-operator" "kube-amd-gpu")"
 
     MODTXT="$(cat "${MOD}")"
     VERTXT="$(cat "${VERIFY}")"
@@ -409,11 +436,15 @@ _sec_amd_namespace_resolution() (
     chk "verify 解析存量 release 命名空间" "1" \
         "$(has_sub 'resolve_helm_release_namespace' "${VERTXT}")"
     chk "安装分支以登记作为存量探测门槛" "1" \
-        "$(printf '%s\n' "${MODTXT}" | grep -cF 'if component_is_recorded amd_gpu amd_gpu_operator; then' || true)"
+        "$(has_sub 'component_is_recorded amd_gpu amd_gpu_operator || _amd_rec_rc=$?' "${MODTXT}")"
     chk "卸载分支以登记作为删除门槛" "1" \
         "$(printf '%s\n' "${MODTXT}" | grep -ciF 'cubestack-install-record' | awk '{print ($1>=1)?1:0}')"
     chk "verify 同样以登记作为存量探测门槛" "1" \
-        "$(printf '%s\n' "${VERTXT}" | grep -cF 'component_is_recorded amd_gpu amd_gpu_operator' || true)"
+        "$(has_sub 'component_is_recorded amd_gpu amd_gpu_operator || _amd_rec_rc=$?' "${VERTXT}")"
+    chk "安装分支对登记读取失败有中止分支" "1" \
+        "$(has_sub 'err "  读取安装登记(cubestack-install-record)失败' "${MODTXT}")"
+    chk "verify 对登记读取失败有中止分支" "1" \
+        "$(has_sub 'err "  读取安装登记(cubestack-install-record)失败' "${VERTXT}")"
     _own_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'if [ "${_owned}" != "1" ]; then' | head -1 | cut -d: -f1)"
     _res_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'resolve_helm_release_namespace "${_rel}" "${_cfg_ns}"' | head -1 | cut -d: -f1)"
     _helm_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'helm uninstall "${_rel}" -n "${_ns}"' | head -1 | cut -d: -f1)"
