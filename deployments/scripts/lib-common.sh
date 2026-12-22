@@ -1291,30 +1291,14 @@ load_config() {
     #   CUBESTACK_VM_INHERITED_TOGGLES 记录"仍在跟随总开关"的子开关, 供 --enable 进程内
     #   把 VM_SUPPORT_ENABLED 写成 true 后同步(cubestack_vm_reapply_inherited_toggles)。
     #   ⚠ 重载(如 install-online.sh 先 load_config 再 exec deploy-cluster.sh):
-    #     父进程已把归一化后的子开关非空导出, 单看空值会丢失"跟随"provenance;
-    #     因此继承标记 + 上次总开关值(CUBESTACK_VM_INHERITED_MASTER)跨 load_config 保留:
-    #     子开关值与上次继承值一致 → 仍跟随(按当前总开关重算), 不一致 → 视为显式覆盖保留。
+    #     继承派生的子开关值只在本进程使用, **不导出**到子进程环境(export -n); 子进程
+    #     load_config 从空值/配置/显式环境覆盖重新判定。显式子开关(包括与继承值相同的
+    #     显式 false)始终导出保留, 不能靠"值相等"推断继承(会吞掉显式 override)。
     # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭)。
     _vm_sup="${VM_SUPPORT_ENABLED:-false}"
-    _vm_prev_inherited=" ${CUBESTACK_VM_INHERITED_TOGGLES:-} "
-    _vm_prev_master="${CUBESTACK_VM_INHERITED_MASTER:-}"
     CUBESTACK_VM_INHERITED_TOGGLES=""
     for _vm_sub in CNAO_ENABLED NMSTATE_ENABLED; do
-        _vm_val="${!_vm_sub:-}"
-        _vm_val_norm="${_vm_val//[[:space:]]/}"
-        case "${_vm_val_norm,,}" in
-            true|1|yes|on) _vm_val_norm="true" ;;
-            *)             _vm_val_norm="false" ;;
-        esac
-        _vm_inherit=0
-        if [ -z "${_vm_val}" ]; then
-            _vm_inherit=1
-        elif [[ "${_vm_prev_inherited}" == *" ${_vm_sub} "* ]] \
-             && [ -n "${_vm_prev_master}" ] \
-             && [ "${_vm_val_norm}" = "${_vm_prev_master}" ]; then
-            _vm_inherit=1
-        fi
-        if [ "${_vm_inherit}" = "1" ]; then
+        if [ -z "${!_vm_sub:-}" ]; then
             printf -v "${_vm_sub}" '%s' "${_vm_sup}"
             CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES} ${_vm_sub}"
         fi
@@ -1327,11 +1311,16 @@ load_config() {
             true|1|yes|on) printf -v "${_k}" '%s' "true" ;;
             *)             printf -v "${_k}" '%s' "false" ;;
         esac
-        export "${_k}"
+    done
+    export VM_SUPPORT_ENABLED
+    for _k in CNAO_ENABLED NMSTATE_ENABLED; do
+        case " ${CUBESTACK_VM_INHERITED_TOGGLES} " in
+            *" ${_k} "*) export -n "${_k}" ;;   # 派生值不导出, 子进程按配置/显式 override 重新派生
+            *) export "${_k}" ;;
+        esac
     done
     export CUBESTACK_VM_INHERITED_TOGGLES
-    export CUBESTACK_VM_INHERITED_MASTER="${VM_SUPPORT_ENABLED}"
-    unset _vm_sup _vm_prev_inherited _vm_prev_master _vm_sub _vm_val _vm_val_norm _vm_inherit _k _v
+    unset _vm_sup _vm_sub _k _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -2863,16 +2852,13 @@ cubestack_vm_reapply_inherited_toggles() {
         case "${_v}" in
             CNAO_ENABLED|NMSTATE_ENABLED)
                 printf -v "${_v}" '%s' "${_master}"
-                export "${_v}"
+                export -n "${_v}"   # 派生值不导出: 子进程按当前总开关重新派生
                 _keep="${_keep} ${_v}"
                 ;;
         esac
     done
     CUBESTACK_VM_INHERITED_TOGGLES="${_keep# }"
     export CUBESTACK_VM_INHERITED_TOGGLES
-    # 上次继承值随之更新, 保证后续子进程重载仍能判定"跟随 vs 显式覆盖"。
-    CUBESTACK_VM_INHERITED_MASTER="${_master}"
-    export CUBESTACK_VM_INHERITED_MASTER
 }
 
 # ---------------- VM 宿主选择(唯一实现) ----------------

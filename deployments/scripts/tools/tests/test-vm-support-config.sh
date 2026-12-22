@@ -344,4 +344,29 @@ out="$(CLUSTER_CONF="${CONF_R6}" LOG_VERBOSE=0 bash -c '
 ' _ "${LIB}" "${TMP}/reload_enable_child.sh" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" 2>&1 | tail -1)"
 chk "子进程显式覆盖不被继承标记覆盖" "$out" "VARS=false,true,false MARK=[NMSTATE_ENABLED]"
 
+# 显式覆盖值恰好等于继承值(同为 false)也必须保留, 不能靠值相等推断继承
+CONF_R7="${TMP}/vm-reload-equal-false-cnao.conf"; mk_vm_conf "${CONF_R7}" "VM_SUPPORT_ENABLED=false"
+out="$(CLUSTER_CONF="${CONF_R7}" LOG_VERBOSE=0 bash -c '
+    source "$1" >/dev/null 2>&1
+    set -a; load_config >/dev/null 2>&1; set +a
+    CNAO_ENABLED=false bash "$2" "$1" "$3" "$4" vm_support
+' _ "${LIB}" "${TMP}/reload_enable_child.sh" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" 2>&1 | tail -1)"
+chk_contains "显式 CNAO_ENABLED=false(=继承值)启用总开关后仍禁用" "VARS=true,false,true MARK=[NMSTATE_ENABLED]" "$out"
+
+CONF_R8="${TMP}/vm-reload-equal-false-nmstate.conf"; mk_vm_conf "${CONF_R8}" "VM_SUPPORT_ENABLED=false"
+out="$(CLUSTER_CONF="${CONF_R8}" LOG_VERBOSE=0 bash -c '
+    source "$1" >/dev/null 2>&1
+    set -a; load_config >/dev/null 2>&1; set +a
+    NMSTATE_ENABLED=false bash "$2" "$1" "$3" "$4" vm_support
+' _ "${LIB}" "${TMP}/reload_enable_child.sh" "${LIB_MODULE}" "${TMP}/enable_persist_fn.sh" 2>&1 | tail -1)"
+chk_contains "显式 NMSTATE_ENABLED=false(=继承值)启用总开关后仍禁用" "VARS=true,true,false MARK=[CNAO_ENABLED]" "$out"
+
+# 继承派生子开关只在本进程生效, 不导出到子进程环境(避免被误当显式值)
+out="$(CLUSTER_CONF="${CONF_R1}" LOG_VERBOSE=0 bash -c '
+    source "$1" >/dev/null 2>&1
+    set -a; load_config >/dev/null 2>&1; set +a
+    env | grep -E "^(CNAO_ENABLED|NMSTATE_ENABLED)=" || true
+' _ "${LIB}" 2>&1 | tail -1)"
+chk "继承派生子开关不导出到子进程环境" "$out" ""
+
 exit "${fail}"
