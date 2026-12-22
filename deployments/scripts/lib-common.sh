@@ -4615,6 +4615,96 @@ init_remote_kubectl() {
     return 0
 }
 
+# 判断组件是否在安装登记(kube-system/cubestack-install-record)中(含 key 别名)。
+# 前置: init_remote_kubectl 已执行; 读取失败/无登记返回 1(调用方按未登记处理)。
+# 用法: component_is_recorded <key> [alias...]
+component_is_recorded() {
+    local _rec
+    [ "${_INIT_REMOTE_KUBECTL:-0}" = "1" ] || return 1
+    [ "$#" -gt 0 ] || return 1
+    _rec="$( (SSH "${K}" -n "${RECORD_CM_NS:-kube-system}" get cm "${RECORD_CM_NAME:-cubestack-install-record}" -o json 2>/dev/null) || true )"
+    [ -n "${_rec}" ] || return 1
+    printf '%s' "${_rec}" | python3 -c '
+import json, sys
+try:
+    cm = json.load(sys.stdin)
+    rec = json.loads((cm.get("data") or {}).get("record.json") or "{}")
+except Exception:
+    sys.exit(1)
+keys = set(sys.argv[1:])
+for c in (rec.get("components") or []):
+    if isinstance(c, dict) and c.get("key") in keys:
+        sys.exit(0)
+sys.exit(1)
+' "$@" 2>/dev/null
+}
+
+# 解析 Helm release 实际所在命名空间(默认命名空间变更后兼容存量安装)。
+# 检测顺序:
+#   ① Helm release secret(kubectl get secrets -A -l owner=helm,name=<release>);
+#   ② 集群级 Helm 资源注记(meta.helm.sh/release-name=<release> → release-namespace)
+#      —— 覆盖 release secret 已随命名空间丢失的孤儿资源;
+#   ③ 均无命中 → fallback_ns。
+# 多命名空间命中时优先 fallback_ns, 其次 preferred_ns 参数顺序, 否则字典序最小。
+# 前置: init_remote_kubectl 已执行; stdout 只输出命名空间。
+# 用法: resolve_helm_release_namespace <release> <fallback_ns> [preferred_ns...]
+resolve_helm_release_namespace() {
+    local _rel _fallback _found="" _kind _json _ns=""
+    if [ "$#" -lt 2 ]; then
+        printf '%s\n' "${1:-}"
+        return 0
+    fi
+    _rel="$1"; _fallback="$2"
+    shift 2
+    [ -n "${_rel}" ] || { printf '%s\n' "${_fallback}"; return 0; }
+    _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel}" \
+        -o custom-columns=NS:.metadata.namespace --no-headers 2>/dev/null) || true )"
+    if [ -z "${_found//[[:space:]]/}" ]; then
+        for _kind in clusterrole clusterrolebinding \
+                     deviceclasses.resource.k8s.io \
+                     nodefeaturerules.nfd.k8s-sigs.io \
+                     validatingwebhookconfigurations.admissionregistration.k8s.io \
+                     mutatingwebhookconfigurations.admissionregistration.k8s.io; do
+            _json="$( (SSH "${K}" get "${_kind}" -o json 2>/dev/null) || true )"
+            [ -n "${_json}" ] || continue
+            _found="${_found}"$'\n'"$(printf '%s' "${_json}" | _amd_rel="${_rel}" python3 -c '
+import json, os, sys
+rel = os.environ.get("_amd_rel", "")
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for it in d.get("items", []) or []:
+    md = it.get("metadata", {}) or {}
+    ann = md.get("annotations") or {}
+    if ann.get("meta.helm.sh/release-name") == rel:
+        ns = ann.get("meta.helm.sh/release-namespace", "")
+        if ns:
+            print(ns)
+' 2>/dev/null || true)"
+        done
+    fi
+    _ns="$(printf '%s\n' "${_found}" | python3 -c '
+import sys
+fallback = sys.argv[1]
+preferred = sys.argv[2:]
+found = []
+seen = set()
+for line in sys.stdin:
+    s = line.strip()
+    if s and s != "<none>" and s not in seen:
+        seen.add(s); found.append(s)
+if not found:
+    print(fallback); sys.exit(0)
+for cand in [fallback] + preferred:
+    if cand and cand in found:
+        print(cand); sys.exit(0)
+print(sorted(found)[0])
+' "${_fallback}" "$@" 2>/dev/null || true)"
+    [ -n "${_ns}" ] || _ns="${_fallback}"
+    printf '%s\n' "${_ns}"
+}
+
 # ---------------- 版本树私有平台模块定位(通用) ----------------
 # platform_release_modules_dir [offline-files-root]
 # 输出一个可用的版本树 modules 目录(必须存在 deploy.sh):

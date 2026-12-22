@@ -132,6 +132,12 @@ OS 镜像预装 `amdgpu-dkms`; 本仓测试环境无 AMD 卡, 该路径的驱动
 | `AMD_GPU_DRIVER_IMAGE` | 空 | KMM 驱动镜像仓库(不含 tag; kmm 必填) |
 | `NFD_ENABLED` | true | true=使用集群级 NFD, operator 内嵌 NFD 关闭 |
 
+> **存量命名空间兼容(2026-12-22)**: 默认命名空间由 `kube-amd-gpu` 改为 `amd-operator` 后,
+> 安装/卸载/验证在 `cubestack-install-record` 含 `amd_gpu` 登记时, 会通过 Helm release secret
+> 或集群级 Helm 注记解析已有 release 的实际命名空间(如 `kube-amd-gpu`)并沿用, 只对未登记的
+> 全新安装使用配置默认值 `amd-operator`。如需把旧安装迁移到新命名空间, 先卸载旧安装
+> (`--steps amd_gpu` 的 uninstall) 再重新部署。
+
 ## 7. 验证与边界
 
 `--steps verify_amd_gpu` 四步: ①全部 Pod Running/Completed ②DeviceConfig Ready

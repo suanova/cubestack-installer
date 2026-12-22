@@ -121,6 +121,13 @@ else:
         say "    保留命名空间 ${_ns}/CRD; 确认是残留需手工清理时见 docs/amd-gpu-operator.md 卸载节"
         exit 0
     fi
+    # ★ 默认命名空间变更兼容(CodeRabbit Major 2026-12-22): 存量安装可能仍在旧默认
+    #   kube-amd-gpu; 必须解析已登记 release 的实际命名空间再卸载/清理集群级遗留。
+    _cfg_ns="${_ns}"
+    _ns="$(resolve_helm_release_namespace "${_rel}" "${_cfg_ns}" "kube-amd-gpu")"
+    if [ "${_ns}" != "${_cfg_ns}" ]; then
+        say "  amd: 检测到存量 release 位于命名空间 ${_ns}(配置值 ${_cfg_ns}) → 使用现有命名空间卸载"
+    fi
     # DeviceConfig 带 operator finalizer: 必须在 helm uninstall **之前**摘除并有界删除 ——
     # 否则 helm uninstall --wait 会卡在 finalizer 上超时, 随后命名空间被删、release secret
     # 消失, chart 的集群级资源(ClusterRole/Binding、DeviceClass、NodeFeatureRule)成为孤儿,
@@ -279,6 +286,15 @@ esac
 unset _amd_enabled
 
 init_remote_kubectl || exit 1
+# ★ 默认命名空间变更兼容(CodeRabbit Major 2026-12-22): 已登记存量安装若在旧默认
+#   kube-amd-gpu, 沿用它实际 release 命名空间升级, 避免重复安装在 amd-operator。
+if component_is_recorded amd_gpu amd_gpu_operator; then
+    _cfg_ns="${NS}"
+    NS="$(resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu")"
+    if [ "${NS}" != "${_cfg_ns}" ]; then
+        say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 沿用现有命名空间升级"
+    fi
+fi
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
 skopeo_require "amd_gpu"
 [ -f "${CHART_TGZ}" ] || { err "vendored chart 缺失: ${CHART_TGZ}"; exit 1; }

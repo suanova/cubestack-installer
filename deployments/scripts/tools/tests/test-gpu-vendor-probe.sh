@@ -339,6 +339,87 @@ JSON
     exit "${fail}"
 )
 
+_sec_amd_namespace_resolution() (
+    set -uo pipefail
+    fail=0
+    TMP="${TMP}/amd-ns-resolution"; mkdir -p "${TMP}"
+    LIB="${REPO_ROOT}/deployments/scripts/lib-common.sh"
+    MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/16_amd_gpu.sh"
+    VERIFY="${REPO_ROOT}/deployments/scripts/modules/03_addon/31_verify_amd_gpu.sh"
+    awk '/^component_is_recorded\(\)/,/^}/' "${LIB}" > "${TMP}/fn-recorded.sh"
+    awk '/^resolve_helm_release_namespace\(\)/,/^}/' "${LIB}" > "${TMP}/fn-resolve.sh"
+    chk "component_is_recorded 可提取" "1" "$([ -s "${TMP}/fn-recorded.sh" ] && echo 1 || echo 0)"
+    chk "resolve_helm_release_namespace 可提取" "1" "$([ -s "${TMP}/fn-resolve.sh" ] && echo 1 || echo 0)"
+    _run_recorded() {
+        local cm="$1"; shift
+        (
+            set +u
+            SSH() { printf '%s' "${cm}"; }
+            K="kubectl"; _INIT_REMOTE_KUBECTL=1
+            RECORD_CM_NS="kube-system"; RECORD_CM_NAME="cubestack-install-record"
+            source "${TMP}/fn-recorded.sh"
+            component_is_recorded "$@"
+        )
+    }
+    _CM_AMD='{"data":{"record.json":"{\"components\":[{\"key\":\"amd_gpu\",\"seq\":1}]}"}}'
+    _CM_ALIAS='{"data":{"record.json":"{\"components\":[{\"key\":\"amd_gpu_operator\",\"seq\":1}]}"}}'
+    _run_recorded "${_CM_AMD}" amd_gpu; chk_rc "登记含 amd_gpu → 已记录" "0" "$?"
+    _run_recorded "${_CM_AMD}" amd_gpu amd_gpu_operator; chk_rc "新 key 登记可被 key+别名匹配" "0" "$?"
+    _run_recorded "${_CM_ALIAS}" amd_gpu amd_gpu_operator; chk_rc "旧别名登记可被 key+别名匹配" "0" "$?"
+    _run_recorded "${_CM_AMD}" other_component; chk_rc "登记不含其它组件" "1" "$?"
+    _run_recorded '{}' amd_gpu; chk_rc "无登记 ConfigMap → 未记录" "1" "$?"
+
+    _run_resolve() { # <secrets_cols> <clusterrole_json> <fallback> [preferred...]
+        local sec="$1" cr="$2"; shift 2
+        (
+            set +u
+            SSH() {
+                case "$*" in
+                    *"get secrets -A -l owner=helm,name=amd-gpu-operator"*) printf '%s' "${sec}" ;;
+                    *"get clusterrole -o json"*) printf '%s' "${cr}" ;;
+                    *) : ;;
+                esac
+            }
+            K="kubectl"; _INIT_REMOTE_KUBECTL=1
+            source "${TMP}/fn-resolve.sh"
+            resolve_helm_release_namespace amd-gpu-operator "$@"
+        )
+    }
+    _CR_OLD='{"items":[{"metadata":{"name":"amd-gpu-operator-x","annotations":{"meta.helm.sh/release-name":"amd-gpu-operator","meta.helm.sh/release-namespace":"kube-amd-gpu"}}}]}'
+    _CR_OTHER='{"items":[{"metadata":{"name":"other","annotations":{"meta.helm.sh/release-name":"other-rel","meta.helm.sh/release-namespace":"other-ns"}}}]}'
+    chk "存量旧命名空间 release → 解析为 kube-amd-gpu" "kube-amd-gpu" \
+        "$(_run_resolve "$(printf 'kube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
+    chk "新命名空间 release 优先 fallback" "amd-operator" \
+        "$(_run_resolve "$(printf 'amd-operator\nkube-amd-gpu\n')" "" "amd-operator" "kube-amd-gpu")"
+    chk "secret 丢失 → 按 Helm 注记解析旧命名空间" "kube-amd-gpu" \
+        "$(_run_resolve "" "${_CR_OLD}" "amd-operator" "kube-amd-gpu")"
+    chk "无关 release 注记不误判" "amd-operator" \
+        "$(_run_resolve "" "${_CR_OTHER}" "amd-operator" "kube-amd-gpu")"
+    chk "全无命中 → fallback 配置值" "amd-operator" \
+        "$(_run_resolve "" "" "amd-operator" "kube-amd-gpu")"
+
+    MODTXT="$(cat "${MOD}")"
+    VERTXT="$(cat "${VERIFY}")"
+    chk "安装分支解析存量 release 命名空间" "1" \
+        "$(printf '%s\n' "${MODTXT}" | grep -qF 'resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu"' && echo 1 || echo 0)"
+    chk "卸载分支解析存量 release 命名空间" "1" \
+        "$(printf '%s\n' "${MODTXT}" | grep -qF 'resolve_helm_release_namespace "${_rel}" "${_cfg_ns}" "kube-amd-gpu"' && echo 1 || echo 0)"
+    chk "verify 解析存量 release 命名空间" "1" \
+        "$(printf '%s\n' "${VERTXT}" | grep -qF 'resolve_helm_release_namespace' && echo 1 || echo 0)"
+    chk "安装分支以登记作为存量探测门槛" "1" \
+        "$(printf '%s\n' "${MODTXT}" | grep -cF 'if component_is_recorded amd_gpu amd_gpu_operator; then' || true)"
+    chk "卸载分支以登记作为删除门槛" "1" \
+        "$(printf '%s\n' "${MODTXT}" | grep -ciF 'cubestack-install-record' | awk '{print ($1>=1)?1:0}')"
+    chk "verify 同样以登记作为存量探测门槛" "1" \
+        "$(printf '%s\n' "${VERTXT}" | grep -cF 'component_is_recorded amd_gpu amd_gpu_operator' || true)"
+    _own_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'if [ "${_owned}" != "1" ]; then' | head -1 | cut -d: -f1)"
+    _res_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'resolve_helm_release_namespace "${_rel}" "${_cfg_ns}"' | head -1 | cut -d: -f1)"
+    _helm_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'helm uninstall "${_rel}" -n "${_ns}"' | head -1 | cut -d: -f1)"
+    chk "卸载命名空间解析发生在归属校验之后、helm uninstall 之前" "1" \
+        "$([ -n "${_own_line}" ] && [ -n "${_res_line}" ] && [ -n "${_helm_line}" ] && [ "${_own_line}" -lt "${_res_line}" ] && [ "${_res_line}" -lt "${_helm_line}" ] && echo 1 || echo 0)"
+    exit "${fail}"
+)
+
 _sec_amd_ecc_health() (
     set -uo pipefail
     fail=0
@@ -372,6 +453,8 @@ echo "===== AMD 驱动裁决 + 卸载归属 ====="
 _sec_amd_driver_policy || fail=1
 echo "===== AMD 卸载清理集群级 Helm 遗留 ====="
 _sec_amd_uninstall_cleanup || fail=1
+echo "===== AMD 存量命名空间解析 ====="
+_sec_amd_namespace_resolution || fail=1
 echo "===== Radeon UMC ECC 健康阈值兼容 ====="
 _sec_amd_ecc_health || fail=1
 

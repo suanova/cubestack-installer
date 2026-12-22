@@ -25,6 +25,15 @@ load_config
 init_remote_kubectl || exit 1
 
 NS="${AMD_GPU_OPERATOR_NAMESPACE:-amd-operator}"
+# ★ 默认命名空间变更兼容(CodeRabbit Major 2026-12-22): 已登记存量安装在旧默认
+#   kube-amd-gpu 时, 解析其实际 release 命名空间再验证(避免误报未部署直接跳过)。
+if component_is_recorded amd_gpu amd_gpu_operator; then
+    _cfg_ns="${NS}"
+    NS="$(resolve_helm_release_namespace "${AMD_GPU_OPERATOR_RELEASE:-amd-gpu-operator}" "${_cfg_ns}" "kube-amd-gpu")"
+    if [ "${NS}" != "${_cfg_ns}" ]; then
+        say "  检测到存量 amd_gpu release 位于命名空间 ${NS}(配置值 ${_cfg_ns}) → 使用现有命名空间验证"
+    fi
+fi
 REG_BASE="${REGISTRY_DOMAIN:-${REGISTRY_IP}}:${REGISTRY_PORT:-5000}"
 # 直连端点(NodePort 模式下端口是 REGISTRY_NODEPORT 而非 5000; 部署机预检必须走直连端点)
 REG_DIRECT="${REGISTRY_DIRECT:-${REGISTRY_IP:-$(first_master_ip)}:${REGISTRY_PORT:-5000}}"
