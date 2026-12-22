@@ -313,24 +313,83 @@ else
     echo "  FAIL apply 失败路径顺序异常(del=${_del_ln:-?} rb=${_rb_ln:-?} disarm=${_dis_ln:-?})"; fail=1
 fi
 
-# ---- 回滚脚本: netplan 对称恢复 + 两条 netplan 命令失败均传播 + 成功后写 marker ----
-chk_contains "回滚脚本清理 netplan 新增文件" 'find /etc/netplan -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +' "$(cat "${TOOL}")"
-chk_contains "回滚脚本按 marker 幂等跳过" '[ -e "\${case_dir}/rollback-applied" ] && exit 0' "$(cat "${TOOL}")"
-chk_contains "netplan generate 失败显式退出" 'netplan generate || exit 1' "$(cat "${TOOL}")"
-chk_contains "netplan apply 失败显式退出" 'netplan apply || exit 1' "$(cat "${TOOL}")"
-if grep -q '^netplan generate && netplan apply$' "${TOOL}"; then
-    echo "  FAIL 回滚脚本仍使用 && 连接 netplan(左侧失败不会中断)"; fail=1
+# ---- 回滚脚本行为回归: netplan generate/apply 失败传播 + marker + 对称恢复 ----
+# 从工具模板提取生成的 cubestack-vmhost-rollback 脚本, 展开远端 heredoc 变量后
+# 在 sandbox 路径上执行(fake netplan), 直接验证失败返回码/marker/恢复行为。
+SB="${TMP}/rollback-sb"
+mkdir -p "${SB}/backup/20260101000000/netplan" "${SB}/backup/20260101000000/nm-system-connections"
+printf 'backup-netplan\n' > "${SB}/backup/20260101000000/netplan/50-backup.yaml"
+printf 'backup-nm\n' > "${SB}/backup/20260101000000/nm-system-connections/up.nmconnection"
+python3 - "${TOOL}" "${SB}/rollback.sh" "${SB}/backup" "${SB}/sandbox/netplan" "${SB}/sandbox/nm" <<'PY'
+import re, sys
+tool, out, backup_root, netplan_dir, nm_dir = sys.argv[1:6]
+src = open(tool, encoding='utf-8').read()
+m = re.search(r'cat > /usr/local/sbin/cubestack-vmhost-rollback <<SH\n(.*?)\nSH\n', src, re.S)
+if not m:
+    sys.exit(1)
+body = m.group(1)
+# 模拟远端 shell 对未加引号 heredoc 的展开, 并把 /etc 路径改到 sandbox
+body = body.replace(r'\$', '$').replace('${backup_root}', backup_root)
+body = body.replace('/etc/NetworkManager/system-connections', nm_dir)
+body = body.replace('/etc/netplan', netplan_dir)
+open(out, 'w', encoding='utf-8').write(body + '\n')
+PY
+if [ -s "${SB}/rollback.sh" ] && bash -n "${SB}/rollback.sh"; then
+    echo "  ok  提取并展开生成的回滚脚本(语法通过)"
 else
-    echo "  ok  回滚脚本未用 && 连接 netplan 命令"
+    echo "  FAIL 无法提取/展开生成的回滚脚本"; fail=1
 fi
-_gen_ln="$(grep -n '^netplan generate || exit 1$' "${TOOL}" | head -1 | cut -d: -f1)"
-_apply_ln="$(grep -n '^netplan apply || exit 1$' "${TOOL}" | head -1 | cut -d: -f1)"
-_marker_ln="$(grep -n 'touch ".*rollback-applied"' "${TOOL}" | tail -1 | cut -d: -f1)"
-if [ -n "${_gen_ln}" ] && [ -n "${_apply_ln}" ] && [ -n "${_marker_ln}" ] \
-   && [ "${_gen_ln}" -lt "${_apply_ln}" ] && [ "${_apply_ln}" -lt "${_marker_ln}" ]; then
-    echo "  ok  rollback-applied 在 netplan generate/apply 都成功后写入"
+mkdir -p "${TMP}/bin-netplan"
+cat > "${TMP}/bin-netplan/netplan" <<'EOF'
+#!/bin/bash
+printf '%s\n' "$*" >> "${FAKE_NETPLAN_LOG:-/dev/null}"
+case "${1:-}" in
+  generate) [ "${FAKE_NETPLAN_GENERATE_FAIL:-0}" = "1" ] && exit 1 ;;
+  apply)    [ "${FAKE_NETPLAN_APPLY_FAIL:-0}" = "1" ] && exit 1 ;;
+esac
+exit 0
+EOF
+chmod +x "${TMP}/bin-netplan/netplan"
+run_recovery() { # <gen_fail:0|1> <apply_fail:0|1> <netplan-log>
+    local gf="$1" af="$2" logf="$3"
+    rm -f "${SB}/backup/20260101000000/rollback-applied"
+    rm -rf "${SB}/sandbox"
+    mkdir -p "${SB}/sandbox/netplan" "${SB}/sandbox/nm"
+    printf 'old\n' > "${SB}/sandbox/netplan/10-old.yaml"
+    printf 'post\n' > "${SB}/sandbox/netplan/99-post.yaml"
+    printf 'old-nm\n' > "${SB}/sandbox/nm/old.nmconnection"
+    : > "${logf}"
+    PATH="${TMP}/bin-netplan:${PATH}" FAKE_NETPLAN_LOG="${logf}" \
+        FAKE_NETPLAN_GENERATE_FAIL="${gf}" FAKE_NETPLAN_APPLY_FAIL="${af}" \
+        bash "${SB}/rollback.sh" 20260101000000 >/dev/null 2>&1
+}
+
+run_recovery 1 0 "${TMP}/rb-gen-fail.log"; rc=$?
+chk "回滚失败(netplan generate): 返回非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk "回滚失败(netplan generate): 不写 rollback-applied" "$([ -e "${SB}/backup/20260101000000/rollback-applied" ] && echo present || echo absent)" "absent"
+if grep -qx 'apply' "${TMP}/rb-gen-fail.log"; then
+    echo "  FAIL generate 失败后仍执行了 netplan apply"; fail=1
 else
-    echo "  FAIL rollback-applied 写入时机异常(gen=${_gen_ln:-?} apply=${_apply_ln:-?} marker=${_marker_ln:-?})"; fail=1
+    echo "  ok  netplan generate 失败后不执行 apply"
 fi
+
+run_recovery 0 1 "${TMP}/rb-apply-fail.log"; rc=$?
+chk "回滚失败(netplan apply): 返回非 0" "$([ "${rc}" -ne 0 ] && echo yes || echo no)" "yes"
+chk "回滚失败(netplan apply): 不写 rollback-applied" "$([ -e "${SB}/backup/20260101000000/rollback-applied" ] && echo present || echo absent)" "absent"
+
+run_recovery 0 0 "${TMP}/rb-ok.log"; rc=$?
+chk "回滚成功: 返回 0" "${rc}" "0"
+chk "回滚成功: 写 rollback-applied" "$([ -e "${SB}/backup/20260101000000/rollback-applied" ] && echo present || echo absent)" "present"
+chk "回滚成功: 恢复备份 netplan" "$(cat "${SB}/sandbox/netplan/50-backup.yaml" 2>/dev/null)" "backup-netplan"
+chk "回滚成功: 清理备份后新增 netplan" "$([ -e "${SB}/sandbox/netplan/99-post.yaml" ] && echo present || echo absent)" "absent"
+chk "回滚成功: 恢复备份 NM 连接" "$(cat "${SB}/sandbox/nm/up.nmconnection" 2>/dev/null)" "backup-nm"
+chk "回滚成功: 清理备份后新增 NM 连接" "$([ -e "${SB}/sandbox/nm/old.nmconnection" ] && echo present || echo absent)" "absent"
+
+# 幂等: 已回滚(marker 存在)时再次执行直接返回 0 且不再调用 netplan
+: > "${TMP}/rb-skip.log"
+PATH="${TMP}/bin-netplan:${PATH}" FAKE_NETPLAN_LOG="${TMP}/rb-skip.log" \
+    bash "${SB}/rollback.sh" 20260101000000 >/dev/null 2>&1; rc=$?
+chk "回滚幂等: 已回滚再次执行返回 0" "${rc}" "0"
+chk "回滚幂等: 不再调用 netplan" "$(wc -l < "${TMP}/rb-skip.log" | tr -d ' ')" "0"
 
 exit "${fail}"
