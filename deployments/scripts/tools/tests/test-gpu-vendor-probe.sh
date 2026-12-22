@@ -26,6 +26,8 @@ TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
 chk_rc() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望退出码[$2] 实际[$3]"; fail=1; fi; }
+# bash 内建子串判断(避免 printf|grep -q 在 pipefail 下偶发 SIGPIPE 141)
+has_sub() { [[ "$2" == *"$1"* ]] && echo 1 || echo 0; }
 
 cat > "${TMP}/cluster.conf" <<'EOF'
 NODES=("master,m1,10.0.0.1,root,-")
@@ -264,8 +266,8 @@ _sec_amd_driver_policy() (
     chk "归属校验在删除命名空间之前" "1" \
         "$([ -n "${_rec_line}" ] && [ -n "${_del_line}" ] && [ "${_rec_line}" -lt "${_del_line}" ] && echo 1 || echo 0)"
     # 前缀纠偏必须用对账后的复核快照(CodeRabbit 2026-12-21 Major)
-    chk "前缀纠偏引用对账后复核快照" "1" "$(printf '%s\n' "${MODTXT}" | grep -qF '_dc_fresh_json' && echo 1 || echo 0)"
-    chk "复核读取失败跳过(不回退旧快照)" "1" "$(printf '%s\n' "${MODTXT}" | grep -qF '不使用对账前快照' && echo 1 || echo 0)"
+    chk "前缀纠偏引用对账后复核快照" "1" "$(has_sub '_dc_fresh_json' "${MODTXT}")"
+    chk "复核读取失败跳过(不回退旧快照)" "1" "$(has_sub '不使用对账前快照' "${MODTXT}")"
     _fresh_line="$(printf '%s\n' "${MODTXT}" | grep -nF '_dc_fresh_json="$( (SSH' | head -1 | cut -d: -f1)"
     _prefix_line="$(printf '%s\n' "${MODTXT}" | grep -nF 'if [ -n "${_MIRROR}" ] && [ -n "${_dc_fresh_json}" ]' | head -1 | cut -d: -f1)"
     chk "复核读取在前缀纠偏之前" "1" \
@@ -401,11 +403,11 @@ _sec_amd_namespace_resolution() (
     MODTXT="$(cat "${MOD}")"
     VERTXT="$(cat "${VERIFY}")"
     chk "安装分支解析存量 release 命名空间" "1" \
-        "$(printf '%s\n' "${MODTXT}" | grep -qF 'resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu"' && echo 1 || echo 0)"
+        "$(has_sub 'resolve_helm_release_namespace "${RELEASE}" "${_cfg_ns}" "kube-amd-gpu"' "${MODTXT}")"
     chk "卸载分支解析存量 release 命名空间" "1" \
-        "$(printf '%s\n' "${MODTXT}" | grep -qF 'resolve_helm_release_namespace "${_rel}" "${_cfg_ns}" "kube-amd-gpu"' && echo 1 || echo 0)"
+        "$(has_sub 'resolve_helm_release_namespace "${_rel}" "${_cfg_ns}" "kube-amd-gpu"' "${MODTXT}")"
     chk "verify 解析存量 release 命名空间" "1" \
-        "$(printf '%s\n' "${VERTXT}" | grep -qF 'resolve_helm_release_namespace' && echo 1 || echo 0)"
+        "$(has_sub 'resolve_helm_release_namespace' "${VERTXT}")"
     chk "安装分支以登记作为存量探测门槛" "1" \
         "$(printf '%s\n' "${MODTXT}" | grep -cF 'if component_is_recorded amd_gpu amd_gpu_operator; then' || true)"
     chk "卸载分支以登记作为删除门槛" "1" \
