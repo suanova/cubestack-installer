@@ -28,8 +28,9 @@
 #     ceph 分区 GUID 或分区名 / ceph-* LVM 卷)生成 CephCluster CR 的 per-node devices ——
 #     精确盘名而非正则, 避免误选; inuse(挂载/非 ceph 文件系统/非 ceph LVM/系统盘)与
 #     mixed(同盘既有 ceph 又有别的数据)一律不进 CR、不清理。
-#     显式 CEPH_DATA_DISKS 指定(explicit)默认 --force 越过 inuse/mixed 护栏(CEPH_WIPE_FORCE=false 可关; auto 保持护栏)
-#     护栏(操作者确认盘上数据可销毁); 盘名支持裸名或 /dev/<name>, 尾部斜杠会自动规范化。
+#     显式 CEPH_DATA_DISKS 指定同样做分类校验: 任意指定盘为 inuse/mixed → 条件不足,
+#     预检回退 local-path(deploy-cluster.sh); 清理工具对 inuse/mixed/未知盘永不清理
+#     (即使 --force; 见 ceph-cleanup.sh)。盘名支持裸名或 /dev/<name>, 尾部斜杠会自动规范化。
 #     VM 集群请确保 VM 附加数据盘(默认 3×200GB, VM_DATA_DISKS)。
 #   · 安全确认(需求 2): 应用 CR 前红底醒目列出"将使用的节点 + 各节点磁盘按类分组
 #     (空闲 / 上次 Ceph 占用 / 在用 / 混合)+ 判定证据"。**交互终端必询问 [Y/n]**
@@ -367,7 +368,18 @@ fi
 # 至少一个节点有盘才继续; 否则明确报错(避免生成无 OSD 集群)
 _HAS_DISK=0
 for _hn in "${CEPH_NODE_HOSTS[@]}"; do [ -n "${NODE_DISKS[${_hn}]:-}" ] && _HAS_DISK=1; done
-[ "${_HAS_DISK}" = "1" ] || { err "所有存储节点均未指定/检测到裸盘; 请显式设 CEPH_DATA_DISKS(\"hostname:盘名,盘名\", 或省略 hostname 应用到全部节点)或先为节点附加数据盘"; exit 1; }
+if [ "${_HAS_DISK}" != "1" ]; then
+    # 日志列出当前各节点磁盘与占用分类/证据(便于判断为何没选出裸盘)
+    if [ -n "${DETECT_OUT:-}" ]; then
+        warn "  当前磁盘分类(节点: 设备[分类: 证据]):"
+        while IFS=$'\t' read -r _hn2 _dev2 _cls2 _ev2; do
+            [ -n "${_hn2}" ] || continue
+            warn "    ${_hn2}: ${_dev2} [${_cls2}] ${_ev2}"
+        done <<< "${DETECT_OUT}"
+    fi
+    err "所有存储节点均未指定/检测到裸盘; 请显式设 CEPH_DATA_DISKS(\"hostname:盘名,盘名\", 或省略 hostname 应用到全部节点)或先为节点附加数据盘"
+    exit 1
+fi
 
 # 每个存储节点都必须有盘: 否则该节点不会创建 OSD, 且旧 7a 清理循环会因
 # NODE_DISKS[无盘节点] 未定义在 set -u 下直接 unbound variable(2026-11-11 实机:
@@ -654,6 +666,7 @@ for _hn in "${CEPH_NODE_HOSTS[@]}"; do
         _show_node_class "${_hn}" ceph  "上次 Ceph 占用(覆盖安装将清空复用)" "${_REDBG}"
         _show_node_class "${_hn}" mixed "混合盘(不清理, 需人工判断)"       "${_REDBG}"
         _show_node_class "${_hn}" inuse "在用盘(不会触碰)"                "${_REDBG}"
+        _show_node_class "${_hn}" excluded "排除盘(系统盘/不参与 OSD)"     "${_REDBG}"
         [ -n "${NODE_DISKS[${_hn}]:-}" ] \
             || echo -e "${_REDBG}   · ${_hn}  →  <无可用盘! 该节点不会创建 OSD>\033[0m"
         unset _REDBG
@@ -664,7 +677,7 @@ done
 echo -e "\033[43m\033[30m ⚠ 确认要点: ① 盘名与节点一一对应正确(不会覆盖系统盘/在用盘)        \033[0m"
 echo -e "\033[43m\033[30m   ② 「上次 Ceph 占用」的盘会被**清空数据**后复用(覆盖安装, 全新 fsid)\033[0m"
 echo -e "\033[43m\033[30m      保留旧数据请设 CEPH_PRE_CLEANUP_EXISTING=false(交 Rook 认领)   \033[0m"
-echo -e "\033[43m\033[30m   ③ 显式盘(explicit)默认 --force 越过护栏(CEPH_WIPE_FORCE=false 关); auto 保持护栏 \033[0m"
+echo -e "\033[43m\033[30m   ③ 在用/混合盘永不清理(即使 explicit); 条件不足自动回退 local-path      \033[0m"
 echo -e "\033[43m\033[30m   ④ CEPH_NODES 是你想部署的节点; 核对无误请直接回车/Y 继续       \033[0m"
 echo -e "\033[43m\033[30m   有误请输入 n 中止, 修正后重跑                                     \033[0m"
 echo -e "\033[43m\033[30m================================================================================\033[0m"
@@ -1198,30 +1211,26 @@ else
             _WIPE_SKIP_NODES=""
             # 7a-① 标准 Ceph 清除步骤(停进程 → 解 LVM/VG/dm-mapper → wipefs/分区表/bluestore 签名 →
             #   清 /var/lib/rook 等残留), 默认只作用于**被判为 Ceph 占用/空闲**的盘 —— 工具自带护栏,
-            #   在用盘/混合盘默认不碰; 显式 CEPH_DATA_DISKS + CEPH_WIPE_FORCE=true 时才允许越过
-            #   (操作者已确认盘上数据可销毁)。旧版 7a 只有下面的 dd 擦除, 于是残留在盘上的 ceph
-            #   VG/LV 没人解绑 → Rook/osd-prepare 认到旧 LVM 元数据报 "already prepared" / 0 OSD。
+            #   在用盘/混合盘/未知盘永不清理(即使显式 CEPH_DATA_DISKS + --force 也不越过)。
+            #   旧版 7a 只有下面的 dd 擦除, 于是残留在盘上的 ceph VG/LV 没人解绑 → Rook/osd-prepare
+            #   认到旧 LVM 元数据报 "already prepared" / 0 OSD。
             say "  7a) 标准清除上次 Ceph 占用的磁盘(停进程/解 LVM/dm/签名/分区表; tools/k8s/ceph-cleanup.sh)..."
-            # --force 只允许作用于**显式指定**的盘(CEPH_DATA_DISKS 非空): 自动选盘在部署中途
-            # 仍可能被 cleanup 重新分类为 inuse/mixed, 不应被该开关越过。
-            # ★ 默认力度(2026-12-08 用户口径): CEPH_DATA_DISK_POLICY=explicit 时**默认 --force** ——
-            #   操作者在 cluster.conf 逐盘列出 = 已确认数据可销毁, 不应再被分类护栏(GPFS 残留
-            #   分区等)整节点卡死(实测 master02/03 六盘全 explicit 却 0 擦除); 显式
-            #   CEPH_WIPE_FORCE=false 可关。auto 策略保持护栏(默认 false)。
+            # ★ 2026-12-18(用户口径): 不再按 CEPH_DATA_DISK_POLICY=explicit 默认推导 --force。
+            #   盘是否可用由 deploy-cluster 预检(ceph_installable_check --probe)分类判定:
+            #   显式盘若为 inuse/mixed/未知 → 条件不足自动回退 local-path(保护在用盘)。
+            #   CEPH_WIPE_FORCE=true 仅作兼容透传; ceph-cleanup 的护栏已不可越过。
             _CEPH_WIPE_FORCE_ON=0
             case "$(printf '%s' "${CEPH_WIPE_FORCE:-}" | tr '[:upper:]' '[:lower:]')" in
-                1|true|yes|on) _CEPH_WIPE_FORCE_ON=1 ;;
+                1|true|yes|on)
+                    _CEPH_WIPE_FORCE_ON=1
+                    warn "  CEPH_WIPE_FORCE=true 已指定, 但在用/混合/未知盘护栏不可越过(仅空闲/旧 Ceph 盘会被清理)"
+                    ;;
                 0|false|no|off) _CEPH_WIPE_FORCE_ON=0 ;;
-                "")
-                    if [ "$(printf '%s' "${CEPH_DATA_DISK_POLICY:-auto}" | tr '[:upper:]' '[:lower:]')" = "explicit" ]; then
-                        _CEPH_WIPE_FORCE_ON=1
-                        say "  显式盘策略(CEPH_DATA_DISK_POLICY=explicit)→ 默认 --force 越过分类护栏(CEPH_WIPE_FORCE=false 可关)"
-                    fi
-                    CEPH_WIPE_FORCE=$([ "${_CEPH_WIPE_FORCE_ON}" = "1" ] && echo true || echo false); export CEPH_WIPE_FORCE ;;
+                "") : ;;   # 默认关闭(不再按 CEPH_DATA_DISK_POLICY=explicit 推导 --force)
                 *) _CEPH_WIPE_FORCE_ON=0 ;;
             esac
             if [ "${_CEPH_WIPE_FORCE_ON}" = "1" ] && [ -z "${CEPH_DATA_DISKS:-}" ]; then
-                warn "  CEPH_WIPE_FORCE 已开启但 CEPH_DATA_DISKS 未显式配置 → 自动选盘不加 --force(仅显式盘允许越过护栏)"
+                warn "  CEPH_WIPE_FORCE 已开启但 CEPH_DATA_DISKS 未显式配置 → 自动选盘不加 --force(仅显式盘允许透传)"
             fi
             for _hn in "${CEPH_NODE_HOSTS[@]}"; do
                 [ -n "${NODE_DISKS[${_hn}]:-}" ] || continue

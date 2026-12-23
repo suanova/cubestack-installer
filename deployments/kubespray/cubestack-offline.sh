@@ -603,6 +603,10 @@ cmd_download() {
         log "容器运行时: ${runtime}"
     fi
 
+    # 刷新 offline.yml(安装树默认模板里的缓存路径是静态值; download 同样以本次 LOCAL_REPO_DIR 为准)
+    OFFLINE_VARS="${INVENTORY_DIR}/group_vars/all/offline.yml"
+    write_offline_vars "${OFFLINE_VARS}"
+
     build_extra_vars
 
     log "[1/4] 生成离线资源清单..."
@@ -2072,6 +2076,54 @@ print("%s|%s|%s" % (
     return 0
 }
 
+# 生成/刷新 offline.yml(download/install/scale 共用; 每次无条件覆盖, 绝不复用可能过期的旧文件)。
+# 背景(2026-12-21 实机): inventory 内 offline.yml 是随 kubespray 安装树分发的默认模板
+#   (其中的缓存路径是静态默认值); cmd_scale 曾只在文件不存在时才生成 → 沿用模板/镜像里的
+#   旧 download_cache_dir → kubespray 本地缓存命中失败, get_url 转而从 GitHub 慢速下载
+#   crictl(挂起 15min+), 违反离线部署约束。
+# 要点:
+#   · download_cache_dir/local_release_dir 永远指向本次 LOCAL_REPO_DIR(版本目录);
+#   · download_keep_remote_cache: true 防止 download role 删除本地缓存(install/scale 都要)。
+write_offline_vars() {
+    local out="${1:-${INVENTORY_DIR}/group_vars/all/offline.yml}"
+    mkdir -p "$(dirname "${out}")"
+    {
+        echo "---"
+        echo "# 离线安装变量（由 cubestack-offline.sh 自动生成）"
+        echo ""
+        echo "## 下载控制"
+        echo "download_run_once: true"
+        echo "download_localhost: true"
+        echo "download_force_cache: true"
+        echo "download_always_pull: false"
+        # ★ 2026-09-14 修复: download_localhost:true 使 download 任务的 remove 阶段
+        #   delegate 到部署机(localhost)执行 → delete 的是部署机 off线缓存
+        #   local_release_dir 下的镜像 tar; 而挂载的 preload 同步 play 重新从同一
+        #   缓存目录(download_cache_dir=LOCAL_REPO_DIR)同步 → 源已被删 → 每个全新多节点
+        #   首次部署预加载必失败。download_keep_remote_cache:true 保留缓存, preload 才有源。
+        echo "download_keep_remote_cache: true"
+        echo ""
+        echo "## 缓存目录"
+        echo "download_cache_dir: \"${LOCAL_REPO_DIR}\""
+        echo "local_release_dir: \"${LOCAL_REPO_DIR}\""
+        echo ""
+        echo "## 容器运行时"
+        echo "container_manager: \"${CONTAINER_RUNTIME}\""
+        echo "container_manager_on_localhost: \"${CONTAINER_RUNTIME}\""
+        echo ""
+        echo "## 连接"
+        echo "ansible_user: \"${REMOTE_USER}\""
+        echo "ansible_become: true"
+        echo "ansible_become_method: sudo"
+        echo ""
+        echo "## 离线环境 — 跳过不必要的检查"
+        echo "ping_access_ip: false"
+        echo ""
+        echo "## 离线环境 API server 冷启动慢, 加大 kubeadm init 等待超时(默认300s)"
+        echo "kubeadm_init_timeout: 900s"
+    } > "${out}"
+}
+
 cmd_install() {
     highlight "安装集群 [${CLUSTER_NAME}]..."
     ensure_kubespray
@@ -2110,41 +2162,7 @@ cmd_install() {
     #   不要再给 ansible-playbook 加 `-e @${OFFLINE_VARS}`: extra vars 优先级高于 hosts.yml
     #   的 host vars, 会把 NODES 逐行 ansible_user(root/ubuntu 混用)压成单一全局用户。
     OFFLINE_VARS="${INVENTORY_DIR}/group_vars/all/offline.yml"
-    {
-        echo "---"
-        echo "# 离线安装变量（由 cubestack-offline.sh 自动生成）"
-        echo ""
-        echo "## 下载控制"
-        echo "download_run_once: true"
-        echo "download_localhost: true"
-        echo "download_force_cache: true"
-        echo "download_always_pull: false"
-        # ★ 2026-09-14 修复: download_localhost:true 使 download 任务的 remove 阶段
-        #   delegate 到部署机(localhost)执行 → delete 的是部署机 off线缓存
-        #   local_release_dir 下的镜像 tar; 而挂载的 preload 同步 play 重新从同一
-        #   缓存目录(download_cache_dir=LOCAL_REPO_DIR)同步 → 源已被删 → 每个全新多节点
-        #   首次部署预加载必失败。download_keep_remote_cache:true 保留缓存, preload 才有源。
-        echo "download_keep_remote_cache: true"
-        echo ""
-        echo "## 缓存目录"
-        echo "download_cache_dir: \"${LOCAL_REPO_DIR}\""
-        echo "local_release_dir: \"${LOCAL_REPO_DIR}\""
-        echo ""
-        echo "## 容器运行时"
-        echo "container_manager: \"${CONTAINER_RUNTIME}\""
-        echo "container_manager_on_localhost: \"${CONTAINER_RUNTIME}\""
-        echo ""
-        echo "## 连接"
-        echo "ansible_user: \"${REMOTE_USER}\""
-        echo "ansible_become: true"
-        echo "ansible_become_method: sudo"
-        echo ""
-        echo "## 离线环境 — 跳过不必要的检查"
-        echo "ping_access_ip: false"
-        echo ""
-        echo "## 离线环境 API server 冷启动慢, 加大 kubeadm init 等待超时(默认300s)"
-        echo "kubeadm_init_timeout: 900s"
-    } > "${OFFLINE_VARS}"
+    write_offline_vars "${OFFLINE_VARS}"
 
     # 生成镜像文件清单(inventory/preload-images.lst), 供 cluster.yml 内置预加载 play 使用
     # (实际同步+加载由 cluster.yml 在 containerd 安装完成后完成;
@@ -2223,40 +2241,9 @@ cmd_scale() {
     reset_kubernetes_if_needed new \
         || err "新节点 10250 端口清理未通过(元凶见上方输出), 已中止扩容"
 
-    # 确保离线变量文件存在
+    # 刷新离线变量文件(无条件覆盖: 防止复用镜像/旧树里过期的缓存路径; 与 cmd_install 共用生成器)
     OFFLINE_VARS="${INVENTORY_DIR}/group_vars/all/offline.yml"
-    if [ ! -f "${OFFLINE_VARS}" ]; then
-        warn "离线变量文件不存在，正在生成..."
-        {
-            echo "---"
-            echo "# 离线安装变量（由 cubestack-offline.sh 自动生成）"
-            echo ""
-            echo "## 下载控制"
-            echo "download_run_once: true"
-            echo "download_localhost: true"
-            echo "download_force_cache: true"
-            echo "download_always_pull: false"
-            echo ""
-            echo "## 缓存目录"
-            echo "download_cache_dir: \"${LOCAL_REPO_DIR}\""
-            echo "local_release_dir: \"${LOCAL_REPO_DIR}\""
-            echo ""
-            echo "## 容器运行时"
-            echo "container_manager: \"${CONTAINER_RUNTIME}\""
-            echo "container_manager_on_localhost: \"${CONTAINER_RUNTIME}\""
-            echo ""
-            echo "## 连接"
-            echo "ansible_user: \"${REMOTE_USER}\""
-            echo "ansible_become: true"
-            echo "ansible_become_method: sudo"
-            echo ""
-            echo "## 离线环境 — 跳过不必要的检查"
-            echo "ping_access_ip: false"
-            echo ""
-            echo "## 离线环境 API server 冷启动慢, 加大 kubeadm init 等待超时(默认300s)"
-            echo "kubeadm_init_timeout: 900s"
-        } > "${OFFLINE_VARS}"
-    fi
+    write_offline_vars "${OFFLINE_VARS}"
 
     # 自动检测 hosts.yml 中是否有扩容专用组(名由 SCALE_GROUP_NAME 控制, 默认 new_node)
     # 存在时自动 --limit 该组, 仅对新增节点执行扩容, 避免对已有节点重复操作

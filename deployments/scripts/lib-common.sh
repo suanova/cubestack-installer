@@ -663,21 +663,27 @@ find_offline_tar() {
 #   offline: 完全不联网, 直接用本地副本
 #   两种模式收尾都判一次"本地副本在不在"—— 不在就 err 并给出获取方法。
 #
-# 用法: helm_chart_ensure <组件名> <本地tgz路径> <版本> <online|offline> <ref> [repoURL]
+# 用法: helm_chart_ensure <组件名> <本地tgz路径> <版本> <online|offline> <ref> [repoURL] [digest_mode]
 #         ref : oci://host/proj/chart  或  chart 名(需同时给 repoURL)
 #         repoURL 非空 → helm pull <ref> --repo <repoURL> --version <版本>(经典 helm repo)
+#         digest_mode: helm(默认)=比对 helm pull 输出的 Digest: 行; sha256=比对 tgz 文件 sha256
+#                      (经典 HTTP Helm 仓库不输出 OCI Digest, 只能按文件 sha256 钉边车)
 #       返回 0 = 本地副本就绪(调用方直接 helm install <本地tgz路径>); 1 = 缺失且无法获取
 #       ⚠ 本函数进度消息一律走 stderr(与 ensure_registry_nginx 同理), 便于将来在 $(...) 中使用;
 #         err() 只打印不退出, 由本函数 return 1 / 调用方 || exit 1 决定是否中断。
 # 依赖: load_config 已执行; online 模式另需 helm。digest 边车缺失视为"未知"→ 刷新(安全默认,
 #       与镜像 tar 的 <tar>.digest 同一约定)。
 helm_chart_ensure() {
-    local comp="$1" tgz="$2" version="$3" mode="$4" ref="$5" repo="${6:-}"
+    local comp="$1" tgz="$2" version="$3" mode="$4" ref="$5" repo="${6:-}" digest_mode="${7:-helm}"
     local dgfile="${tgz}.digest" tmpd="" pulled="" rdig="" ldig="" out="" args=() _coll=""
 
     case "${mode}" in
         online|offline) ;;
         *) err "helm_chart_ensure: 模式仅支持 online|offline(当前=${mode})"; return 1 ;;
+    esac
+    case "${digest_mode}" in
+        helm|sha256) ;;
+        *) err "helm_chart_ensure: digest_mode 仅支持 helm|sha256(当前=${digest_mode})"; return 1 ;;
     esac
 
     if [ "${mode}" = "online" ]; then
@@ -694,9 +700,26 @@ helm_chart_ensure() {
             fi
             if out="$(helm pull "${args[@]}" 2>&1)"; then
                 pulled="$(ls -1t "${tmpd}"/*.tgz 2>/dev/null | head -1 || true)"
-                # helm 各版本把 "Digest:" 写 stdout 还是 stderr 不一致 → 上面已合并捕获
-                rdig="$(printf '%s\n' "${out}" | sed -n 's/^Digest:[[:space:]]*//p' | head -1)"
+                case "${digest_mode}" in
+                    helm)
+                        # helm 各版本把 "Digest:" 写 stdout 还是 stderr 不一致 → 上面已合并捕获
+                        rdig="$(printf '%s\n' "${out}" | sed -n 's/^Digest:[[:space:]]*//p' | head -1)"
+                        ;;
+                    sha256)
+                        # 经典 HTTP Helm 仓库不打印 OCI Digest; 边车按 tgz 文件 sha256 钉。
+                        if [ -n "${pulled}" ] && command -v sha256sum >/dev/null 2>&1; then
+                            rdig="sha256:$(sha256sum "${pulled}" | awk '{print $1}')"
+                        else
+                            rdig=""
+                        fi
+                        ;;
+                esac
                 [ -f "${dgfile}" ] && ldig="$(cat "${dgfile}" 2>/dev/null || true)"
+                # 边车兼容裸 hex(旧手工写入)与 sha256:<hex>(工具写入)两种形态。
+                case "${ldig}" in
+                    ''|sha256:*) : ;;
+                    *) ldig="sha256:${ldig}" ;;
+                esac
                 if [ -n "${pulled}" ] && [ -n "${rdig}" ] && [ -n "${ldig}" ] && [ "${rdig}" = "${ldig}" ]; then
                     ok "  ${comp} chart 远端 digest 未变, 继续用本地离线副本(仓库保持干净)" >&2
                 elif [ -n "${pulled}" ]; then
@@ -733,7 +756,11 @@ helm_chart_ensure() {
                 err "    该 chart 应由外部打包流程随版本树提供; 请检查版本树是否完整或重新物化" ;;
         esac
         err "    获取(在线/手工): helm pull ${ref}${repo:+ --repo ${repo}} --version ${version} -d $(dirname "${tgz}")"
-        err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        if [ "${digest_mode}" = "sha256" ]; then
+            err "          并把 tgz 文件的 sha256 写入 $(basename "${tgz}").digest(sha256:<hex>); tgz 不入 git"
+        else
+            err "          并把 helm 输出的 Digest: 写入 $(basename "${tgz}").digest(不要用 sha256sum); tgz 不入 git"
+        fi
         return 1
     fi
     return 0
@@ -1392,6 +1419,7 @@ load_config() {
         CNAO_SAVE_DIR="${OFFLINE_FILES_ROOT}/cnao"
         NMSTATE_SAVE_DIR="${OFFLINE_FILES_ROOT}/nmstate"
         NVIDIA_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/nvidia-gpu-operator"
+        AMD_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/amd-gpu-operator"
         RDMA_SAVE_DIR="${OFFLINE_FILES_ROOT}/rdma"
         NETSHOOT_SAVE_DIR="${OFFLINE_FILES_ROOT}/netshoot"
         NETSHOOT_BASE_TAR="${OFFLINE_FILES_ROOT}/os/netshoot.tar"
@@ -1400,7 +1428,7 @@ load_config() {
         export CUBESTACK_RELEASE_ROOT METAX_OFFLINE_DIR METAX_PKG_DIR \
                CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR \
                CNAO_SAVE_DIR NMSTATE_SAVE_DIR \
-               NVIDIA_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
+               NVIDIA_GPU_OPERATOR_OFFLINE_DIR AMD_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
                NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR \
                MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
         vlog "release 模式生效: ${CUBESTACK_RELEASE}(OFFLINE_FILES_ROOT=${OFFLINE_FILES_ROOT})"
@@ -1726,8 +1754,9 @@ load_config() {
 #   · external: external-ceph.env(或默认文件)含 FSID/MON_DATA/USERNAME/USER_SECRET;
 #     手填路径要求 CEPH_MONITORS/CEPH_USER/CEPH_KEYRING, CephFS 凭据成对。
 #   · internal: rook manifest(operator.yaml/csi-operator.yaml)存在; 拓扑节点数满足;
-#     --probe 时逐节点 SSH 探测: 可作 OSD 的盘(free ∪ ceph)、lvm2、根盘可用空间。
-#     CEPH_DATA_DISKS 显式指定时跳过磁盘探测(仍做格式/节点校验)。
+#     --probe 时逐节点 SSH 探测: 磁盘分类(free/ceph/inuse/mixed)、lvm2、根盘可用空间。
+#     显式 CEPH_DATA_DISKS 同样逐盘校验分类: 任意指定盘为 inuse/mixed/缺失 → 不具备
+#     (触发回退 local-path; 绝不允许擦除在用盘)。
 # ceph_preflight_node_ssh <ip> <remote-cmd>
 #   ⚠ ConnectTimeout 只约束建连/握手; 远端命令自身卡住(df/lvs hang)时调用方会一直等。
 #   用 wall-clock timeout 包住整条 SSH 命令, 超时按"探测失败"返回非 0, 由调用方走回退判定。
@@ -1750,7 +1779,7 @@ _ceph_host_ip() {   # <hostname> → stdout IP; 未找到返回 1
 }
 
 ceph_installable_check() {
-    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _avail_kb _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc=""
+    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _avail_kb _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
     [ "${1:-}" = "--probe" ] && _probe=1
     # ---------------- external ----------------
     if [ "${CEPH_MODE:-internal}" = "external" ]; then
@@ -1827,33 +1856,62 @@ ceph_installable_check() {
         echo "未显式指定 CEPH_DATA_DISKS(自动检测需 --probe 节点 SSH 探测)"
         return 1
     fi
-    # 逐节点探测: 可作 OSD 的盘(free ∪ ceph, 显式磁盘时跳过) + lvm2 + 根盘可用空间
+    # 逐节点探测: 磁盘分类(显式盘校验是否为在用/混合/缺失; 自动模式取 free ∪ ceph)
+    #   + lvm2 + 根盘可用空间
     _min_free="${CEPH_NODE_MIN_FREE_GB:-20}"
     case "${_min_free}" in ''|*[!0-9]*) _min_free=20 ;; esac
     while IFS= read -r _hn; do
         [ -n "${_hn}" ] || continue
         _ip="$(_ceph_host_ip "${_hn}" || true)"
         if [ -z "${_ip}" ]; then _miss="${_miss} 节点IP未找到@${_hn}"; continue; fi
-        if [ "${_skip_disk}" = "0" ]; then
-            # ⚠ </dev/null 必须加: ceph-detect-disks.sh 内部会调用 ssh, 而 ssh 默认读取 stdin;
-            #   否则第一次探测会吞掉 while 循环的剩余 host 列表, 只统计第一台 →
-            #   多节点被误判"有盘主机 1 < 副本数"并错误回退 local-path(2026-11-21 24.04 实机)。
-            _out="$(timeout 60 bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-detect-disks.sh" \
-                        --node "${_hn}" -m 2>/dev/null </dev/null || true)"
+        # ⚠ </dev/null 必须加: ceph-detect-disks.sh 内部会调用 ssh, 而 ssh 默认读取 stdin;
+        #   否则第一次探测会吞掉 while 循环的剩余 host 列表, 只统计第一台 →
+        #   多节点被误判"有盘主机 1 < 副本数"并错误回退 local-path(2026-11-21 24.04 实机)。
+        # 2026-12-18: 显式 CEPH_DATA_DISKS 也必须探测分类(旧逻辑 _skip_disk=1 完全跳过 →
+        #   显式盘实际挂载在 /data 仍判"具备", 不触发回退, 随后 --force 擦掉了在用盘)。
+        _out="$(timeout 60 bash "${REPO_ROOT}/deployments/scripts/tools/k8s/ceph-detect-disks.sh" \
+                    --node "${_hn}" -m --classify 2>/dev/null </dev/null || true)"
+        # 节点磁盘清单(设备[分类: 证据]): 探测失败/无可用裸盘时原样打进日志,
+        # 让人看到当前存在哪些盘、哪些被占用(挂载/非 ceph fs/系统盘/旧 Ceph 盘等)。
+        _inv_line="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" '
+            $1==h {
+                ev=$4; gsub(/[[:space:]]+/," ",ev);
+                if (length(ev) > 120) ev=substr(ev,1,117) "...";
+                s = s (s ? "; " : "") $2 "[" $3 ": " ev "]"
+            }
+            END { if (s) print s }')"
+        _inv_all="${_inv_all}  ${_hn}: ${_inv_line:-<无物理磁盘/探测失败>}"$'\n'
+        if [ "${_skip_disk}" = "1" ]; then
+            _exp_disks="$(ceph_explicit_disks_for_host "${_hn}")"
+            if [ -n "${_exp_disks}" ]; then
+                if ! printf '%s\n' "${_out}" | grep -qE "^${_hn}"$'\t'; then
+                    _miss="${_miss} 显式盘探测失败@${_hn}"
+                else
+                    for _d in ${_exp_disks//,/ }; do
+                        _cls="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" -v dev="${_d}" '$1==h && $2==dev {print $3; exit}')"
+                        _ev="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" -v dev="${_d}" '$1==h && $2==dev {print $4; exit}')"
+                        case "${_cls}" in
+                            free|ceph) : ;;
+                            "") _miss="${_miss} 显式盘不存在/无法确认@${_hn}:${_d}" ;;
+                            *)  _miss="${_miss} 显式盘在用/不可用@${_hn}:${_d}(${_cls}${_ev:+: ${_ev}})" ;;
+                        esac
+                    done
+                fi
+            fi
+        else
             # 只认本节点的机器行, 防任何诊断/弃用告警污染(2026-11-20 多节点误回退根因)
-            _out_line="$(printf '%s\n' "${_out}" | grep -E "^${_hn}:" | head -1 || true)"
-            case "${_out_line}" in
-                *":") : ;;                               # host:  = 无可用盘
-                *:?*)
-                    _n="$(printf '%s\n' "${_out_line}" | head -1 | awk -F: '{print split($2,a,",")}' || true)"
-                    case "${_n}" in ''|*[!0-9]*) _n=0 ;; esac
-                    if [ "${_n}" -gt 0 ]; then
-                        _disk_nodes=$((_disk_nodes + 1))
-                        _osd_total=$((_osd_total + _n))
-                    fi
-                    ;;
-                *) _miss="${_miss} 磁盘探测失败@${_hn}" ;;
-            esac
+            _out_line="$(printf '%s\n' "${_out}" | grep -E "^${_hn}"$'\t' | head -1 || true)"
+            if [ -z "${_out_line}" ]; then
+                _miss="${_miss} 磁盘探测失败@${_hn}"
+            else
+                _n="$(printf '%s\n' "${_out}" | awk -F'\t' -v h="${_hn}" \
+                        '$1==h && ($3=="free" || $3=="ceph") {n++} END{print n+0}')"
+                case "${_n}" in ''|*[!0-9]*) _n=0 ;; esac
+                if [ "${_n}" -gt 0 ]; then
+                    _disk_nodes=$((_disk_nodes + 1))
+                    _osd_total=$((_osd_total + _n))
+                fi
+            fi
         fi
         ceph_preflight_node_ssh "${_ip}" 'command -v lvs >/dev/null 2>&1 || [ -x /usr/sbin/lvs ] || [ -x /sbin/lvs ]' >/dev/null 2>&1 \
             || _miss="${_miss} lvm2@${_hn}"
@@ -1865,7 +1923,11 @@ ceph_installable_check() {
         esac
     done < <(ceph_storage_hosts)
     if [ "${_skip_disk}" = "0" ]; then
-        [ "${_disk_nodes}" -gt 0 ] || { echo "未检测到空闲/旧 Ceph 裸盘(或磁盘探测失败)"; return 1; }
+        [ "${_disk_nodes}" -gt 0 ] || {
+            echo "未检测到空闲/旧 Ceph 裸盘(在用/混合盘不可用或磁盘探测失败)${_miss:+:${_miss}}"
+            [ -n "${_inv_all}" ] && printf '当前磁盘分类:\n%s' "${_inv_all}"
+            return 1
+        }
         if [ "${_topo}" = "multi" ]; then
             # 容量必须按有效故障域计量: host 看有盘主机数, osd 看可用 OSD 总数
             # (3 台主机、3 块盘分在 2 台 = osd 域可满足 3 副本, 不应按主机数误拒)。
@@ -1885,9 +1947,51 @@ ceph_installable_check() {
     fi
     if [ -n "${_miss}" ]; then
         echo "缺失:${_miss}"
+        [ -n "${_inv_all}" ] && printf '当前磁盘分类:\n%s' "${_inv_all}"
         return 1
     fi
     return 0
+}
+
+# localpath_check_root_disk
+# local-path 根盘容量检查: 逐 NODES 节点读取根文件系统总容量(df -Pk /), 要求 >=
+# LOCAL_PATH_MIN_ROOT_DISK_GB(默认 200GiB)。低于阈值或无法探测 → 红底警告
+# "不满足条件 / 有磁盘不足的风险"(不中止: local-path 是回退后的最后存储方案)。
+# 返回: 0=全部满足; 1=存在低于阈值或无法确认(调用方只告警, 不阻断)。
+localpath_check_root_disk() {
+    local _min="${LOCAL_PATH_MIN_ROOT_DISK_GB:-200}" _line _entry _hn _ip _out
+    local _total_kb _avail_kb _total_gb _avail_gb _bad=0
+    case "${_min}" in ''|*[!0-9]*) _min=200 ;; esac
+    local -a _nodes=()
+    while IFS= read -r _line; do
+        [ -n "${_line}" ] || continue
+        node_parse "${_line}"
+        [ -n "${NODE_HOSTNAME}" ] && _nodes+=("${NODE_HOSTNAME}|${NODE_IP}")
+    done < <(for _l in "${NODES[@]:-}"; do [ -n "${_l}" ] && printf '%s\n' "${_l}"; done)
+    for _entry in "${_nodes[@]:-}"; do
+        [ -n "${_entry}" ] || continue
+        _hn="${_entry%%|*}"; _ip="${_entry#*|}"
+        _out="$(ceph_preflight_node_ssh "${_ip}" "df -Pk / | awk 'NR==2{print \$2, \$4}'" 2>/dev/null || true)"
+        _total_kb=""; _avail_kb=""
+        read -r _total_kb _avail_kb <<< "${_out}" || true
+        case "${_total_kb:-}" in
+            ''|*[!0-9]*)
+                echo -e "\033[41m\033[97m ⚠⚠⚠  local-path 条件不满足: ${_hn}(${_ip}) 根盘容量未知(SSH/df 探测失败) —— 有磁盘不足的风险  ⚠⚠⚠\033[0m"
+                _bad=1
+                continue
+                ;;
+        esac
+        _total_gb=$(( _total_kb / 1048576 ))
+        _avail_gb=0
+        case "${_avail_kb:-}" in ''|*[!0-9]*) : ;; *) _avail_gb=$(( _avail_kb / 1048576 )) ;; esac
+        if [ "${_total_kb}" -lt $(( _min * 1024 * 1024 )) ]; then
+            echo -e "\033[41m\033[97m ⚠⚠⚠  local-path 条件不满足: ${_hn} 根盘容量 ${_total_gb}GiB(可用 ${_avail_gb}GiB) < ${_min}GiB —— 有磁盘不足的风险  ⚠⚠⚠\033[0m"
+            _bad=1
+        else
+            say "  local-path 根盘容量检查通过: ${_hn} 根盘 ${_total_gb}GiB(可用 ${_avail_gb}GiB) >= ${_min}GiB"
+        fi
+    done
+    return "${_bad}"
 }
 
 # ceph_apply_fallback_decision
@@ -1930,6 +2034,13 @@ ceph_apply_fallback_decision() {
     CUBESTACK_CEPH_FALLBACK=1
     export CEPH_MODE CEPHFS_ENABLED CEPH_RGW_ENABLED CEPHFS_MOUNT_ENABLED \
            REGISTRY_STORAGE_CLASS LOCAL_PATH_ENABLED CUBESTACK_CEPH_FALLBACK
+    # 回退 local-path 前检查根盘容量: < LOCAL_PATH_MIN_ROOT_DISK_GB(默认 200GiB) 红底警告
+    # "不满足条件 / 有磁盘不足的风险"; 只告警不阻断(回退是最后可用存储方案)。
+    if [ "${CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED:-0}" != "1" ]; then
+        localpath_check_root_disk || true
+        CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED=1
+        export CUBESTACK_LOCALPATH_ROOT_DISK_CHECKED
+    fi
     return 10
 }
 
@@ -2472,6 +2583,17 @@ kube_vip_resolve_target() {
 
 # 布尔归一化(cluster.conf 里 true/1/yes/on 都算开) —— 与 sync-kubespray-config.sh 的 _bool 同语义
 bool_is_true() { case "${1:-0}" in 1|true|yes|on) return 0;; *) return 1;; esac; }
+
+# 严格布尔归一化(空白/大小写不敏感): 输出 true|false; 非法值返回 1(供需要校验非法配置的开关使用)。
+bool_normalize() {
+    local _v="${1:-}"
+    _v="${_v//[[:space:]]/}"
+    case "${_v,,}" in
+        true|1|yes|on) printf 'true' ;;
+        false|0|no|off) printf 'false' ;;
+        *) return 1 ;;
+    esac
+}
 
 # ---------------- API 入口: 模式判定与地址解析(见 docs/api-ha/04-decision.md §2) ----------------
 
@@ -3154,27 +3276,45 @@ ceph_validate_explicit_config() {
     return 0
 }
 
-# ceph_explicit_disk_count <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中显式列出的盘数。
-# 支持两种写法:
-#   · `/dev/vdb,/dev/vdc`                —— 全节点同盘, 对所有存储节点生效;
-#   · `node0:/dev/vdb;node1:/dev/vdc`    —— 按节点列出(节点间分号, 同节点多盘逗号)。
-ceph_explicit_disk_count() {
-    local _host="${1:-}" _grp _hn _ds _d _n=0
-    [ -n "${CEPH_DATA_DISKS:-}" ] || { echo 0; return 0; }
+# ceph_explicit_disks_for_host <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中生效的盘
+# (逗号分隔, 规范化 /dev/<name>; 无则空)。语义与 02_ceph.sh 显式解析一致:
+# 具体节点条目优先, 全节点条目(无 hostname)仅填充尚未指定的节点。
+ceph_explicit_disks_for_host() {
+    local _host="${1:-}" _grp _hn _ds _d _dn _norm _specific="" _global=""
+    [ -n "${CEPH_DATA_DISKS:-}" ] || return 0
     local -a _grps
     while IFS=';' read -ra _grps; do
         for _grp in "${_grps[@]:-}"; do
             [ -n "${_grp}" ] || continue
             _hn="${_grp%%:*}"; _ds="${_grp#*:}"
-            if [ "${_hn}" != "${_ds}" ] && [ "${_hn}" != "${_host}" ]; then
+            if [ -n "${_hn}" ] && [ "${_hn}" != "${_ds}" ] && [ "${_hn}" != "${_host}" ]; then
                 continue
             fi
+            _norm=""
             for _d in ${_ds//,/ }; do
-                [ -n "${_d}" ] && _n=$((_n + 1))
+                [ -n "${_d}" ] || continue
+                _dn="$(ceph_norm_dev "${_d}")" || continue
+                _norm="${_norm:+${_norm},}${_dn}"
             done
+            if [ -z "${_hn}" ] || [ "${_hn}" = "${_ds}" ]; then
+                [ -n "${_global}" ] || _global="${_norm}"   # 全节点条目: 首个生效(与 02_ceph 一致)
+            else
+                _specific="${_norm}"                        # 具体节点条目: 覆盖全节点条目
+            fi
         done
     done <<< "${CEPH_DATA_DISKS}"
-    echo "${_n}"
+    if [ -n "${_specific}" ]; then printf '%s' "${_specific}"; else printf '%s' "${_global}"; fi
+}
+
+# ceph_explicit_disk_count <hostname> → stdout: 该节点在 CEPH_DATA_DISKS 中显式列出的盘数。
+# 支持两种写法:
+#   · `/dev/vdb,/dev/vdc`                —— 全节点同盘, 对所有存储节点生效;
+#   · `node0:/dev/vdb;node1:/dev/vdc`    —— 按节点列出(节点间分号, 同节点多盘逗号)。
+ceph_explicit_disk_count() {
+    local _disks
+    _disks="$(ceph_explicit_disks_for_host "${1:-}")"
+    [ -n "${_disks}" ] || { echo 0; return 0; }
+    printf '%s' "${_disks}" | tr ',' '\n' | grep -c . || true
 }
 
 # Ceph 存储节点数量(复用上面的选择规则; 供预检/提示用)
@@ -4281,18 +4421,25 @@ check_offline_files() {
     fi
 }
 
-# ---------------- GPU 厂商探测(NVIDIA / 沐曦) ----------------
-# 用于“纯 CPU 环境”判定(2026-10-22 用户口径): 只有 **NVIDIA 与沐曦都未检测到**
+# ---------------- GPU 厂商探测(NVIDIA / 沐曦 / AMD) ----------------
+# 用于“纯 CPU 环境”判定(2026-10-22 用户口径): 只有 **NVIDIA、沐曦、AMD 都未检测到**
 # 才允许提示“纯 CPU”; 任一厂商有卡都不能称为纯 CPU。
 #   NVIDIA: PCI vendor 0x10de(sysfs, 不依赖驱动) → 数量
 #   MetaX : mx-smi 'Attached GPUs'(依赖驱动); mx-smi 缺失/执行失败 → unknown
-# 输出(stdout): "<nvidia_count> <metax_count|unknown>"
-# 用法: read -r nv mx <<< "$(node_gpu_probe <ip> [user])"
-# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供); SSH 失败/不可达 → "0 unknown"
+#   AMD   : PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
+#           /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)
+# 输出(stdout):
+#   默认(兼容旧调用方): "<nvidia_count> <metax_count|unknown>"      ← 2 字段
+#   with_amd=1:        "<nvidia_count> <metax_count|unknown> <amd_count|unknown>" ← 3 字段
+# 用法: read -r nv mx <<< "$(node_gpu_probe <ip> [user])"                 # 旧契约
+#       read -r nv mx amd <<< "$(node_gpu_probe <ip> [user] 1)"           # 含 AMD
+# 前置: SSH_KEY 已设置(模块内 init_remote_kubectl 提供);
+#       SSH 失败/不可达 → 2 字段 "0 unknown" / 3 字段 "0 unknown unknown"
 node_gpu_probe() {
-    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
-    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 \
-              "${_u}@${_ip}" '
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _with_amd="${3:-0}" _out
+    [ "${_with_amd}" = "1" ] || _with_amd=0
+    if ! _out="$(ssh -i "${SSH_KEY}" ${SSH_OPTS} -o BatchMode=yes -o ConnectTimeout=8 \
+              "${_u}@${_ip}" "WITH_AMD=${_with_amd} bash -s" 2>/dev/null <<'REMOTE'
         nv=$(grep -l 0x10de /sys/bus/pci/devices/*/vendor 2>/dev/null | wc -l | tr -d " ")
         [ -n "${nv}" ] || nv=0
         if command -v mx-smi >/dev/null 2>&1; then
@@ -4305,13 +4452,61 @@ node_gpu_probe() {
         else
             mx=unknown
         fi
-        echo "${nv} ${mx}"
-    ' 2>/dev/null || echo "0 unknown")"
-    printf '%s\n' "${_out:-0 unknown}"
+        amd=0
+        for f in /sys/bus/pci/devices/*/vendor; do
+            [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
+            c=$(cat "$(dirname "$f")/class" 2>/dev/null)
+            case "$c" in 0x03*|0x12*) amd=$((amd+1)) ;; esac
+        done
+        if [ "$amd" -eq 0 ] && [ -e /dev/kfd ]; then amd=1; fi
+        if [ "$WITH_AMD" = "1" ]; then
+            echo "${nv} ${mx} ${amd}"
+        else
+            echo "${nv} ${mx}"
+        fi
+REMOTE
+)"; then
+        if [ "${_with_amd}" = "1" ]; then _out="0 unknown unknown"; else _out="0 unknown"; fi
+    fi
+    if [ "${_with_amd}" = "1" ]; then
+        printf '%s\n' "${_out:-0 unknown unknown}"
+    else
+        printf '%s\n' "${_out:-0 unknown}"
+    fi
 }
 
-# 是否可判定为纯 CPU: NVIDIA 数量为 0 且沐曦明确为 0(unknown 不算纯 CPU)
-node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ]; }
+# 是否可判定为纯 CPU: NVIDIA/MetaX/AMD 数量都为 0(unknown 不算纯 CPU)
+node_gpu_is_pure_cpu() { [ "${1:-1}" = "0" ] && [ "${2:-unknown}" = "0" ] && [ "${3:-unknown}" = "0" ]; }
+
+# 远程统计 AMD GPU: PCI vendor 0x1002 且 class 0x03xxxx(显示类)/0x12xxxx(处理加速器);
+# /dev/kfd 存在但 PCI 未命中时按 1 计(KFD 是 amdgpu 计算栈的强信号)。
+# 前置: SSH_KEY 已设置。SSH 失败/不可达 → unknown
+node_amd_gpu_pci_count() {
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _n
+    _n="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              "${_u}@${_ip}" '
+        n=0
+        for f in /sys/bus/pci/devices/*/vendor; do
+            [ "$(cat "$f" 2>/dev/null)" = "0x1002" ] || continue
+            c="$(cat "$(dirname "$f")/class" 2>/dev/null)"
+            case "$c" in 0x03*|0x12*) n=$((n+1)) ;; esac
+        done
+        if [ "$n" -eq 0 ] && [ -e /dev/kfd ]; then n=1; fi
+        echo "$n"
+    ' 2>/dev/null || true)"
+    case "${_n}" in ''|*[!0-9]*) echo unknown ;; *) echo "${_n}" ;; esac
+}
+
+# 宿主 AMD 驱动可用判据: /dev/kfd 存在(amdgpu + KFD 已加载)。
+# 前置: SSH_KEY 已设置。SSH 失败/不可达 → unknown
+node_host_amd_driver_works() {
+    local _ip="$1" _u="${2:-$(ssh_user_for_ip "$1")}" _out
+    _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes -o StrictHostKeyChecking=no \
+              -o UserKnownHostsFile=/dev/null -o ConnectTimeout=8 \
+              "${_u}@${_ip}" '[ -e /dev/kfd ] && echo yes || echo no' 2>/dev/null || echo unknown)"
+    printf '%s\n' "${_out:-unknown}"
+}
 
 # 远程探测宿主 NVIDIA 驱动是否**可用**(用于决定 operator 是否走 pre-installed):
 #   仅以 `nvidia-smi -L` 成功为 yes —— 必须同时具备内核模块 + 宿主用户态(nvidia-smi/库)。
@@ -4429,6 +4624,115 @@ init_remote_kubectl() {
     K="sudo kubectl --kubeconfig=/etc/kubernetes/admin.conf"
     _INIT_REMOTE_KUBECTL=1
     return 0
+}
+
+# 判断组件是否在安装登记(kube-system/cubestack-install-record)中(含 key 别名)。
+# 前置: init_remote_kubectl 已执行。
+# 返回: 0=已登记含 key; 1=确认无登记/不含 key(新装继续); 2=读取/解析失败
+#       (调用方必须中止, 不能当作"未登记"继续, 否则会选错默认命名空间)。
+# 用法: component_is_recorded <key> [alias...]
+component_is_recorded() {
+    local _rec _rc=0
+    [ "${_INIT_REMOTE_KUBECTL:-0}" = "1" ] || return 2
+    [ "$#" -gt 0 ] || return 2
+    _rec="$( (SSH "${K}" -n "${RECORD_CM_NS:-kube-system}" get cm "${RECORD_CM_NAME:-cubestack-install-record}" -o json 2>&1) )" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+        case "${_rec}" in
+            *"(NotFound)"*) return 1 ;;
+            *) return 2 ;;
+        esac
+    fi
+    [ -n "${_rec}" ] || return 2
+    printf '%s' "${_rec}" | python3 -c '
+import json, sys
+try:
+    cm = json.load(sys.stdin)
+    record = (cm.get("data") or {}).get("record.json")
+    rec = json.loads(record) if record else {}
+    if not isinstance(rec, dict):
+        raise ValueError("record is not an object")
+except Exception:
+    sys.exit(2)
+keys = set(sys.argv[1:])
+for c in (rec.get("components") or []):
+    if isinstance(c, dict) and c.get("key") in keys:
+        sys.exit(0)
+sys.exit(1)
+' "$@" 2>/dev/null
+}
+
+# 解析 Helm release 实际所在命名空间(默认命名空间变更后兼容存量安装)。
+# 检测顺序:
+#   ① Helm release secret: 优先 status=deployed(活 release); 无 deployed 才查全部状态
+#      (覆盖仅残留 failed/pending 等非 deployed release 的命名空间);
+#   ② 集群级 Helm 资源注记(meta.helm.sh/release-name=<release> → release-namespace)
+#      —— 覆盖 release secret 已随命名空间丢失的孤儿资源;
+#   ③ 均无命中 → fallback_ns。
+# 多命名空间命中时优先 fallback_ns, 其次 preferred_ns 参数顺序, 否则字典序最小。
+# 前置: init_remote_kubectl 已执行; stdout 只输出命名空间。
+# 用法: resolve_helm_release_namespace <release> <fallback_ns> [preferred_ns...]
+resolve_helm_release_namespace() {
+    local _rel _fallback _found="" _kind _json _ns=""
+    if [ "$#" -lt 2 ]; then
+        printf '%s\n' "${1:-}"
+        return 0
+    fi
+    _rel="$1"; _fallback="$2"
+    shift 2
+    [ -n "${_rel}" ] || { printf '%s\n' "${_fallback}"; return 0; }
+    _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel},status=deployed" \
+        -o custom-columns=NS:.metadata.namespace --no-headers 2>/dev/null) || true )"
+    if [ -z "${_found//[[:space:]]/}" ]; then
+        _found="$( (SSH "${K}" get secrets -A -l "owner=helm,name=${_rel}" \
+            -o custom-columns=NS:.metadata.namespace --no-headers 2>/dev/null) || true )"
+    fi
+    if [ -z "${_found//[[:space:]]/}" ]; then
+        for _kind in clusterrole clusterrolebinding \
+                     deviceclasses.resource.k8s.io \
+                     nodefeaturerules.nfd.k8s-sigs.io \
+                     validatingwebhookconfigurations.admissionregistration.k8s.io \
+                     mutatingwebhookconfigurations.admissionregistration.k8s.io; do
+            _json="$( (SSH "${K}" get "${_kind}" -o json 2>/dev/null) || true )"
+            [ -n "${_json}" ] || continue
+            _found="${_found}"$'\n'"$(printf '%s' "${_json}" | _amd_rel="${_rel}" python3 -c '
+import json, os, sys
+rel = os.environ.get("_amd_rel", "")
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+for it in d.get("items", []) or []:
+    md = it.get("metadata", {}) or {}
+    ann = md.get("annotations") or {}
+    if ann.get("meta.helm.sh/release-name") == rel:
+        ns = ann.get("meta.helm.sh/release-namespace", "")
+        if ns:
+            print(ns)
+' 2>/dev/null || true)"
+        done
+    fi
+    _ns="$(printf '%s\n' "${_found}" | python3 -c '
+import re, sys
+NS_RE = re.compile(r"^[a-z0-9]([-a-z0-9]*[a-z0-9])?$")
+def valid_ns(value):
+    return bool(value) and len(value) <= 63 and NS_RE.fullmatch(value) is not None
+fallback = sys.argv[1]
+preferred = sys.argv[2:]
+found = []
+seen = set()
+for line in sys.stdin:
+    s = line.strip()
+    if s and s != "<none>" and valid_ns(s) and s not in seen:
+        seen.add(s); found.append(s)
+if not found:
+    print(fallback); sys.exit(0)
+for cand in [fallback] + preferred:
+    if valid_ns(cand) and cand in found:
+        print(cand); sys.exit(0)
+print(sorted(found)[0])
+' "${_fallback}" "$@" 2>/dev/null || true)"
+    [ -n "${_ns}" ] || _ns="${_fallback}"
+    printf '%s\n' "${_ns}"
 }
 
 # ---------------- 版本树私有平台模块定位(通用) ----------------
