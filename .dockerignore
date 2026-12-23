@@ -87,4 +87,6 @@ deployments/offline-files/virtual-machine
 deployments/kubespray/inventory/*/hosts.yml
 deployments/kubespray/inventory/*/inventory.ini
 deployments/kubespray/inventory/*/artifacts
+# 注: group_vars/all/offline.yml 是安装树默认模板, 必须随镜像分发;
+#   运行时由 cubestack-offline.sh write_offline_vars 在 download/install/scale 前无条件覆盖刷新
 deployments/kubespray/kubespray/venv

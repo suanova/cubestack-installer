@@ -919,6 +919,7 @@ print_classified() {   # <tsv>
             ceph)  echo -e "\033[36m  ♻  ${_h} ${_d} — 上次 Ceph 占用, 将清理: ${_e}\033[0m" ;;
             free)  echo -e "     ${_h} ${_d} — 空闲(无需清理)" ;;
             mixed) echo -e "\033[41m\033[97m  ⚠  ${_h} ${_d} — 混合盘, 不自动清理(需人工判断): ${_e}\033[0m" ;;
+            excluded) echo -e "     ${_h} ${_d} — 排除盘(系统盘/CEPH_DETECT_EXCLUDE), 不触碰: ${_e}" ;;
             *)     echo -e "     ${_h} ${_d} — 在用盘, 不触碰: ${_e}" ;;
         esac
     done <<< "${tsv}"
@@ -957,7 +958,7 @@ list_plan() {
     echo ""
     say "图例: ♻ = 会被 --all 清理(标准 Ceph 清除步骤); 空闲盘无需清理;"
     say "      在用盘(挂载中/非 ceph 文件系统/非 ceph LVM/系统盘)与混合盘一律不动"
-    say "如需强制清理某块盘: $0 --wipe-node <ip> --disks \"/dev/xxx\" [--force]"
+    say "如需显式清理某块盘(仅空闲/旧 Ceph 盘): $0 --wipe-node <ip> --disks \"/dev/xxx\""
 }
 
 # ---------------- ④ 全流程: 删集群 + 清理判为 Ceph 占用的盘 ----------------
@@ -1013,8 +1014,9 @@ wipe_ceph_disks_all_nodes() {
 }
 
 # ---------------- ⑤ 显式清指定节点的指定盘(带分类护栏) ----------------
-# 直接落实"不覆盖其他使用方式的磁盘": 擦盘前逐块查分类, 判为 inuse/mixed/未知的一律拒擦,
-# 要用 --force 才越过(此时会先把证据打印出来, 让人看清楚自己越过了什么)。
+# 直接落实"不覆盖其他使用方式的磁盘": 擦盘前逐块查分类, 判为 inuse/mixed/未知的一律拒擦。
+# ★ 2026-12-18(用户口径): 护栏不可越过 —— 即使 --force 也绝不清理在用/混合/未知盘
+#   (防止显式 CEPH_DATA_DISKS 误指数据盘时被擦毁; 在用盘应回退 local-path)。
 # 返回: 0=成功; 1=擦除执行失败; 2=护栏拒绝/无法分类(未擦任何盘, 调用方不得再走兜底擦除)。
 wipe_node_guarded() {   # <ip> <disks>
     local ip="$1" disks="$2" hn tsv _d _dn _cls _ev
@@ -1022,7 +1024,7 @@ wipe_node_guarded() {   # <ip> <disks>
 
     hn="$(_hostname_of_ip "${ip}" || true)"
     if [ -z "${hn}" ]; then
-        warn "  ${ip} 不在 cluster.conf NODES 里 → 无法分类, 需 --force 才擦"
+        warn "  ${ip} 不在 cluster.conf NODES 里 → 无法分类, 拒绝清理"
         for _d in ${disks//,/ }; do
             _dn="$(ceph_norm_dev "${_d}")" \
                 || { warn "  ${_d} — 非法盘名(只支持 /dev/<name>), 拒绝整批(不会擦任何盘)"; return 2; }
@@ -1050,13 +1052,11 @@ wipe_node_guarded() {   # <ip> <disks>
         local _r
         for _r in "${refused[@]:-}" "${unknown[@]:-}"; do [ -n "${_r}" ] && warn "    ${_r}"; done
         if [ "${FORCE}" = "1" ]; then
-            warn "--force 已指定 → 连同上述磁盘一并清理"
-            for _r in "${refused[@]:-}" "${unknown[@]:-}"; do [ -n "${_r}" ] && allowed+=("${_r}"); done
-        else
-            # fail-fast: 一块盘不放行就整批不动 —— 破坏性操作用"部分执行"会让现场更难判断
-            warn "本次未清理任何磁盘。确认要销毁上述盘上数据请加 --force 重跑本命令"
-            return 2
+            warn "--force 不再越过在用/混合/未知盘护栏(保护在用磁盘不被破坏)"
         fi
+        # fail-fast: 一块盘不放行就整批不动 —— 破坏性操作用"部分执行"会让现场更难判断
+        warn "本次未清理任何磁盘。请确认盘上无在用数据(在用盘请迁移后手动处理)"
+        return 2
     fi
 
     [ "${#allowed[@]}" -gt 0 ] || { warn "  无可清理的磁盘"; return 2; }
@@ -1163,7 +1163,7 @@ usage() {
   ceph-cleanup.sh --all                                # 全流程: 删集群(若在) + 清理判为 Ceph 占用的盘
   ceph-cleanup.sh --check-platform-data                # 只读: 检测平台数据 PVC(0=安全; 3=检测到/无法确认)
   ceph-cleanup.sh --wipe-node <ip> --disks "/dev/vdb,/dev/vdc" [--force]
-                                                       # 显式清指定盘(默认拒绝清在用/混合盘)
+                                                       # 显式清指定盘(在用/混合/未知盘永拒绝, --force 不再越过护栏)
   --delete-platform-data                               # 危险: 允许 --delete-cluster/--all/--stop-consumers 删除平台数据 PVC
 说明: 判定"哪些盘是 Ceph 盘"由 ceph-disk-classify.py 统一给出(强证据: bluestore 签名 /
       ceph 分区 GUID 或分区名 / ceph-* LVM 卷); 挂载中、非 ceph 文件系统、非 ceph LVM、
