@@ -535,6 +535,18 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   METAX_LIST_IMAGES=true bash modules/03_addon/06_metax_gpu.sh   # 打印所需镜像 pull/save 命令
   ```
 
+## 扩容 registry 镜像自愈(ensure-registry-images, 2026-12-23)
+
+> 事故见 `docs/troubleshooting.md` 三.19: registry PVC 做过 SC 迁移(删旧重建)后镜像丢失,
+> REPEAT:0 模块不会重推 → 新节点 join 后拉内置 registry 报 `not found` → ImagePullBackOff。
+
+- 工具 `deployments/scripts/tools/k8s/ensure-registry-images.sh`: 扫描集群 workload
+  (Deployment/DaemonSet/StatefulSet/CronJob/Job)引用的内置 registry 镜像, 缺失则从
+  `OFFLINE_FILES_ROOT` 离线 tar 按 RepoTag/文件名约定匹配源 tar → `skopeo copy` 补推到
+  `${REGISTRY_DIRECT}/<repo>:<tag>`; 匹配不到只告警(版本不一致的 tar 绝不冒充); 支持 `--dry-run`。
+- `07_k8s_scale.sh` 在 kubespray 扩容前(`[2.5/3]`)自动调用; 推送失败/registry 不可达只告警不阻断。
+- 回归: `bash deployments/scripts/tools/tests/test-registry-image-selfheal.sh`(已挂 check-modules ⑮)。
+
 ## NVIDIA GPU Operator 部署速查(英伟达; 2026-10-14 新增)
 
 > 完整文档 `docs/nvidia-gpu-operator.md`; 设计记录 `docs/superpowers/specs/2026-10-14-nvidia-gpu-operator-design.md`。
