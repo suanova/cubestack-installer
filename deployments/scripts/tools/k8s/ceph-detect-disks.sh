@@ -6,8 +6,9 @@
 #   · free  = 未使用裸盘(整盘无分区/无文件系统/无挂载, 非系统盘) → 可直接作新 OSD
 #   · ceph  = 被上次 Ceph 占用(bluestore 签名 / ceph 分区 GUID 或分区名 / ceph-* LVM 卷)
 #             → 覆盖安装时清空复用; 也是"重装时检测不到存量盘"的根因所在
-#   · inuse = 被别的方式占用(挂载中/非 ceph 文件系统/非 ceph 的 VG·LV/系统盘) → 绝不触碰
+#   · inuse = 被别的方式占用(挂载中/非 ceph 文件系统/非 ceph 的 VG·LV) → 绝不触碰
 #   · mixed = 同盘既有 Ceph 物证又有别的数据 → 调用方必须跳过, 交人工判断
+#   · excluded = 匹配 CEPH_DETECT_EXCLUDE 的物理盘(系统盘) → 不参与 OSD/清理, 仅供日志列出
 # ★ 只认可复核的强证据, 不做"有分区+未挂载就是 OSD 盘"这类启发式猜测(会误伤业务数据盘)。
 #
 # 输出:
@@ -202,6 +203,7 @@ for entry in "${NODE_SELECT[@]}"; do
         classify_show "${TSV}" ceph  "♻  上次 Ceph 占用(覆盖安装将清空复用):"
         classify_show "${TSV}" mixed "⚠  混合盘(需人工判断, 不会自动清理):"
         classify_show "${TSV}" inuse "⛔ 在用盘(不会触碰):"
+        classify_show "${TSV}" excluded "⛔ 排除盘(系统盘/CEPH_DETECT_EXCLUDE, 不参与 OSD):"
     fi
 
     # 无任何可作 OSD 的盘(空闲 + Ceph 残留)时明确告警 —— 否则上层会拿着空列表继续跑

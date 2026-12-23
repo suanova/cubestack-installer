@@ -28,7 +28,8 @@
 #             container-image-mirror 同步的 mirrors/**, 含 22.04/24.04 驱动与 NFD)拉取;
 #             NVIDIA_GPU_OPERATOR_ONLINE_IMAGE_BASE=upstream 时回退 chart 上游(nvcr.io)直拉。
 #   · chart: vendored 副本恒用(cubestack-addon/nvidia-gpu-operator/<tgz>+digest 边车);
-#     NVIDIA_GPU_OPERATOR_CHART_SYNC=auto 探测 nvcr.io 可达 → online 比对刷新 / offline 纯本地。
+#     NVIDIA_GPU_OPERATOR_CHART_SYNC=auto 仅在线部署(ONLINE_DEPLOY_NVIDIA_GPU_OPERATOR=true)时探测
+#     nvcr.io 刷新; 默认离线部署固定 offline(纯本地, 不访问公网)。
 #   · NFD: cluster.conf NFD_ENABLED=true(kubespray 已布 NFD)时自动 nfd.enabled=false;
 #     否则 operator 自带 NFD(v0.19.0, 离线 tar 必须随 nvidia-gpu-operator/ 分发;
 #     离线部署不回退上游, 缺料即硬失败)。
@@ -184,14 +185,15 @@ init_remote_kubectl || exit 1
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); CLI 镜像已内置, 宿主手工跑请先安装"; exit 1; }
 skopeo_require "nvidia_gpu"
 
-# Harbor 可达性(与 nvcr 同构; auto 模式 chart 刷新探测用)
+# chart 同步模式(auto: 仅在线部署探测 nvcr.io; 离线部署默认固定 offline, 不访问公网)
 _nvcr_reachable() {
     local code
     code="$(curl -s -o /dev/null -m 6 -w '%{http_code}' "https://nvcr.io/v2/" 2>/dev/null || true)"
     [ -n "${code}" ] && [ "${code}" != "000" ]
 }
 case "${SYNC_MODE}" in
-    auto)    if _nvcr_reachable; then _MODE=online; else _MODE=offline; fi ;;
+    auto)
+        if [ "${ONLINE_DEPLOY}" = "true" ] && _nvcr_reachable; then _MODE=online; else _MODE=offline; fi ;;
     online|offline) _MODE="${SYNC_MODE}" ;;
     *) err "NVIDIA_GPU_OPERATOR_CHART_SYNC 仅支持 auto|online|offline(当前=${SYNC_MODE})"; exit 1 ;;
 esac
@@ -296,7 +298,7 @@ ok "  前置检查通过(registry=${REG_DIRECT}, API=${API_DOMAIN}→${API_ENTRY
 # 同时取内核与 OS(预编译驱动是按内核×OS 组合的镜像; 支持 Ubuntu 22.04/24.04)。
 GPU_NODES=()          # "<hostname> <ip> <kernel>"
 declare -A GPU_HOST_DRIVER=()   # hostname -> yes/no/unknown(宿主驱动是否可用)
-HAS_METAX_GPU="0"; METAX_UNKNOWN="0"   # 用于"纯 CPU"判定: 只有 NVIDIA/沐曦都无才可称纯 CPU
+HAS_METAX_GPU="0"; METAX_UNKNOWN="0"; HAS_AMD_GPU="0"; AMD_UNKNOWN="0"   # 用于"纯 CPU"判定: 只有 NVIDIA/沐曦/AMD 都无才可称纯 CPU
 for _line in "${NODES[@]:-}"; do
     [ -z "${_line}" ] && continue
     node_parse "${_line}"
@@ -321,14 +323,20 @@ for _line in "${NODES[@]:-}"; do
         fi
         GPU_NODES+=("${NODE_HOSTNAME} ${NODE_IP} ${_kern} ${_os_suffix}")
     else
-        # 无 NVIDIA: 再查沐曦, 避免把"只有沐曦 GPU"的节点误称为纯 CPU
-        read -r _nv2 _mx <<< "$(node_gpu_probe "${NODE_IP}")"
+        # 无 NVIDIA: 再查沐曦/AMD, 避免把"只有沐曦/AMD GPU"的节点误称为纯 CPU
+        read -r _nv2 _mx _amd <<< "$(node_gpu_probe "${NODE_IP}" "" 1)"
         if [ "${_mx:-unknown}" != "unknown" ] && [ "${_mx:-0}" -gt 0 ] 2>/dev/null; then
             HAS_METAX_GPU="1"
             say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备(检测到 ${_mx} 张沐曦 GPU; 非纯 CPU)"
+        elif [ "${_amd:-unknown}" != "unknown" ] && [ "${_amd:-0}" -gt 0 ] 2>/dev/null; then
+            HAS_AMD_GPU="1"
+            say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备(检测到 ${_amd} 个 AMD GPU; 非纯 CPU)"
         elif [ "${_mx:-unknown}" = "unknown" ]; then
             METAX_UNKNOWN="1"
             say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备(沐曦 mx-smi 不可用; 不判定为纯 CPU)"
+        elif [ "${_amd:-unknown}" = "unknown" ]; then
+            AMD_UNKNOWN="1"
+            say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备(AMD 探测不可用; 不判定为纯 CPU)"
         else
             say "  节点 ${NODE_HOSTNAME}(${NODE_IP}) 无 NVIDIA PCI 设备"
         fi
@@ -721,8 +729,10 @@ if [ "${#GPU_NODES[@]}" -gt 0 ]; then
     ok "NVIDIA GPU Operator 部署完成(检测到 ${#GPU_NODES[@]} 个有卡节点)"
 elif [ "${HAS_METAX_GPU}" = "1" ]; then
     ok "NVIDIA GPU Operator 部署完成(无 NVIDIA GPU, 但检测到沐曦 GPU; 组件级就绪; 插入 NVIDIA 卡后重跑本模块或 verify 复查)"
-elif [ "${METAX_UNKNOWN}" = "1" ]; then
-    ok "NVIDIA GPU Operator 部署完成(未检测到 NVIDIA GPU; 沐曦 mx-smi 不可用, 未判定纯 CPU; 组件级就绪)"
+elif [ "${HAS_AMD_GPU}" = "1" ]; then
+    ok "NVIDIA GPU Operator 部署完成(无 NVIDIA GPU, 但检测到 AMD GPU; 组件级就绪; 插入 NVIDIA 卡后重跑本模块或 verify 复查)"
+elif [ "${METAX_UNKNOWN}" = "1" ] || [ "${AMD_UNKNOWN}" = "1" ]; then
+    ok "NVIDIA GPU Operator 部署完成(未检测到 NVIDIA GPU; 厂商探测不可用, 未判定纯 CPU; 组件级就绪)"
 else
     ok "NVIDIA GPU Operator 部署完成(纯 CPU 集群: 组件级就绪; 插入 NVIDIA 卡后重跑本模块或 verify 复查)"
 fi
