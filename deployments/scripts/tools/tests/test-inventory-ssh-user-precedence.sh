@@ -50,10 +50,14 @@ chk "无 ansible ping -u" "0" \
     "$(code_count 'ansible[[:space:]]+all[[:space:]].*-m[[:space:]]+ping.*-u[[:space:]]' "${OFFLINE}")"
 
 echo "== ④ 组级兜底仍写进 group_vars/all/ =="
-chk "offline.yml 赋值(install + scale)" "2" \
+chk "offline.yml 赋值(download + install + scale)" "3" \
     "$(code_count 'OFFLINE_VARS="\$\{INVENTORY_DIR\}/group_vars/all/offline\.yml"' "${OFFLINE}")"
-chk "offline.yml 仍含 ansible_user 兜底" "2" \
+chk "offline.yml 仍含 ansible_user 兜底" "1" \
     "$(code_count '^[[:space:]]*echo "ansible_user: \\"\$\{REMOTE_USER\}\\""' "${OFFLINE}")"
+chk "download + install + scale 共用 write_offline_vars(无条件刷新)" "3" \
+    "$(code_count 'write_offline_vars "\$\{OFFLINE_VARS\}"' "${OFFLINE}")"
+chk "scale 不得仅在文件缺失时才生成 offline.yml(旧缺陷)" "0" \
+    "$(code_count 'if \[ ! -f "\$\{OFFLINE_VARS\}" \]' "${OFFLINE}")"
 
 echo "== ⑤ reset / 复核路径同样按节点用户 =="
 # reset.yml 曾把 offline.yml 用 `-e "@${ov}"` 传进去(同类 extra vars 覆盖)

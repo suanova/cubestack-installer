@@ -593,7 +593,17 @@ kubectl delete -f deployments/cubestack-addon/rook/operator.yaml  # 完全卸载
   `REGISTRY_STORAGE_CLASS=local-path` + `LOCAL_PATH_ENABLED=true`,
   重新解析执行计划(移除 ceph 相关模块、纳入 local_path)
 - registry 等下游用 local-path 正常部署, 部署不中断
+- **存量 registry 卷保护**: 回退是临时降级, 不是"替换已有 registry 存储"的授权 —— 若
+  `registry-pvc` 仍 Bound 在 Ceph 后端, registry 模块**保留现有卷不迁移**(删旧重建会丢镜像);
+  确需迁移时(`REGISTRY_STORAGE_CLASS` 显式变更), 迁移前会尽量把旧 PV 置 `Retain`,
+  旧数据保留供人工恢复/清理
 - 条件备齐后: 把 cluster.conf 改回 `CEPH_MODE=internal`(或 external)重跑即可
+
+> **2026-12-18 实机事故(已修, 未实机复验)**: 显式 `CEPH_DATA_DISKS` 指向在用数据盘
+> (`/data` ext4)时, 旧预检在显式模式下跳过磁盘分类, 且 `CEPH_DATA_DISK_POLICY=explicit`
+> 默认推导 `--force`, 7a 擦毁了在用盘 → Ceph `Ready` 但 OSD=0。现行规则: 显式盘同样逐盘
+> 分类(在用/混合/缺失 → 条件不足回退 local-path); `ceph-cleanup.sh` 的 inuse/mixed/未知
+> 护栏**不可被 `--force` 越过**; 回退/启用 local-path 时检查根盘容量(见上)。
 
 > ⚠ 回退在 k8s_deploy **之前**的预检阶段生效, 保证 local-path-provisioner 随 k8s 一起部署;
 > 若 k8s_deploy 已跑过(local-path 未装), 回退后需 `--fresh` 或手工补 local-path SC。
