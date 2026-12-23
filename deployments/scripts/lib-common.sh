@@ -1284,6 +1284,43 @@ load_config() {
         export "${_k}"
     done
     unset _pair _k _d _v
+    # VM 支持开关(2026-12-22 review 定案): 三个模块各管各的归一化开关 ——
+    #   18_cnao.sh→CNAO_ENABLED, 19_nmstate.sh→NMSTATE_ENABLED, 20_vm_support.sh→VM_SUPPORT_ENABLED;
+    #   VM_SUPPORT_ENABLED 是总开关, 同时是子开关的默认值来源: CNAO_ENABLED/NMSTATE_ENABLED
+    #   未显式配置(空/未设)时跟随总开关, 显式 true/false 独立生效。
+    #   CUBESTACK_VM_INHERITED_TOGGLES 记录"仍在跟随总开关"的子开关, 供 --enable 进程内
+    #   把 VM_SUPPORT_ENABLED 写成 true 后同步(cubestack_vm_reapply_inherited_toggles)。
+    #   ⚠ 重载(如 install-online.sh 先 load_config 再 exec deploy-cluster.sh):
+    #     继承派生的子开关值只在本进程使用, **不导出**到子进程环境(export -n); 子进程
+    #     load_config 从空值/配置/显式环境覆盖重新判定。显式子开关(包括与继承值相同的
+    #     显式 false)始终导出保留, 不能靠"值相等"推断继承(会吞掉显式 override)。
+    # 取值口径与 module_default_on 一致(true/1/yes/on=启用, 其余=关闭)。
+    _vm_sup="${VM_SUPPORT_ENABLED:-false}"
+    CUBESTACK_VM_INHERITED_TOGGLES=""
+    for _vm_sub in CNAO_ENABLED NMSTATE_ENABLED; do
+        if [ -z "${!_vm_sub:-}" ]; then
+            printf -v "${_vm_sub}" '%s' "${_vm_sup}"
+            CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES} ${_vm_sub}"
+        fi
+    done
+    CUBESTACK_VM_INHERITED_TOGGLES="${CUBESTACK_VM_INHERITED_TOGGLES# }"
+    for _k in VM_SUPPORT_ENABLED CNAO_ENABLED NMSTATE_ENABLED; do
+        _v="$(eval "printf '%s' \"\${${_k}:-false}\"")"
+        _v="${_v//[[:space:]]/}"
+        case "${_v,,}" in
+            true|1|yes|on) printf -v "${_k}" '%s' "true" ;;
+            *)             printf -v "${_k}" '%s' "false" ;;
+        esac
+    done
+    export VM_SUPPORT_ENABLED
+    for _k in CNAO_ENABLED NMSTATE_ENABLED; do
+        case " ${CUBESTACK_VM_INHERITED_TOGGLES} " in
+            *" ${_k} "*) export -n "${_k}" ;;   # 派生值不导出, 子进程按配置/显式 override 重新派生
+            *) export "${_k}" ;;
+        esac
+    done
+    export CUBESTACK_VM_INHERITED_TOGGLES
+    unset _vm_sup _vm_sub _k _v
     # 节点 SSH 用户(2026-10-15): 全局安装用户单一旋钮(root|ubuntu, 默认 ubuntu)——
     # 决定免密注入 / 即席 SSH / kubespray ansible_user 的口径。
     #   · NODES 每行第4字段写 "-"(或留空) → 跟随本值(node_parse 归一);
@@ -1352,6 +1389,8 @@ load_config() {
         METAX_PKG_DIR="${METAX_OFFLINE_DIR}"
         CUBESTACK_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/cubestack-operator"
         MULTUS_SAVE_DIR="${OFFLINE_FILES_ROOT}/multus"
+        CNAO_SAVE_DIR="${OFFLINE_FILES_ROOT}/cnao"
+        NMSTATE_SAVE_DIR="${OFFLINE_FILES_ROOT}/nmstate"
         NVIDIA_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/nvidia-gpu-operator"
         RDMA_SAVE_DIR="${OFFLINE_FILES_ROOT}/rdma"
         NETSHOOT_SAVE_DIR="${OFFLINE_FILES_ROOT}/netshoot"
@@ -1360,6 +1399,7 @@ load_config() {
         CEPH_IMAGE_DIR="${OFFLINE_FILES_ROOT}/kubespray/${KUBESPRAY_VERSION}/images"
         export CUBESTACK_RELEASE_ROOT METAX_OFFLINE_DIR METAX_PKG_DIR \
                CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR \
+               CNAO_SAVE_DIR NMSTATE_SAVE_DIR \
                NVIDIA_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
                NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR \
                MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
@@ -2779,6 +2819,263 @@ ceph_storage_hosts() {
         fi
     done
     return 0
+}
+
+# ---------------- VM 支持开关 master/sub 继承(--enable 进程内同步) ----------------
+# load_config 记录"未显式配置、跟随 VM_SUPPORT_ENABLED"的子开关(CUBESTACK_VM_INHERITED_TOGGLES)。
+# deploy-cluster --enable 在进程内持久化开关后调用下面两个 helper, 使本次 RUN_STEPS 的调度结果
+# 与重新加载 cluster.conf 一致:
+#   · cubestack_toggle_mark_explicit <VAR>: 被 --enable 显式写入的开关转为显式(不再跟随);
+#   · cubestack_vm_reapply_inherited_toggles: 其余仍跟随的子开关同步到当前总开关值。
+cubestack_toggle_mark_explicit() {   # <VAR>
+    local _var="${1:-}" _keep="" _v
+    [ -n "${_var}" ] || return 0
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        [ "${_v}" = "${_var}" ] || _keep="${_keep} ${_v}"
+    done
+    CUBESTACK_VM_INHERITED_TOGGLES="${_keep# }"
+    export CUBESTACK_VM_INHERITED_TOGGLES
+}
+
+cubestack_toggle_is_inherited() {   # <VAR> → 0=仍在跟随总开关
+    local _v
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        [ "${_v}" = "${1:-}" ] && return 0
+    done
+    return 1
+}
+
+cubestack_vm_reapply_inherited_toggles() {
+    local _v _keep="" _master="${VM_SUPPORT_ENABLED:-false}"
+    case "${_master,,}" in true|1|yes|on) _master="true" ;; *) _master="false" ;; esac
+    for _v in ${CUBESTACK_VM_INHERITED_TOGGLES:-}; do
+        case "${_v}" in
+            CNAO_ENABLED|NMSTATE_ENABLED)
+                printf -v "${_v}" '%s' "${_master}"
+                export -n "${_v}"   # 派生值不导出: 子进程按当前总开关重新派生
+                _keep="${_keep} ${_v}"
+                ;;
+        esac
+    done
+    CUBESTACK_VM_INHERITED_TOGGLES="${_keep# }"
+    export CUBESTACK_VM_INHERITED_TOGGLES
+}
+
+# ---------------- VM 宿主选择(唯一实现) ----------------
+# 输出: 规范化 hostname，每行一个。失败返回非 0 并 err 说明。
+# VM_SUPPORT_ENABLED=false 时直接返回 0(空输出)，便于模块在开关关闭时 no-op。
+vm_hosts_resolve() {
+    local _h _line _hit _role _seen=" "
+    local -a _out=()
+    [ "${VM_SUPPORT_ENABLED:-false}" = "true" ] || return 0
+    [ -n "${VM_HOSTS:-}" ] || { err "VM_SUPPORT_ENABLED=true 但 VM_HOSTS 为空; 请显式选择 VM 宿主(hostname 或 IP, 逗号分隔)"; return 1; }
+    for _h in ${VM_HOSTS//,/ }; do
+        [ -n "${_h}" ] || continue
+        _hit=""; _role=""
+        for _line in "${NODES[@]:-}"; do
+            [ -z "${_line}" ] && continue
+            node_parse "${_line}"
+            if [ "${NODE_HOSTNAME}" = "${_h}" ] || [ "${NODE_IP}" = "${_h}" ]; then
+                _hit="${NODE_HOSTNAME}"; _role="${NODE_ROLE}"; break
+            fi
+        done
+        [ -n "${_hit}" ] || { err "VM_HOSTS 含未知节点: ${_h}(只写 hostname 或 IP, 不要写角色前缀)"; return 1; }
+        if [ "${_role}" = "master" ] && [ "${VM_HOST_ALLOW_CONTROL_PLANE:-false}" != "true" ]; then
+            err "VM_HOSTS 含 control-plane 节点 ${_hit}; 默认禁止(会迁移 API/etcd 网络)"
+            err "  确认要选 master 时显式设置 VM_HOST_ALLOW_CONTROL_PLANE=true"
+            return 1
+        fi
+        case "${_seen}" in *" ${_hit} "*) continue ;; esac
+        _seen="${_seen}${_hit} "
+        _out+=("${_hit}")
+    done
+    # 完整校验通过后才输出: 防止 mapfile < <(...) 忽略进程替换退出码时消费到部分前缀
+    [ "${#_out[@]}" -gt 0 ] && printf '%s\n' "${_out[@]}"
+    return 0
+}
+
+# ---------------- VM 宿主网络命名校验(唯一实现) ----------------
+# Linux 接口名(IFNAMSIZ=16 → 最长 15 字符); 仅接受常用安全字符, 避免 NNCP apply 期才失败。
+# 用法: vm_iface_name_valid <name>
+vm_iface_name_valid() {
+    local n="${1:-}"
+    [ "${#n}" -ge 1 ] && [ "${#n}" -le 15 ] || return 1
+    [[ "${n}" =~ ^[A-Za-z0-9_.-]+$ ]] || return 1
+    case "${n}" in .|..) return 1 ;; esac
+    return 0
+}
+
+# VM 宿主 NNCP 名: <bridge>-<sanitized-node>(对齐 <bridge>-<node> 约定, 如 br0-10-66-3-43)。
+# K8s 资源名只允许小写字母/数字/'-'/'.'; 节点名中的 '.'/'/'/'_' 等统一转 '-', 保证合法。
+# 用法: vm_host_nncp_name <node> [bridge]
+vm_host_nncp_name() {
+    local node="${1:-}" bridge="${2:-${VM_HOST_BRIDGE:-br0}}"
+    local safe_node safe_bridge
+    safe_node="$(printf '%s' "${node}" | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+    safe_bridge="$(printf '%s' "${bridge}" | tr '[:upper:]' '[:lower:]' \
+        | sed -E 's/[^a-z0-9-]+/-/g; s/^-+//; s/-+$//')"
+    printf '%s-%s\n' "${safe_bridge}" "${safe_node}"
+}
+
+# NNCP metadata.name(K8s DNS-1123 subdomain): 小写字母数字/'-'/'.', 首尾字母数字, <=253。
+vm_nncp_name_valid() {
+    local n="${1:-}"
+    [ "${#n}" -ge 1 ] && [ "${#n}" -le 253 ] || return 1
+    [[ "${n}" =~ ^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$ ]] || return 1
+    return 0
+}
+
+# 校验一组节点生成的 NNCP 名互不冲突(如 worker.a 与 worker-a 都会归一成 br0-worker-a)。
+# 用法: vm_host_nncp_names_validate <node>...
+vm_host_nncp_names_validate() {
+    local i j n1 n2 name1 name2
+    local -a _nodes=("$@")
+    for i in "${!_nodes[@]}"; do
+        name1="$(vm_host_nncp_name "${_nodes[$i]}")"
+        for ((j = i + 1; j < ${#_nodes[@]}; j++)); do
+            n1="${_nodes[$i]}"; n2="${_nodes[$j]}"
+            name2="$(vm_host_nncp_name "${n2}")"
+            if [ "${name1}" = "${name2}" ]; then
+                err "NNCP 名冲突: 节点 ${n1} 与 ${n2} 均生成 '${name1}'; 请避免仅靠 . _ 等字符区分的节点名"
+                return 1
+            fi
+        done
+    done
+    return 0
+}
+
+# 从 key=value 多行探测输出中取字段(不存在或空值均输出空)。
+# 用法: v="$(probe_field "${raw}" nm_global_dns)"
+probe_field() {
+    printf '%s\n' "${1:-}" | sed -n "s/^${2:-}=//p" | head -1
+}
+
+# ---------------- VM 宿主 DNS 探测(唯一实现) ----------------
+# 输出可拼进 ssh "bash -s" 输入的远端片段。调用方需先设置 target_iface(当前默认路由
+# 接口; 已迁移节点为 bridge)。输出 key=value:
+#   nm_global_dns=yes|no        NM 配置文件存在 [global-dns*] 段(NNCP 写 dns-resolver 会冲突)
+#   nm_global_dns_servers=...   [global-dns-domain-*] servers=(真正的 NM 全局 DNS)
+#   resolved_global_dns=...     systemd-resolved 生效的全局 DNS(resolvectl)
+#   nm_dns_none=yes|no          NM dns=none(resolv.conf 由外部静态管理)
+#   iface_dns=...               target_iface 的 NM 连接 IPv4/IPv6 DNS
+#   resolv_dns=...              /etc/resolv.conf 中非 127.0.0.53/::1 的 nameserver
+#   dns_global=yes|no           迁移后可存活的全局 DNS(以上任一项)
+#   dns_ok=yes|no               dns_global=yes 或 iface_dns 非空(apply 后校验用)
+# 说明: kubespray 的 /etc/NetworkManager/conf.d/dns.conf 只写 [global-dns] searches/options,
+#   没有 servers=, 不能仅凭段存在判定“DNS 已全局配置”; 必须看 servers=/resolved/DNS。
+vm_host_dns_probe_snippet() {
+    cat <<'REMOTE_DNS'
+target_iface="${target_iface:-}"
+_as_root() {
+  if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo -n "$@" 2>/dev/null; fi
+}
+_nm_cfg_paths="/etc/NetworkManager/NetworkManager.conf /etc/NetworkManager/conf.d /run/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d"
+_nm_gd_conf=no
+if _as_root grep -rqsE '^[[:space:]]*\[global-dns' ${_nm_cfg_paths}; then _nm_gd_conf=yes; fi
+_nm_gd_servers="$(_as_root grep -rhsE '^[[:space:]]*servers[[:space:]]*=' ${_nm_cfg_paths} 2>/dev/null \
+  | sed -E 's/^[^=]*=[[:space:]]*//' | tr ',' '\n' | tr -d '[:space:]' | grep -v '^$' | paste -sd, -)"
+_nm_dns_none=no
+if _as_root grep -rqsE '^[[:space:]]*dns[[:space:]]*=[[:space:]]*none([[:space:]]|$)' \
+    /etc/NetworkManager/NetworkManager.conf /etc/NetworkManager/conf.d \
+    /run/NetworkManager/conf.d /usr/lib/NetworkManager/conf.d 2>/dev/null; then _nm_dns_none=yes; fi
+_resolved_gd=""
+if systemctl is-active --quiet systemd-resolved 2>/dev/null && command -v resolvectl >/dev/null 2>&1; then
+  _resolved_gd="$(LC_ALL=C resolvectl dns 2>/dev/null | sed -n 's/^Global:[[:space:]]*//p' | head -1 \
+    | tr -s '[:space:]' ',' | sed 's/^,//; s/,$//')"
+fi
+_iface_dns=""
+if [ -n "${target_iface}" ] && command -v nmcli >/dev/null 2>&1; then
+  _con="$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+    | awk -F: -v d="${target_iface}" '$2==d{print $1; exit}')"
+  if [ -n "${_con}" ]; then
+    _d4="$(nmcli -t -f ipv4.dns connection show "${_con}" 2>/dev/null | sed -n 's/^ipv4\.dns://p')"
+    _d6="$(nmcli -t -f ipv6.dns connection show "${_con}" 2>/dev/null | sed -n 's/^ipv6\.dns://p')"
+    _iface_dns="$(printf '%s,%s' "${_d4}" "${_d6}" | sed 's/,,*/,/g; s/^,//; s/,$//')"
+  fi
+fi
+_resolv_dns="$(_as_root grep -E '^[[:space:]]*nameserver[[:space:]]+' /etc/resolv.conf 2>/dev/null \
+  | awk '{print $2}' | grep -vE '^(127\.0\.0\.53|::1)$' | head -3 | paste -sd, -)"
+_dns_global=no
+[ -n "${_nm_gd_servers}" ] && _dns_global=yes
+[ -n "${_resolved_gd}" ] && _dns_global=yes
+if [ "${_nm_dns_none}" = "yes" ] && [ -n "${_resolv_dns}" ]; then _dns_global=yes; fi
+_dns_ok=no
+[ "${_dns_global}" = "yes" ] && _dns_ok=yes
+[ -n "${_iface_dns}" ] && _dns_ok=yes
+printf 'nm_global_dns=%s\n' "${_nm_gd_conf}"
+printf 'nm_global_dns_servers=%s\n' "${_nm_gd_servers}"
+printf 'resolved_global_dns=%s\n' "${_resolved_gd}"
+printf 'nm_dns_none=%s\n' "${_nm_dns_none}"
+printf 'iface_dns=%s\n' "${_iface_dns}"
+printf 'resolv_dns=%s\n' "${_resolv_dns}"
+printf 'dns_global=%s\n' "${_dns_global}"
+printf 'dns_ok=%s\n' "${_dns_ok}"
+REMOTE_DNS
+}
+
+# DNS 校验目标(域名或 '-')合法性: 仅字母/数字/./-, 防止拼进远端脚本时注入。
+# 用法: vm_host_dns_check_name_valid <name>
+vm_host_dns_check_name_valid() {
+    local n="${1:-}"
+    [ "${n}" = "-" ] && return 0
+    [ -n "${n}" ] || return 1
+    [ "${#n}" -le 253 ] || return 1
+    [[ "${n}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]]
+}
+
+# DNS server CSV 合法性(IPv4/IPv6, 逗号分隔; 空=用系统 resolver)。
+# 用法: vm_host_dns_servers_valid <csv>
+vm_host_dns_servers_valid() {
+    local s="${1:-}"
+    [ -z "${s}" ] && return 0
+    [[ "${s}" =~ ^[0-9A-Fa-f:.,]+$ ]]
+}
+
+# 远端解析校验片段: 调用方先设置 check_name(域名; 空/'-'=跳过) 与 dns_servers
+# (逗号分隔; 空=系统 resolver)。有 dig/nslookup 且给了 server 时直接向这些 server 查询;
+# 否则用 getent ahostsv4。输出 resolve=ok|fail|skip 与 resolve_detail=...
+vm_host_dns_resolve_snippet() {
+    cat <<'REMOTE_DNS'
+check_name="${check_name:-}"
+dns_servers="${dns_servers:-}"
+_resolve_ok=no
+_resolve_detail=""
+if [ -z "${check_name}" ] || [ "${check_name}" = "-" ]; then
+  echo "resolve=skip"
+  echo "resolve_detail=disabled"
+else
+  _direct=no
+  if [ -n "${dns_servers}" ] && { command -v dig >/dev/null 2>&1 || command -v nslookup >/dev/null 2>&1; }; then
+    _direct=yes
+    _old_ifs="${IFS}"; IFS=','
+    for _s in ${dns_servers}; do
+      [ -n "${_s}" ] || continue
+      _got=""
+      if command -v dig >/dev/null 2>&1; then
+        _got="$(timeout 6 dig +short +time=2 +tries=1 "@${_s}" "${check_name}" A 2>/dev/null \
+          | grep -E '^[0-9]+(\.[0-9]+){3}$' | head -1)"
+      else
+        _got="$(timeout 6 nslookup "${check_name}" "${_s}" 2>/dev/null \
+          | awk '/^Name:/{f=1} f && /^Address:/{print $2; exit}')"
+      fi
+      if [ -n "${_got}" ]; then _resolve_ok=yes; _resolve_detail="${_s} -> ${_got}"; break; fi
+    done
+    IFS="${_old_ifs}"
+  fi
+  if [ "${_resolve_ok}" != "yes" ] && [ "${_direct}" = "no" ]; then
+    _got="$(timeout 10 getent ahostsv4 "${check_name}" 2>/dev/null | awk '{print $1; exit}')"
+    [ -n "${_got}" ] && { _resolve_ok=yes; _resolve_detail="system -> ${_got}"; }
+  fi
+  if [ "${_resolve_ok}" = "yes" ]; then
+    echo "resolve=ok"
+  else
+    echo "resolve=fail"
+    [ -n "${_resolve_detail}" ] || _resolve_detail="无法解析 ${check_name}"
+  fi
+  echo "resolve_detail=${_resolve_detail}"
+fi
+REMOTE_DNS
 }
 
 # 规范化 Ceph 磁盘设备名: 兼容裸名(nvme0n1)、/dev/ 前缀、尾部斜杠(/dev/nvme0n1/)。

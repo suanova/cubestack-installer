@@ -17,7 +17,7 @@
 #              node_net_guard k8s_asset_prefetch
 #              k8s_deploy(基座, 恒随全量部署) k8s_scale(默认关)
 #   addon 阶段: metax_gpu nvidia_gpu k8s_registry ceph ceph_csi ceph_backup
-#              keycloak kueue kubevirt lustre_csi   (01~19 中间件, 默认关)
+#              keycloak kueue lustre_csi   (01~19 中间件, 默认关)
 #              20 起序号预留给外部提供的自研模块
 #   验证:      verify_<组件>(自动发现; --steps verify 不指定 operator 默认执行全部 verify_*)
 #   运维:      ceph_backup(Ceph 备份/恢复, 默认关, --steps ceph_backup 单独执行)
@@ -635,11 +635,22 @@ _enable_persist() {   # <key,...>
             esac
         else
             case "${cur,,}" in
-                true|1|yes|on) ok "${tgl_var} 已是 true(${CLUSTER_CONF})"; continue ;;
+                true|1|yes|on)
+                    # 继承自总开关的 true 不算"已持久化": 显式落到 cluster.conf,
+                    # 避免之后关掉总开关时把已 --enable 的子组件一起带关。
+                    if ! cubestack_toggle_is_inherited "${tgl_var}"; then
+                        ok "${tgl_var} 已是 true(${CLUSTER_CONF})"; continue
+                    fi
+                    ;;
             esac
             tgl_val="true"
         fi
         export "${tgl_var}=${tgl_val}"   # 同步到当前环境(同一次调用内再 --enable 同一模块幂等跳过)
+        # 总开关/子开关联动(VM_SUPPORT_ENABLED → CNAO_ENABLED/NMSTATE_ENABLED):
+        # 被显式启用的开关不再跟随总开关; 其余仍跟随的子开关同步到最新总开关值,
+        # 保证 --enable vm_support 当次调度与重启后按 cluster.conf 加载的结果一致。
+        cubestack_toggle_mark_explicit "${tgl_var}"
+        cubestack_vm_reapply_inherited_toggles
         if [ "${_ENABLE_DRY_RUN:-0}" = "1" ]; then
             ok "预览(--list): ${nk} 将按 ${tgl_var}=${tgl_val} 部署(未写 cluster.conf)"
             continue

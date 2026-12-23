@@ -74,6 +74,8 @@ deployments/offline-files/kubespray/kubelet-*
 deployments/offline-files/kubespray/runc-*
 deployments/offline-files/kubespray/yq-*
 deployments/offline-files/metax-gpu
+deployments/offline-files/amd-gpu-operator
+deployments/offline-files/t-head-ppu
 deployments/offline-files/os
 deployments/offline-files/*.tar
 deployments/offline-files/*.tgz

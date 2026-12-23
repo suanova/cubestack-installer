@@ -15,6 +15,10 @@ groups:
     description: Multus CNI
     consumer: multus
     kind: image
+  vm-host-net:
+    description: VM host networking (CNAO linux-bridge + kubernetes-nmstate)
+    consumer: vm_support
+    kind: image
   rdma:
     description: RDMA shared device plugin
     consumer: rdma
