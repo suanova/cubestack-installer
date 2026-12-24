@@ -6,9 +6,11 @@
 #   ① 从 workload 提取指向内置 registry 的镜像(忽略外部仓库; 跳过 OS 不匹配的 workload)
 #   ② 缺失判定: tags/list + manifests/<digest>
 #   ③ 离线 tar 匹配: metax 去架构后缀 / mirrors/<上游> / 去注册域前缀 / AMD 文件名约定 /
-#      digest 引用 / 版本不一致的 tar 绝不冒充
-#   ④ 补推(skopeo copy)与 dry-run、registry 不可达跳过、推送失败退出码
-#   ⑤ k8s_scale 在 kubespray scale 之前调用该工具
+#      digest 引用(:tag@digest 归一 repo) / 版本不一致的 tar 绝不冒充
+#   ④ 补推(skopeo copy)与 dry-run、registry 不可达跳过、推送失败退出码;
+#      digest 候选只推隔离恢复 tag, 不覆盖任何 workload 引用 tag
+#   ⑤ registry 请求失败/响应异常(503 等)不按缺失处理: 不补推, 告警并返回 1
+#   ⑥ k8s_scale 在 kubespray scale 之前以整体超时(timeout -k)调用该工具
 # 用法: bash deployments/scripts/tools/tests/test-registry-image-selfheal.sh
 # ============================================================
 set -uo pipefail
@@ -17,6 +19,8 @@ TOOL="${REPO_ROOT}/deployments/scripts/tools/k8s/ensure-registry-images.sh"
 SCALE="${REPO_ROOT}/deployments/scripts/modules/02_k8s/07_k8s_scale.sh"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 SKOPEO_LOG="${TMP}/skopeo.log"; export SKOPEO_LOG
+DIGEST="sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191"
+RECOVERY_TAG="cubestack-recovery-${DIGEST//:/-}"
 
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
@@ -88,7 +92,7 @@ cat > "${TMP}/workloads.json" <<'JSON'
  {"kind":"Deployment","metadata":{"namespace":"monitoring","name":"existing2"},
   "spec":{"template":{"spec":{"containers":[{"image":"registry.cubestack.io:5000/metax/operator-controller:0.15.3"}]}}}},
  {"kind":"DaemonSet","metadata":{"namespace":"thead-ppu","name":"ppu-exporter"},
-  "spec":{"template":{"spec":{"containers":[{"image":"registry.cubestack.io:5000/acs/gpu-prometheus-exporter-ppu@sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191"}]}}}},
+  "spec":{"template":{"spec":{"containers":[{"image":"registry.cubestack.io:5000/acs/gpu-prometheus-exporter-ppu:ppu-v4.5.3@sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191"}]}}}},
  {"kind":"Deployment","metadata":{"namespace":"other","name":"external"},
   "spec":{"template":{"spec":{"containers":[{"image":"harbor.isuanova.com/suanova/foo:1.0"}]}}}}
 ]}
@@ -97,29 +101,49 @@ JSON
 # ---- stub curl: 模拟 registry /v2 API ----
 # 已存在: mirrors/docker.io/library/busybox:1.38.0
 # 缺失: 其余(含所有 metax/gpu-operator 等, 与容器 c 事故现场一致)
-# digest: 仅当 skopeo 已推 gpu-prometheus-exporter-ppu 后才返回 200(验证补推后 digest 校验)
+# digest: 仅当 skopeo 已推隔离恢复 tag 后才返回 200(验证补推后 digest 校验)
+# STUB_TAGS_CODE / STUB_DIGEST_CODE: 模拟 registry 5xx/401 等非 404 响应
 cat > "${TMP}/bin/curl" <<'STUB'
 #!/bin/bash
+out=""
 want_code=0
-for a in "$@"; do [ "$a" = "-w" ] && want_code=1; done
+prev=""
+for a in "$@"; do
+  if [ "${prev}" = "-o" ]; then out="$a"; fi
+  [ "${a}" = "-w" ] && want_code=1
+  prev="$a"
+done
 url="${@: -1}"
 if [ "${STUB_REGISTRY_DOWN:-0}" = "1" ]; then exit 7; fi
+emit() {   # <code> <body>
+  if [ -n "${out}" ] && [ "${out}" != "/dev/null" ]; then printf '%s' "$2" > "${out}"; fi
+  if [ "${want_code}" = "1" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi
+}
 case "${url}" in
-  */v2/) exit 0 ;;
+  */v2/) [ "${want_code}" = "1" ] && printf '200'; exit 0 ;;
   */tags/list)
     repo="${url#*/v2/}"; repo="${repo%/tags/list}"
-    if [ "${repo}" = "mirrors/docker.io/library/busybox" ]; then
-      printf '{"name":"%s","tags":["1.38.0"]}' "${repo}"; exit 0
+    if [ -n "${STUB_TAGS_CODE:-}" ]; then
+      emit "${STUB_TAGS_CODE}" '{"errors":[{"code":"UNAVAILABLE"}]}'; exit 0
     fi
-    exit 22 ;;
+    if [ "${repo}" = "mirrors/docker.io/library/busybox" ]; then
+      emit 200 '{"name":"mirrors/docker.io/library/busybox","tags":["1.38.0"]}'
+    else
+      emit 404 '{"errors":[{"code":"NAME_UNKNOWN"}]}'
+    fi
+    exit 0 ;;
   */manifests/*)
     digest="${url##*/manifests/}"
-    if [ "${digest}" = "sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191" ] \
-       && grep -q "gpu-prometheus-exporter-ppu:ppu-v4.5.3" "${SKOPEO_LOG:-/dev/null}" 2>/dev/null; then
-      [ "${want_code}" = "1" ] && printf '200' || printf '{}'
-      exit 0
+    if [ -n "${STUB_DIGEST_CODE:-}" ]; then
+      emit "${STUB_DIGEST_CODE}" '{"errors":[]}'; exit 0
     fi
-    [ "${want_code}" = "1" ] && printf '404' || printf '{"errors":[]}'
+    recovery_tag="cubestack-recovery-${digest//:/-}"
+    if [ "${digest}" = "sha256:b04e2535e5f334bc8a262f8a9223d5cf82b340c6d7d36bbbd89091542938c191" ] \
+       && grep -q "gpu-prometheus-exporter-ppu:${recovery_tag}" "${SKOPEO_LOG:-/dev/null}" 2>/dev/null; then
+      emit 200 '{}'
+    else
+      emit 404 '{"errors":[]}'
+    fi
     exit 0 ;;
 esac
 exit 0
@@ -162,7 +186,9 @@ chk_contains "dry-run 列出 metax/operator-controller 补推" "将补推 metax/
 chk_contains "dry-run 列出 nvidia mirrors 补推" "将补推 mirrors/nvcr.io/nvidia/gpu-operator:v26.7.2" "${TMP}/dry.out"
 chk_contains "dry-run 列出 multus 补推" "将补推 k8snetworkplumbingwg/multus-cni:v4.2.2-thick" "${TMP}/dry.out"
 chk_contains "dry-run 列出 AMD 文件名匹配补推" "将补推 mirrors/docker.io/rocm/gpu-operator:v1.5.1" "${TMP}/dry.out"
-chk_contains "dry-run 列出 digest 引用补推(t-head exporter)" "将补推 acs/gpu-prometheus-exporter-ppu:ppu-v4.5.3" "${TMP}/dry.out"
+chk_contains "dry-run 列出 digest 引用补推(:tag@digest 归一 repo)" "将补推 acs/gpu-prometheus-exporter-ppu@${DIGEST}" "${TMP}/dry.out"
+chk_contains "dry-run digest 目标为隔离恢复 tag" "隔离恢复 tag ${RECOVERY_TAG}" "${TMP}/dry.out"
+chk_not_contains "dry-run digest 不占用 workload 原 tag" "gpu-prometheus-exporter-ppu:ppu-v4.5.3" "${TMP}/dry.out"
 chk_not_contains "windows-exporter(OS 不匹配)被跳过" "windows-exporter" "${TMP}/dry.out"
 chk_not_contains "已存在镜像(busybox)不补推" "busybox:1.38.0" "${TMP}/dry.out"
 chk_not_contains "外部仓库镜像(harbor)不处理" "harbor.isuanova.com/suanova/foo" "${TMP}/dry.out"
@@ -182,7 +208,8 @@ chk_not_contains "不推送带 -amd64 后缀的 metax 目标 tag" "metax/gpu-lab
 chk_contains "推送 nvidia mirrors" "docker://127.0.0.1:5999/mirrors/nvcr.io/nvidia/gpu-operator:v26.7.2" "${SKOPEO_LOG}"
 chk_contains "推送 multus" "docker://127.0.0.1:5999/k8snetworkplumbingwg/multus-cni:v4.2.2-thick" "${SKOPEO_LOG}"
 chk_contains "推送 AMD(mirrors/上游)" "docker://127.0.0.1:5999/mirrors/docker.io/rocm/gpu-operator:v1.5.1" "${SKOPEO_LOG}"
-chk_contains "推送 t-head exporter tag(用于解析 digest)" "docker://127.0.0.1:5999/acs/gpu-prometheus-exporter-ppu:ppu-v4.5.3" "${SKOPEO_LOG}"
+chk_exact_push "推送 t-head exporter 到隔离恢复 tag(用于解析 digest)" "docker://127\.0\.0\.1:5999/acs/gpu-prometheus-exporter-ppu:${RECOVERY_TAG}"
+chk_not_contains "digest 补推不覆盖 workload 原 tag" "gpu-prometheus-exporter-ppu:ppu-v4.5.3" "${SKOPEO_LOG}"
 chk_not_contains "未推送版本不一致的 cubestack-operator" "suanova-private/cubestack-operator" "${SKOPEO_LOG}"
 chk_not_contains "未推送 windows-exporter" "windows-exporter" "${SKOPEO_LOG}"
 chk_not_contains "未推送已存在的 busybox" "busybox" "${SKOPEO_LOG}"
@@ -202,11 +229,22 @@ STUB_ENV="STUB_SKOPEO_FAIL=1" run_tool --workloads-json "${TMP}/workloads.json" 
 chk "推送失败退出码 1" "1" "${RC_FAIL}"
 chk_contains "汇总含失败数(7)" "失败 7 个" "${TMP}/fail.out"
 
-echo "== ⑤ k8s_scale 在 kubespray 扩容前调用自愈工具 =="
-_ensure_line="$(grep -n 'ensure-registry-images\.sh' "${SCALE}" | head -1 | cut -d: -f1)"
-_scale_line="$(grep -n 'OFFLINE_SCRIPT}" scale' "${SCALE}" | head -1 | cut -d: -f1)"
+echo "== ⑤ registry 请求失败(503): 不按缺失补推, 告警并返回 1 =="
+: > "${SKOPEO_LOG}"
+STUB_ENV="STUB_TAGS_CODE=503 STUB_DIGEST_CODE=503" run_tool --workloads-json "${TMP}/workloads.json" --nodes-json "${TMP}/nodes.json" > "${TMP}/err.out" 2>&1; RC_ERR=$?
+chk "registry 请求失败退出码 1" "1" "${RC_ERR}"
+chk "registry 请求失败不补推" "0" "$(wc -l < "${SKOPEO_LOG}" | tr -d ' ')"
+chk_contains "registry 请求失败告警(无法确认)" "无法确认" "${TMP}/err.out"
+
+echo "== ⑥ k8s_scale 在 kubespray 扩容前调用自愈工具(带整体超时) =="
+_ensure_line="$(grep -n 'ensure-registry-images\.sh' "${SCALE}" | grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)"
+_scale_line="$(grep -n 'OFFLINE_SCRIPT}" scale' "${SCALE}" | grep -vE '^[0-9]+:[[:space:]]*#' | head -1 | cut -d: -f1)"
 chk "调用在 scale 之前" "1" \
     "$([ -n "${_ensure_line}" ] && [ -n "${_scale_line}" ] && [ "${_ensure_line}" -lt "${_scale_line}" ] && echo 1 || echo 0)"
+_ensure_text=""
+[ -n "${_ensure_line}" ] && _ensure_text="$(sed -n "${_ensure_line}p" "${SCALE}")"
+if grep -qE 'timeout -k [0-9]+' <<< "${_ensure_text}"; then _has_timeout=1; else _has_timeout=0; fi
+chk "调用带整体超时(timeout -k)" "1" "${_has_timeout}"
 chk_contains "调用失败不阻断扩容(|| warn)" "|| warn" "${SCALE}"
 
 [ "${fail}" = "0" ] && echo "✅ test-registry-image-selfheal: 全部通过" || { echo "❌ 有失败项"; exit 1; }

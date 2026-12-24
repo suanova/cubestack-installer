@@ -1587,13 +1587,16 @@ Failed to pull image "registry.cubestack.io:5000/metax/gpu-label:0.15.3":
 1. 新增工具 `deployments/scripts/tools/k8s/ensure-registry-images.sh`: 扫描集群
    Deployment/DaemonSet/StatefulSet/CronJob/Job 引用的内置 registry 镜像(忽略外部仓库; 跳过
    nodeSelector 指向集群内不存在的 OS/架构的 workload, 如 windows-exporter), 用 registry `/v2/`
-   API 校验 tag / digest 存在性; 缺失则在 `OFFLINE_FILES_ROOT` 离线 tar 里按 RepoTag / 文件名
-   约定匹配源 tar(覆盖 metax 去架构后缀、`mirrors/<上游>`、去注册域前缀的 multus/rdma、
-   AMD 空 RepoTags 的文件名约定、digest 引用), 用 `skopeo copy docker-archive` 补推到
-   `${REGISTRY_DIRECT}/<repo>:<tag>`; 匹配不到离线 tar 只告警(绝不拿版本不一致的 tar 冒充),
-   推送失败返回非 0。
-2. `07_k8s_scale.sh` 在 kubespray 扩容前(`[2.5/3]`)自动调用该工具: 缺失镜像在节点 join 之前
-   就补回 registry; 推送失败/registry 不可达只告警不阻断扩容。
+   API 校验 tag / digest 存在性(仅 404 / tags 列表无此 tag 判定确认缺失; 401/5xx/传输/响应解析
+   异常视为无法确认 → 告警不补推并返回非 0); 缺失则在 `OFFLINE_FILES_ROOT` 离线 tar 里按
+   RepoTag / 文件名约定匹配源 tar(覆盖 metax 去架构后缀、`mirrors/<上游>`、去注册域前缀的
+   multus/rdma、AMD 空 RepoTags 的文件名约定、digest 引用), 推前复查后
+   `skopeo copy docker-archive` 补推到 `${REGISTRY_DIRECT}/<repo>:<tag>`; digest 引用推隔离恢复 tag
+   `cubestack-recovery-<algo>-<hex>` 后再校验 digest(绝不覆盖 workload 引用 tag); 匹配不到
+   离线 tar 只告警(绝不拿版本不一致的 tar 冒充), 推送失败/无法确认返回非 0。
+2. `07_k8s_scale.sh` 在 kubespray 扩容前(`[2.5/3]`)自动调用该工具(整体超时默认 600s,
+   `REGISTRY_SELFHEAL_TIMEOUT` 可调, `timeout -k` 终止含 skopeo 的子进程组): 缺失镜像在
+   节点 join 之前就补回 registry; 推送失败/超时/registry 不可达只告警不阻断扩容。
 3. 现场修复: 容器 c 内运行该工具补推 6 个缺失镜像(5 个 metax 核心组件 +
    `mirrors/nvcr.io/nvidia/gpu-operator:v26.7.2`), 删除卡住的 Pod 触发重试后
    `metax-gpu-label` 立即 Running, 随后 `metax-container-runtime` / `metax-data-exporter`

@@ -384,8 +384,12 @@ ok "inventory 已更新"
 #   扩容前扫描集群 workload 引用的内置 registry 镜像, 缺失即用离线 tar 补推
 #   (工具 ensure-registry-images.sh; 匹配不到离线 tar 只告警, 推送失败/registry 不可达不阻断)。
 say "[2.5/3] 检查集群 registry 缺失镜像并自愈(缺失则从离线 tar 补推) ..."
-bash "${SCRIPT_DIR}/tools/k8s/ensure-registry-images.sh" \
-    || warn "  registry 镜像自检存在未完成的补推(不阻断扩容; 详见上方输出)"
+# 整体超时: 单个 skopeo copy 无传输上限, 避免卡死导致扩容永远无法开始;
+# timeout -k 先 TERM 再 KILL 整个进程组(含 skopeo 子进程), 超时走 warn 继续扩容。
+_REGISTRY_SELFHEAL_TIMEOUT="${REGISTRY_SELFHEAL_TIMEOUT:-600}"
+case "${_REGISTRY_SELFHEAL_TIMEOUT}" in ''|*[!0-9]*|0) _REGISTRY_SELFHEAL_TIMEOUT=600 ;; esac
+timeout -k 10 "${_REGISTRY_SELFHEAL_TIMEOUT}" bash "${SCRIPT_DIR}/tools/k8s/ensure-registry-images.sh" \
+    || warn "  registry 镜像自检超时或存在未完成的补推(不阻断扩容; 详见上方输出)"
 
 # ── 3. kubespray 扩容(镜像预加载/scale.yml/兜底预加载/RBAC 修复/CNI 重启) ──
 say "[3/3] 执行 kubespray 扩容 (via cubestack-offline.sh scale) ..."

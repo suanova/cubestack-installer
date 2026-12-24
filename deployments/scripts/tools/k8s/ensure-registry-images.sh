@@ -14,13 +14,15 @@
 #   · 仅检查镜像域匹配内置 registry(REGISTRY_DOMAIN:REGISTRY_PORT / REGISTRY_IP /
 #     REGISTRY_DIRECT)的 ref; 指向其他仓库(harbor.isuanova.com 等)的不归本工具管;
 #   · 跳过 nodeSelector 明确要求集群内不存在的 OS/架构(如 windows-exporter DS)的 workload;
-#   · 检查走 registry /v2/ API(tag: tags/list; digest: manifests/<digest>);
+#   · 检查走 registry /v2/ API(tag: tags/list; digest: manifests/<digest>); 仅确认缺失
+#     (404 / tags 列表无此 tag)才补推; 401/403/5xx/传输/响应解析异常 = 无法确认 →
+#     只告警不补推(避免瞬时读失败误把健康 tag 当缺失覆盖);
 #   · 缺失镜像在 OFFLINE_FILES_ROOT 离线树中按 RepoTag/文件名约定匹配源 tar
-#     (覆盖 metax 去架构后缀、mirrors/<上游> 镜像布局、去注册域前缀的 multus/rdma 等),
-#     匹配到则 skopeo copy docker-archive → docker://${REGISTRY_DIRECT}/<repo>:<tag>;
-#     digest 引用补推后再校验该 digest 在 registry 可解析;
-#   · 匹配不到离线 tar 的缺失只告警(不伪造版本: tag 不一致的 tar 绝不冒充); 推送失败返回 1。
-# 退出码: 0=无缺失或全部补齐(含无离线 tar 的告警项/registry 不可达跳过); 1=取数/推送失败
+#     (metax 去架构后缀 / mirrors/<上游> / 去注册域前缀 / AMD 文件名约定), 匹配到则
+#     skopeo copy docker-archive → docker://${REGISTRY_DIRECT}/<repo>:<tag>; digest 引用推
+#     隔离恢复 tag(cubestack-recovery-<algo>-<hex>)后再校验 digest, 绝不占用/覆盖 workload tag;
+#   · 推前复查(避免扫描后发布者补回); 无离线 tar 只告警(不伪造版本); 推送失败/无法确认返回 1。
+# 退出码: 0=无缺失或全部补齐(含无离线 tar 的告警项/registry 不可达跳过); 1=取数/校验/推送失败
 # 数据源: cluster.conf (REGISTRY_* / OFFLINE_FILES_ROOT / NODES / SSH_KEY_NAME)
 # ============================================================
 set -euo pipefail
@@ -35,7 +37,7 @@ WORKLOADS_JSON=""
 NODES_JSON=""
 
 _usage() {
-    sed -n '2,25p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,27p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 while [ "$#" -gt 0 ]; do
@@ -157,6 +159,13 @@ def parse_ref(ref):
         if "/" not in name:
             return None
         host, _, repo = name.partition("/")
+        # 兼容 name:tag@sha256:D 写法: 去掉 name 末尾的 :tag 后再取 repo
+        slash = repo.rfind("/")
+        colon = repo.rfind(":")
+        if colon > slash:
+            repo = repo[:colon]
+        if not host or not repo or not digest:
+            return None
         return host, repo, "digest", digest
     if "/" not in ref:
         return None
@@ -201,43 +210,93 @@ for (repo, kind_ref, val), who in sorted(seen.items()):
 PY
 
 # ---------------- 3. 逐个检查 registry 是否存在 ----------------
+# 返回: 0=存在; 1=确认缺失(404 / tags 列表无此 tag); 2=无法确认(认证/服务端/传输/响应解析异常)
 _registry_has() {   # <repo> <tag|digest> <val>
     local repo="$1" kind="$2" val="$3"
+    local code rc=0 body="${_TMPD}/registry-check.body"
     if [ "${kind}" = "tag" ]; then
-        local tags
-        tags="$(curl -sf -m 10 "http://${REGISTRY_DIRECT}/v2/${repo}/tags/list" 2>/dev/null || true)"
-        [ -n "${tags}" ] || return 1
-        printf '%s' "${tags}" | python3 -c 'import json, sys
+        code="$(curl -s -m 10 -o "${body}" -w '%{http_code}' \
+            "http://${REGISTRY_DIRECT}/v2/${repo}/tags/list" 2>/dev/null)" || rc=$?
+        if [ "${rc}" -ne 0 ] || [ -z "${code}" ] || [ "${code}" = "000" ]; then
+            return 2
+        fi
+        case "${code}" in
+            404) return 1 ;;
+            200)
+                local st=0
+                python3 - "${body}" "${val}" <<'PY' || st=$?
+import json, sys
 try:
-    tags = json.load(sys.stdin).get("tags") or []
+    with open(sys.argv[1]) as f:
+        data = json.load(f)
 except Exception:
-    sys.exit(1)
-sys.exit(0 if sys.argv[1] in tags else 1)' "${val}"
+    sys.exit(2)
+tags = data.get("tags")
+if tags is None:
+    tags = []
+if not isinstance(tags, list):
+    sys.exit(2)
+sys.exit(0 if sys.argv[2] in tags else 1)
+PY
+                case "${st}" in
+                    0) return 0 ;;
+                    1) return 1 ;;
+                    *) return 2 ;;
+                esac
+                ;;
+            *) return 2 ;;
+        esac
     else
-        local code
         code="$(curl -s -m 10 -o /dev/null -w '%{http_code}' \
             -H 'Accept: application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.index.v1+json' \
-            "http://${REGISTRY_DIRECT}/v2/${repo}/manifests/${val}" 2>/dev/null || true)"
-        [ "${code}" = "200" ]
+            "http://${REGISTRY_DIRECT}/v2/${repo}/manifests/${val}" 2>/dev/null)" || rc=$?
+        if [ "${rc}" -ne 0 ] || [ -z "${code}" ] || [ "${code}" = "000" ]; then
+            return 2
+        fi
+        case "${code}" in
+            200) return 0 ;;
+            404) return 1 ;;
+            *) return 2 ;;
+        esac
     fi
 }
 
+_check_failed=0
 _total=0
 : > "${_TMPD}/missing.tsv"
 while IFS=$'\t' read -r repo kind val who; do
     [ -n "${repo}" ] || continue
     _total=$((_total + 1))
-    _registry_has "${repo}" "${kind}" "${val}" && continue
-    printf '%s\t%s\t%s\t%s\n' "${repo}" "${kind}" "${val}" "${who}" >> "${_TMPD}/missing.tsv"
+    _check_rc=0
+    _registry_has "${repo}" "${kind}" "${val}" || _check_rc=$?
+    case "${_check_rc}" in
+        0) ;;
+        1) printf '%s\t%s\t%s\t%s\n' "${repo}" "${kind}" "${val}" "${who}" >> "${_TMPD}/missing.tsv" ;;
+        *)
+            if [ "${kind}" = "digest" ]; then
+                warn "  无法确认 ${repo}@${val} 是否存在(registry 请求失败/响应异常; ${who}), 跳过补推"
+            else
+                warn "  无法确认 ${repo}:${val} 是否存在(registry 请求失败/响应异常; ${who}), 跳过补推"
+            fi
+            _check_failed=$((_check_failed + 1)) ;;
+    esac
 done < "${_TMPD}/refs.tsv"
 
 _missing="$(wc -l < "${_TMPD}/missing.tsv" | tr -d ' ')"
 if [ "${_missing}" -eq 0 ]; then
-    ok "registry 镜像自检通过: 检查 ${_total} 个内置 registry 镜像, 全部存在"
-    exit 0
+    if [ "${_check_failed}" -eq 0 ]; then
+        ok "registry 镜像自检通过: 检查 ${_total} 个内置 registry 镜像, 全部存在"
+        exit 0
+    fi
+    warn "registry 镜像自检: 检查 ${_total} 个, 其中 ${_check_failed} 个无法确认(registry 请求失败/响应异常; 未补推), 不代表镜像缺失"
+    exit 1
 fi
 
-say "发现 ${_missing} 个缺失镜像(共检查 ${_total} 个), 尝试从离线 tar 补推 ..."
+if [ "${_check_failed}" -gt 0 ]; then
+    say "发现 ${_missing} 个缺失镜像(共检查 ${_total} 个; 另有 ${_check_failed} 个无法确认), 尝试从离线 tar 补推 ..."
+else
+    say "发现 ${_missing} 个缺失镜像(共检查 ${_total} 个), 尝试从离线 tar 补推 ..."
+fi
 
 # ---------------- 4. 匹配离线 tar ----------------
 # 离线根目录: release/开发同口径(OFFLINE_FILES_ROOT; LOCAL_REPO_DIR 通常在其内)。
@@ -346,6 +405,12 @@ for root in roots:
 tars.sort(key=lambda x: x["path"])
 
 
+def digest_recovery_tag(digest):
+    # 隔离恢复 tag: 不占用/覆盖 workload 引用的任何 tag; 用于让匹配的 manifest 按 digest 可达
+    safe = "".join(ch if (ch.isalnum() or ch in "._-") else "-" for ch in digest)
+    return ("cubestack-recovery-" + safe)[:128].rstrip(".")
+
+
 def find_match(repo_path, kind_ref, val):
     # 返回 (tar_path, push_tag) 或 None。
     # 优先级(同分取路径字典序最小, 结果确定):
@@ -381,8 +446,8 @@ def find_match(repo_path, kind_ref, val):
     if best is None:
         return None
     # tag 引用: 目标 tag 恒为 workload 引用的期望 tag(如 metax 0.15.3-amd64 tar → 目标 :0.15.3);
-    # digest 引用: 源 tar 的 RepoTag tag 作为推送锚点(推后按 digest 校验)。
-    push_tag = val if kind_ref == "tag" else best[2]
+    # digest 引用: 目标为隔离恢复 tag(绝不占用/覆盖 workload tag), 推后按 digest 校验。
+    push_tag = val if kind_ref == "tag" else digest_recovery_tag(val)
     return best[1], push_tag
 
 
@@ -413,6 +478,7 @@ fi
 _pushed=0
 _failed=0
 _planned=0
+_present_now=0
 
 if [ -s "${_TMPD}/unmatched.tsv" ]; then
     while IFS=$'\t' read -r repo kind val who; do
@@ -431,34 +497,82 @@ if [ -s "${_TMPD}/resolved.tsv" ]; then
     while IFS=$'\t' read -r repo kind val tar_ref push_tag; do
         [ -n "${repo}" ] || continue
         if [ "${DRY_RUN}" = "1" ]; then
-            say "  [dry-run] 将补推 ${repo}:${push_tag} ← $(basename "${tar_ref}")"
+            if [ "${kind}" = "digest" ]; then
+                say "  [dry-run] 将补推 ${repo}@${val} (隔离恢复 tag ${push_tag}) ← $(basename "${tar_ref}")"
+            else
+                say "  [dry-run] 将补推 ${repo}:${push_tag} ← $(basename "${tar_ref}")"
+            fi
             _planned=$((_planned + 1))
             continue
         fi
-        say "  补推 ${repo}:${push_tag} ← $(basename "${tar_ref}")"
+        if [ "${kind}" = "digest" ]; then
+            _ref_display="${repo}@${val}"
+        else
+            _ref_display="${repo}:${val}"
+        fi
+        # 推前复查: 扫描到推送之间 tag 可能已被其他发布者补回(或读取瞬时异常) ——
+        # 仅在"确认缺失"(rc=1) 时推送; 已存在/无法确认均不覆盖已有绑定。
+        _pre_rc=0
+        _registry_has "${repo}" "${kind}" "${val}" || _pre_rc=$?
+        if [ "${_pre_rc}" -eq 0 ]; then
+            ok "  补推前复查: ${_ref_display} 已存在, 跳过补推"
+            _present_now=$((_present_now + 1))
+            continue
+        elif [ "${_pre_rc}" -ne 1 ]; then
+            warn "  补推前复查无法确认 ${_ref_display}(registry 请求失败/响应异常), 跳过补推"
+            _check_failed=$((_check_failed + 1))
+            continue
+        fi
+        if [ "${kind}" = "digest" ]; then
+            say "  补推 ${repo}@${val} (隔离恢复 tag ${push_tag}) ← $(basename "${tar_ref}")"
+        else
+            say "  补推 ${repo}:${push_tag} ← $(basename "${tar_ref}")"
+        fi
         if push_image_skopeo "docker-archive:${tar_ref}" "docker://${REGISTRY_DIRECT}/${repo}:${push_tag}"; then
-            if [ "${kind}" = "digest" ] && ! _registry_has "${repo}" digest "${val}"; then
-                warn "  已推送 ${repo}:${push_tag}, 但 digest ${val} 仍不可解析(离线 tar 内容与期望 digest 不符)"
-                _failed=$((_failed + 1))
+            if [ "${kind}" = "digest" ]; then
+                _post_rc=0
+                _registry_has "${repo}" digest "${val}" || _post_rc=$?
+                if [ "${_post_rc}" -eq 0 ]; then
+                    _pushed=$((_pushed + 1))
+                    ok "  已补推 ${repo}@${val} (隔离恢复 tag ${push_tag})"
+                elif [ "${_post_rc}" -eq 1 ]; then
+                    warn "  已推送隔离恢复 tag ${repo}:${push_tag}, 但 digest ${val} 仍不可解析(离线 tar 内容与期望 digest 不符; 未改动任何 workload tag)"
+                    _failed=$((_failed + 1))
+                else
+                    warn "  已推送隔离恢复 tag ${repo}:${push_tag}, 但无法确认 digest ${val}(registry 请求失败/响应异常)"
+                    _check_failed=$((_check_failed + 1))
+                fi
             else
                 _pushed=$((_pushed + 1))
                 ok "  已补推 ${repo}:${push_tag}"
             fi
         else
-            warn "  推送失败: ${repo}:${push_tag} ← ${tar_ref}"
+            if [ "${kind}" = "digest" ]; then
+                warn "  推送失败: ${repo}@${val} (隔离恢复 tag ${push_tag}) ← ${tar_ref}"
+            else
+                warn "  推送失败: ${repo}:${push_tag} ← ${tar_ref}"
+            fi
             _failed=$((_failed + 1))
         fi
     done < "${_TMPD}/resolved.tsv"
 fi
 
 _unmatched="$(wc -l < "${_TMPD}/unmatched.tsv" | tr -d ' ')"
-_already=$((_total - _missing))
+_already=$((_total - _missing - _check_failed))
 
 if [ "${DRY_RUN}" = "1" ]; then
-    ok "registry 镜像自检(dry-run): 检查 ${_total} 个, 已有 ${_already} 个, 缺失 ${_missing} 个(可补推 ${_planned} 个, 无离线 tar ${_unmatched} 个)"
+    _dry_summary="registry 镜像自检(dry-run): 检查 ${_total} 个, 已有 ${_already} 个, 缺失 ${_missing} 个(可补推 ${_planned} 个, 无离线 tar ${_unmatched} 个)"
+    [ "${_check_failed}" -gt 0 ] && _dry_summary+=", 无法确认 ${_check_failed} 个"
+    ok "${_dry_summary}"
+    [ "${_check_failed}" -eq 0 ] || exit 1
     exit 0
 fi
 
-ok "registry 镜像自检完成: 检查 ${_total} 个, 已有 ${_already} 个, 补推 ${_pushed} 个, 无离线 tar ${_unmatched} 个, 失败 ${_failed} 个"
-[ "${_failed}" -eq 0 ] || exit 1
-exit 0
+_summary="registry 镜像自检完成: 检查 ${_total} 个, 已有 ${_already} 个, 补推 ${_pushed} 个, 无离线 tar ${_unmatched} 个, 失败 ${_failed} 个"
+[ "${_check_failed}" -gt 0 ] && _summary+=", 无法确认 ${_check_failed} 个"
+[ "${_present_now}" -gt 0 ] && _summary+=", 复查已存在 ${_present_now} 个"
+ok "${_summary}"
+if [ "${_failed}" -eq 0 ] && [ "${_check_failed}" -eq 0 ]; then
+    exit 0
+fi
+exit 1
