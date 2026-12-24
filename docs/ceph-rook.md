@@ -555,6 +555,10 @@ kubectl delete -f deployments/cubestack-addon/rook/operator.yaml  # 完全卸载
 - 镜像 ImagePullBackOff: 未 ctr import 或 import 多架构 tar 报 digest → 用 `--platform linux/amd64` 单架构 + `--no-unpack`;
   或 tar 残缺(如 quay.io/ceph/ceph:v20.2.2 仅 7.6KB 的 index-only 产物)→ 重新物化版本树(打包侧会校验 tar 完整性)。
 - HEALTH_WARN clock skew: 存储节点时钟 → chrony 对齐(仓库 NTP 模块)。
+- `[7/8]` 等 HEALTH_OK 900s / `MON_DISK_LOW mon a is low on available space`: mon 在根盘,
+  根盘可用率触及 `mon_data_avail_warn`(默认 30%); 预检已按百分比提前拦截(见 §3.5),
+  手工可调低阈值 `CEPH_MON_DATA_AVAIL_WARN` 或执行
+  `ceph config set global mon_data_avail_warn 20`, 或释放根盘空间。
 - registry PVC Pending: 等 `ceph-block` SC 由 03_ceph_csi 创建后自动绑定。
 - mon/osd 未调度到目标节点: 检查节点 label `ceph-storage=rook-ceph` 与 CEPH_NODES。
 
@@ -632,6 +636,15 @@ Rook 部署引擎**(`02_ceph.sh` 的 `ceph_engine_main`),不存在两份会漂�
   `CEPHFS_MDS_ACTIVE_STANDBY`、`CEPH_RGW_INSTANCES` 覆盖(留空=按拓扑 auto)。
 - 单节点 `size>1` 仅在本机有足够多块盘且 `failureDomain=osd` 时有效;引擎按**总磁盘数**校验。
 - StorageClass 与多节点完全一致(`ceph-rbd-ephemeral` 为默认 SC),平台/应用无感。
+- 根盘可用率与 mon 告警阈值: 根盘预检统一按可用百分比判定(不再有绝对 GiB 阈值),
+  要求根盘可用率 ≥ `CEPH_NODE_MIN_FREE_PCT`(空=auto: 有效
+  `mon_data_avail_warn` + 5%; 多节点默认 35%、单节点默认 25%), 低于阈值时提前失败并提示
+  `MON_DISK_LOW` 根因/处置, 不再进入 `[7/8]` 空等 900s。该有效阈值在 `lib-common.sh` 的共享预检
+  (`ceph_installable_check --probe`)与 `02_ceph.sh` 模块预检(复检)同口径执行 —— 共享预检先于
+  回退判定/旧集群清理, 避免"清理完旧集群才发现根盘可用率不足"。`CEPH_MON_DATA_AVAIL_WARN`
+  (空=auto: 单节点默认 **20**、多节点 30=Ceph 默认; 显式可设 0-99) 由 CephCluster
+  `cephConfig.global` 与 `[7/8]` 预调优下发(预调优失败下一轮重试); 等待循环在 `HEALTH_WARN`
+  时附带 `ceph health detail` 摘要, 超时分支输出具体 WARN/ERR 与处置命令。
 - ⚠ 单节点是**降级拓扑**(无跨主机冗余);生产建议 3 节点起。
 - 优雅卸载/覆盖安装与多节点共用同一 live-state 安全序(`ceph-cleanup.sh --delete-cluster`)。
 - ⚠ 拓扑切换(单↔多)会走覆盖安装: 默认 `CEPH_PRE_CLEANUP_EXISTING=true` 删除旧集群并清盘;
