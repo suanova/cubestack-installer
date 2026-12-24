@@ -1561,6 +1561,62 @@ control-plane/master NoSchedule 或 unschedulable(均已在 tolerations 覆盖)�
 
 ---
 
+### 19. 【2026-12-23 实机】扩容新节点 `metax-gpu-label` ImagePullBackOff: registry PVC 迁移丢镜像 + scale 无镜像自愈
+
+**症状:** 扩容加入新节点(容器 c: `cubestack-k8s-c550-001` / 10.29.1.71)后, 该节点上
+`metax-gpu-label-*` Pod 卡 `Init:ImagePullBackOff`, 事件报:
+
+```text
+Failed to pull image "registry.cubestack.io:5000/metax/gpu-label:0.15.3":
+  ... failed to resolve image: registry.cubestack.io:5000/metax/gpu-label:0.15.3: not found
+```
+
+老节点上同 DaemonSet 的 Pod 仍 Running(节点 containerd 有旧缓存), 但 registry `_catalog`
+中没有任何 `metax/*` 仓库。
+
+**根因:** 推送逻辑本身没有写错 —— 是 **registry 数据丢失 + 无统一补推机制**:
+- metax operator 安装于 `2026-12-08T23:29Z`, 而当前 registry PVC(`ceph-rbd-durable`)创建于
+  `2026-12-09T11:16Z`(晚 ~12h): registry 期间做过 StorageClass 迁移(删旧 PVC 重建, 见
+  `05_k8s_registry.sh` `_ensure_registry_pvc`), 旧 PVC 上的镜像(含全部 `metax/*` 及
+  `mirrors/nvcr.io/nvidia/gpu-operator:v26.7.2`)随之丢失;
+- 迁移日志里的"registry 镜像数据将重新推送"实际没有统一落点: 各模块的镜像推送只在首次安装
+  执行, `metax_gpu` 等为 `REPEAT:0`, 重跑部署会跳过 → 迁移后没有任何人把镜像补回去;
+- 存量节点靠 containerd 本地缓存照常运行, 新节点 join 后首次拉取才暴露 `not found`。
+
+**解法(根治, 已落地):**
+1. 新增工具 `deployments/scripts/tools/k8s/ensure-registry-images.sh`: 扫描集群
+   Deployment/DaemonSet/StatefulSet/CronJob/Job 引用的内置 registry 镜像(忽略外部仓库; 跳过
+   nodeSelector 指向集群内不存在的 OS/架构的 workload, 如 windows-exporter), 用 registry `/v2/`
+   API 校验 tag / digest 存在性(仅 404 / tags 列表无此 tag 判定确认缺失; 401/5xx/传输/响应解析
+   异常视为无法确认 → 告警不补推并返回非 0); 缺失则在 `OFFLINE_FILES_ROOT` 离线 tar 里按
+   RepoTag / 文件名约定匹配源 tar(覆盖 metax 去架构后缀、`mirrors/<上游>`、去注册域前缀的
+   multus/rdma、AMD 空 RepoTags 的文件名约定、digest 引用), 推前复查后
+   `skopeo copy docker-archive` 补推到 `${REGISTRY_DIRECT}/<repo>:<tag>`; digest 引用推隔离恢复 tag
+   `cubestack-recovery-<algo>-<hex>` 后再校验 digest(绝不覆盖 workload 引用 tag); 匹配不到
+   离线 tar 只告警(绝不拿版本不一致的 tar 冒充), 推送失败/无法确认返回非 0。
+2. `07_k8s_scale.sh` 在 kubespray 扩容前(`[2.5/3]`)自动调用该工具(整体超时默认 600s,
+   `REGISTRY_SELFHEAL_TIMEOUT` 可调, `timeout -k` 终止含 skopeo 的子进程组): 缺失镜像在
+   节点 join 之前就补回 registry; 推送失败/超时/registry 不可达只告警不阻断扩容。
+3. 现场修复: 容器 c 内运行该工具补推 6 个缺失镜像(5 个 metax 核心组件 +
+   `mirrors/nvcr.io/nvidia/gpu-operator:v26.7.2`), 删除卡住的 Pod 触发重试后
+   `metax-gpu-label` 立即 Running, 随后 `metax-container-runtime` / `metax-data-exporter`
+   也在新节点正常拉起。
+
+**验证:**
+- 回归套件 `bash deployments/scripts/tools/tests/test-registry-image-selfheal.sh`(离线 stub,
+  已挂入 `check-modules.sh` ⑮)全通过;
+- 容器 c 实机: `ensure-registry-images.sh` → `检查 42 个内置 registry 镜像, 全部存在`;
+  `kubectl -n metax-operator get pods` 全 Running(含新节点上 3 个 DS Pod), 全集群无非 Running Pod。
+
+**相关命令:**
+```bash
+bash deployments/scripts/tools/k8s/ensure-registry-images.sh --dry-run   # 只列出缺失与可补推离线 tar
+bash deployments/scripts/tools/k8s/ensure-registry-images.sh             # 实际补推
+curl -s http://<master>:31148/v2/metax/gpu-label/tags/list
+```
+
+---
+
 ## 四、离线部署
 
 ### 1. 【单机/重装】`Drain node` → `Remove-node | List nodes` 报 `error: stat /etc/kubernetes/admin.conf: no such file or directory`
