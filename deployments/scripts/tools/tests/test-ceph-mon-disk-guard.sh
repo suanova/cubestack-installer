@@ -80,6 +80,8 @@ chk "非法预检阈值 rc=1" "${RC}" "1"
 case "${OUT}" in *CEPH_NODE_MIN_FREE_PCT*) echo "  ok  非法预检阈值报错信息";; *) echo "  FAIL 缺少变量名提示: ${OUT}"; fail=1;; esac
 chk_contains "defaults 声明 CEPH_MON_DATA_AVAIL_WARN" 'CEPH_MON_DATA_AVAIL_WARN="${CEPH_MON_DATA_AVAIL_WARN:-}"' "${DEFAULTS}"
 chk_contains "defaults 声明 CEPH_NODE_MIN_FREE_PCT" 'CEPH_NODE_MIN_FREE_PCT="${CEPH_NODE_MIN_FREE_PCT:-}"' "${DEFAULTS}"
+chk_absent "defaults 不再声明 CEPH_NODE_MIN_FREE_GB" "CEPH_NODE_MIN_FREE_GB" "${DEFAULTS}"
+chk_absent "模块不再使用 CEPH_NODE_MIN_FREE_GB" "CEPH_NODE_MIN_FREE_GB" "${MOD}"
 
 echo "== ③ 预检接线: 根盘可用率检查 + 清晰提示 =="
 chk_contains "读取根盘可用率的远端函数" '_ceph_node_root_avail()' "${MOD}"

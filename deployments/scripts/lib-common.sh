@@ -1836,7 +1836,7 @@ ceph_node_min_free_pct_effective() {
 }
 
 ceph_installable_check() {
-    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_free _min_pct _mon_warn="" _root_out="" _total_mb="" _avail_mb="" _free="" _avail_pct="" _parse_rc=0 _parsed="" _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
+    local _probe=0 _miss="" _hn _ip _out _out_line _disk_nodes=0 _osd_total=0 _n _min_pct _mon_warn="" _root_out="" _total_mb="" _avail_mb="" _avail_pct="" _parse_rc=0 _parsed="" _skip_disk=0 _cephfs_eff="" _capacity="" _capacity_desc="" _cls="" _exp_disks="" _d="" _inv_all="" _inv_line="" _ev=""
     [ "${1:-}" = "--probe" ] && _probe=1
     # ---------------- external ----------------
     if [ "${CEPH_MODE:-internal}" = "external" ]; then
@@ -1914,9 +1914,7 @@ ceph_installable_check() {
         return 1
     fi
     # 逐节点探测: 磁盘分类(显式盘校验是否为在用/混合/缺失; 自动模式取 free ∪ ceph)
-    #   + lvm2 + 根盘可用空间/可用率
-    _min_free="${CEPH_NODE_MIN_FREE_GB:-20}"
-    case "${_min_free}" in ''|*[!0-9]*) _min_free=20 ;; esac
+    #   + lvm2 + 根盘可用率
     # 与 02_ceph.sh 预检同口径的有效根盘可用率阈值(有效 mon_data_avail_warn + 5% 余量):
     # 必须在清理旧 Ceph 集群之前拦截, 否则会出现"预检放行 → 删除旧集群 → 模块复检失败"的半破坏状态。
     # 显式 CEPH_MON_DATA_AVAIL_WARN / CEPH_NODE_MIN_FREE_PCT 覆盖与模块一致; 非法值按不具备处理。
@@ -1985,16 +1983,14 @@ ceph_installable_check() {
             || _miss="${_miss} lvm2@${_hn}"
         # 与 02_ceph.sh 的 _ceph_node_root_avail 同命令/同口径(df -Pm: total_mb avail_mb)
         _root_out="$(ceph_preflight_node_ssh "${_ip}" "df -Pm / | awk 'NR==2{print \$2, \$4}'" 2>/dev/null || true)"
-        _total_mb=""; _avail_mb=""; _free=""; _avail_pct=""
+        _total_mb=""; _avail_mb=""; _avail_pct=""
         read -r _total_mb _avail_mb <<< "${_root_out}" || true
         _parse_rc=0
         _parsed="$(ceph_root_avail_parse "${_total_mb:-}" "${_avail_mb:-}" 2>/dev/null)" || _parse_rc=$?
         if [ "${_parse_rc}" -ne 0 ]; then
             _miss="${_miss} 根盘空间未知@${_hn}"
         else
-            read -r _free _avail_pct <<< "${_parsed}"
-            [ "${_avail_mb}" -ge $(( _min_free * 1024 )) ] \
-                || _miss="${_miss} 根盘可用<${_min_free}GiB@${_hn}"
+            _avail_pct="${_parsed##* }"
             if awk -v p="${_avail_pct}" -v m="${_min_pct}" 'BEGIN{exit !(p < m)}'; then
                 _miss="${_miss} 根盘可用率${_avail_pct}%<${_min_pct}%(mon_data_avail_warn=${_mon_warn}%+5%; CEPH_NODE_MIN_FREE_PCT 可覆盖)@${_hn}"
             fi

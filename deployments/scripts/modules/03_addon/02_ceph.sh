@@ -214,9 +214,8 @@ case "${CEPH_POOL_MIN_SIZE}" in ''|*[!0-9]*) err "CEPH_POOL_MIN_SIZE 必须是�
 [ "${CEPH_POOL_MIN_SIZE}" -ge 1 ] || { err "CEPH_POOL_MIN_SIZE 必须 >=1(当前 ${CEPH_POOL_MIN_SIZE})"; exit 1; }
 [ "${CEPH_POOL_MIN_SIZE}" -le "${CEPH_POOL_REPLICAS}" ] || {
     err "CEPH_POOL_MIN_SIZE(${CEPH_POOL_MIN_SIZE}) 不能大于 CEPH_POOL_REPLICAS(${CEPH_POOL_REPLICAS})"; exit 1; }
-CEPH_NODE_MIN_FREE_GB="${CEPH_NODE_MIN_FREE_GB:-20}"          # 存储节点根盘最小可用空间(GiB); 低于此值/有 DiskPressure 时预检失败
 CEPH_MON_DATA_AVAIL_WARN="${CEPH_MON_DATA_AVAIL_WARN:-}"      # Ceph mon root 可用率告警阈值(%); 空=auto: single 20 / multi 30(Ceph 默认)
-CEPH_NODE_MIN_FREE_PCT="${CEPH_NODE_MIN_FREE_PCT:-}"          # 存储节点根盘可用率预检阈值(%); 空=auto: 有效 mon_data_avail_warn + 5
+CEPH_NODE_MIN_FREE_PCT="${CEPH_NODE_MIN_FREE_PCT:-}"          # 存储节点根盘可用率预检阈值(%); 唯一根盘阈值口径; 空=auto: 有效 mon_data_avail_warn + 5
 CEPH_CLEAN_STALE_LOCAL_PATH="${CEPH_CLEAN_STALE_LOCAL_PATH:-true}"  # true(默认)=预检时清理当前集群未引用且未挂载的 /opt/local-path-provisioner/pvc-*(旧集群残留); false=只告警并失败
 CEPH_TOOLBOX_WAIT_SECONDS="${CEPH_TOOLBOX_WAIT_SECONDS:-300}" # toolbox ceph CLI 可用等待上限(秒)
 CEPH_OSD_MEMORY_TARGET="${CEPH_OSD_MEMORY_TARGET:-12}"
@@ -509,10 +508,8 @@ _ceph_stale_local_path_is_current() {   # <pvc-uid_ns_name basename> → 0=当�
 }
 
 _ceph_storage_node_preflight() {
-    local _hn _ip _user _free _min_gb _clean _pf_fail=0 _raw _sz _dir _stale_mb _stale_list
+    local _hn _ip _user _free _clean _pf_fail=0 _raw _sz _dir _stale_mb _stale_list
     local _cur_rc _free_rc _dp_rc _root_info _avail_pct _mon_warn _min_pct
-    _min_gb="${CEPH_NODE_MIN_FREE_GB:-20}"
-    case "${_min_gb}" in ''|*[!0-9]*) _min_gb=20 ;; esac
     _mon_warn="${_CEPH_MON_AVAIL_WARN_EFF:-}"
     if [ -z "${_mon_warn}" ]; then
         _mon_warn="$(ceph_mon_data_avail_warn_effective "${CEPH_MON_DATA_AVAIL_WARN:-}" "${CEPH_TOPOLOGY_EFFECTIVE:-multi}")" || exit 1
@@ -522,7 +519,7 @@ _ceph_storage_node_preflight() {
         _min_pct="$(ceph_node_min_free_pct_effective "${CEPH_NODE_MIN_FREE_PCT:-}" "${_mon_warn}")" || exit 1
     fi
     _clean="${CEPH_CLEAN_STALE_LOCAL_PATH:-true}"
-    say "[1.5/8] 存储节点预检: 根盘空间/可用率(阈值 ${_min_pct}%, mon_data_avail_warn=${_mon_warn}%) / DiskPressure / 陈旧 local-path 数据 ..."
+    say "[1.5/8] 存储节点预检: 根盘可用率(阈值 ${_min_pct}%, mon_data_avail_warn=${_mon_warn}%) / DiskPressure / 陈旧 local-path 数据 ..."
     for _hn in "${CEPH_NODE_HOSTS[@]}"; do
         _ip=""
         _user="${SSH_USER:-ubuntu}"
@@ -628,10 +625,6 @@ _ceph_storage_node_preflight() {
         if [ "${_dp_rc}" -eq 0 ]; then
             err "  ${_hn}: 仍有 DiskPressure taint(node.kubernetes.io/disk-pressure)"
             err "        处理: 释放根盘空间后重跑; 排查: ssh <node> 'df -h /; sudo du -sh /opt/local-path-provisioner /var/lib/containerd /var/log'"
-            _pf_fail=1
-        elif [ -n "${_free}" ] && awk -v f="${_free}" -v m="${_min_gb}" 'BEGIN{exit !(f < m)}'; then
-            err "  ${_hn}: 根盘可用 ${_free}GiB < 阈值 ${_min_gb}GiB(CEPH_NODE_MIN_FREE_GB)"
-            err "        处理: 清理陈旧 local-path / containerd / 日志, 或扩大磁盘; 释放后重跑"
             _pf_fail=1
         elif [ -n "${_avail_pct}" ] && awk -v p="${_avail_pct}" -v m="${_min_pct}" 'BEGIN{exit !(p < m)}'; then
             err "  ${_hn}: 根盘可用率 ${_avail_pct}% < 阈值 ${_min_pct}%(有效 mon_data_avail_warn=${_mon_warn}% + 5% 安全余量; CEPH_NODE_MIN_FREE_PCT 可显式覆盖)"

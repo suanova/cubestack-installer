@@ -19,7 +19,7 @@
 #   ⑭ 分类器: 排除盘 excluded / 挂载盘 inuse / 旧 Ceph 盘 ceph(允许覆盖安装)
 #   ⑮ local-path 回退根盘容量检查(>=LOCAL_PATH_MIN_ROOT_DISK_GB; 不足红色警告但不阻断)
 #   ⑯ 共享预检根盘可用率阈值(与 02_ceph.sh 同口径: 有效 mon_data_avail_warn + 5%; 显式覆盖;
-#      百分比不足在清理/回退判定前拦截; 保留 GiB 要求)
+#      百分比不足在清理/回退判定前拦截; 统一按百分比, 无 GiB 硬阈值)
 #   ⑰ 擦盘护栏: --force 不可越过 inuse/mixed/未知盘; explicit 不再默认推导 --force
 #   ⑱ 磁盘探测只解析本节点 TSV 机器行(防预检误回退)
 #   ⑲ registry-pvc: Ceph 回退(临时降级)保留 Bound 卷; 迁移前把旧 PV 置 Retain
@@ -207,10 +207,11 @@ chk "多节点显式 warn=25(阈值 30) → 32% 通过" "${rc}" "0"
 # 百分比不足时 fallback decision 在清理前回退(10 + none/local-path), 不会进入删除旧集群路径
 out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 122880); ${_PCT_SINGLE} CEPH_FALLBACK_TO_LOCALPATH=true ceph_apply_fallback_decision >/dev/null 2>&1; printf '%s|%s|%s|%s\n' \"\$?\" \"\$CEPH_MODE\" \"\$REGISTRY_STORAGE_CLASS\" \"\$LOCAL_PATH_ENABLED\"")"
 chk "百分比不足 → 回退 decision 10 + none/local-path/true" "${out}" "10|none|local-path|true"
-# 保留既有 GiB 要求: 50GiB 根盘 / 15GiB 可用(30% 通过百分比)但 < CEPH_NODE_MIN_FREE_GB=20 → 拒绝
+# 统一按百分比: 50GiB 根盘 / 15GiB 可用(30% >= 单节点默认 25%) → 通过(已移除 GiB 硬阈值)
 out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 51200 15360); ${_PCT_SINGLE} ceph_installable_check --probe" 2>&1)"; rc=$?
-chk "GiB 要求保留: 15GiB < 20GiB → rc=1" "${rc}" "1"
-chk_contains "保留 GiB 不足提示" "根盘可用<20GiB" "${out}"
+chk "统一按百分比: 15GiB/30% >= 25% → rc=0" "${rc}" "0"
+chk "lib-common 不再引用 CEPH_NODE_MIN_FREE_GB" "0" "$(grep -cF 'CEPH_NODE_MIN_FREE_GB' "${REPO_ROOT}/deployments/scripts/lib-common.sh" || true)"
+chk "defaults 不再声明 CEPH_NODE_MIN_FREE_GB" "0" "$(grep -cF 'CEPH_NODE_MIN_FREE_GB' "${REPO_ROOT}/deployments/config/cluster.defaults.conf" || true)"
 # 非法显式阈值 → 不具备(返回 1), 不进入部署
 out="$(run "${_CLS_FREE_N1}; $(_pct_df_stub 512000 163840); ${_PCT_SINGLE} CEPH_NODE_MIN_FREE_PCT=0 ceph_installable_check --probe" 2>&1)"; rc=$?
 chk "非法 CEPH_NODE_MIN_FREE_PCT=0 → rc=1" "${rc}" "1"

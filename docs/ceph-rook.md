@@ -636,7 +636,8 @@ Rook 部署引擎**(`02_ceph.sh` 的 `ceph_engine_main`),不存在两份会漂�
   `CEPHFS_MDS_ACTIVE_STANDBY`、`CEPH_RGW_INSTANCES` 覆盖(留空=按拓扑 auto)。
 - 单节点 `size>1` 仅在本机有足够多块盘且 `failureDomain=osd` 时有效;引擎按**总磁盘数**校验。
 - StorageClass 与多节点完全一致(`ceph-rbd-ephemeral` 为默认 SC),平台/应用无感。
-- 根盘可用率与 mon 告警阈值: 预检要求根盘可用率 ≥ `CEPH_NODE_MIN_FREE_PCT`(空=auto: 有效
+- 根盘可用率与 mon 告警阈值: 根盘预检统一按可用百分比判定(不再有绝对 GiB 阈值),
+  要求根盘可用率 ≥ `CEPH_NODE_MIN_FREE_PCT`(空=auto: 有效
   `mon_data_avail_warn` + 5%; 多节点默认 35%、单节点默认 25%), 低于阈值时提前失败并提示
   `MON_DISK_LOW` 根因/处置, 不再进入 `[7/8]` 空等 900s。该有效阈值在 `lib-common.sh` 的共享预检
   (`ceph_installable_check --probe`)与 `02_ceph.sh` 模块预检(复检)同口径执行 —— 共享预检先于
