@@ -226,7 +226,7 @@ Pod 调度时会落在拥有所申请资源名的节点(同款 HCA 全集群同�
 - **ibv_reg_mr 失败**: Pod 缺 `IPC_LOCK` capability(见上)。
 - **驱动不兼容**: 容器内 libibverbs 版本须与宿主机 MLNX_OFED 匹配; 业务镜像建议基于
   `mellanox/ofed` 同版本构建。
-- **SR-IOV 场景**: 开启 SR-IOV(VF)时应改用 `k8s-sriov-network-device-plugin`(每 VF 独立独占),
+- **SR-IOV 场景**: 开启 SR-IOV(VF)时应改用 SR-IOV Network Operator 直通功能(每 VF 独立独占; 见 `docs/sriov-metax-passthrough.md`),
   本插件仅用于 PF(Physical Function)共享。
 
 ## 卸载

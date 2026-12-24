@@ -747,6 +747,31 @@ except Exception: pass' || true)"
 [ -n "${K8S_VERSION}" ] || K8S_VERSION="v1.28.0"
 
 # ---------------- 4. helm 原生安装(取代 kubectl apply) ----------------
+# SR-IOV 直通(可选): SRIOV_PASSTHROUGH_ENABLED=true 时把 ClusterOperator 切到 vfio-pci
+# 并写 driver.vfioConfig(metax-vfio-config); 关闭时显式清空 chart 自带的 worker-node1
+# 样例, 保证"默认安装不存在直通配置"。
+_SRIOV_PT=0
+case "${SRIOV_PASSTHROUGH_ENABLED:-false}" in true|True|1|yes|on) _SRIOV_PT=1 ;; esac
+_METAX_VIRT_DRIVER=""
+_METAX_SRIOV_VALUES="${WORK_DIR}/sriov-passthrough-values.yaml"
+if [ "${_SRIOV_PT}" = "1" ]; then
+    _METAX_VIRT_DRIVER="${METAX_VIRT_DRIVER:-vfio-pci}"
+    _vfio_nodes="${METAX_VFIO_NODES:-${SRIOV_POLICY_NODES:-${VM_HOSTS:-}}}"
+    _vfio_nodes="$(printf '%s' "${_vfio_nodes}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | awk 'NF')"
+    _vfio_gpus="${METAX_VFIO_GPUS:-}"
+    python3 - "${_METAX_SRIOV_VALUES}" "${_vfio_gpus}" "${_vfio_nodes//$'\n'/ }" <<'PY' || { err "生成 MetaX vfioConfig overlay 失败"; exit 1; }
+import json, sys
+out, gpus, nodes = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(out, "w") as f:
+    f.write("driver:\n  vfioConfig:\n")
+    for n in nodes.split():
+        f.write(f"  - nodeName: {n}\n    gpus: {json.dumps(gpus)}\n")
+PY
+    say "  SR-IOV 直通开启: vendor.virtDriver=${_METAX_VIRT_DRIVER}, vfio 节点=${_vfio_nodes:-<空, 由 32 模块稍后 patch>}"
+else
+    printf 'driver:\n  vfioConfig: []\n' > "${_METAX_SRIOV_VALUES}"
+fi
+
 say "[4/5] helm 安装 ${METAX_RELEASE_NAME} → ${METAX_NAMESPACE}(registry=${METAX_REGISTRY}, k8s=${K8S_VERSION}) ..."
 _metax_cleanup_residual
 # 说明: 使用修复过的 chart(已补 deployment namespace + openshift.deploy=false);
@@ -765,7 +790,8 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     --set "maca.payload.registry=${METAX_REGISTRY}" \
     --set "maca.payload.images[0]=${METAX_MACA_IMAGE}" \
     --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain=" \
-    --set "vendor.charDev=" --set "vendor.virtDriver=" \
+    --set "vendor.charDev=" --set "vendor.virtDriver=${_METAX_VIRT_DRIVER}" \
+    -f "${_METAX_SRIOV_VALUES}" \
     --wait --timeout 300s \
     || warn "  helm 安装/等待超时(检查 --set 与 chart; 资源可能已创建, 继续等待 DS)..."
 

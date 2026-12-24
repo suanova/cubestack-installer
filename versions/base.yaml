@@ -7,7 +7,7 @@ kubespray:
     path: deployments/kubespray/kubespray
 mirror:
   repo: suanova/container-image-mirror
-  commit: 78f477dc3d0aafc449060c2e41df6f00b248d54a
+  commit: 758f681b9c02ecd68c61eed64ad91e2cba4ebd36
   path: index.json
 env:
   API_LB_NGINX_IMAGE_TAG: 1.30.6-alpine
@@ -41,6 +41,17 @@ env:
   CNAO_CNI_DEFAULT_PLUGINS_TAG: v1.5.1
   CNAO_BRIDGE_MARKER_TAG: 0.13.0
   NMSTATE_VERSION: v0.87.0
+  # SR-IOV Network Operator v1.7.0 (optional MetaX vfio-gpu passthrough).
+  # Component tags match the published v1.7.0 chart's values.yaml.
+  SRIOV_VERSION: v1.7.0
+  SRIOV_CNI_VERSION: v2.10.0
+  SRIOV_IB_CNI_VERSION: v1.3.0
+  SRIOV_OVS_CNI_VERSION: v0.40.0
+  SRIOV_RDMA_CNI_VERSION: v1.6.0
+  SRIOV_DEVICE_PLUGIN_VERSION: v3.11.0
+  SRIOV_NRI_VERSION: v1.10.0
+  SRIOV_METRICS_EXPORTER_VERSION: v1.2.0
+  SRIOV_KUBE_RBAC_PROXY_VERSION: v0.23.0
   NFD_VERSION: 0.20.1
   NVIDIA_GPU_DRIVER_BRANCH: '595'
   NVIDIA_GPU_DRIVER_PRECOMPILED_KERNEL: 5.15.0-186-generic
@@ -362,6 +373,64 @@ images:
   digest: sha256:2ddb7fdee22b91bc64f631eb3389bf8877e209355438d1abe51a90fc52604566
   dest: offline-files/nmstate
   tar: quay.io_nmstate_kubernetes-nmstate-handler_${NMSTATE_VERSION}.tar
+# SR-IOV Network Operator v1.7.0 (optional GPU/NIC vfio-passthrough). Images
+# are published by container-image-mirror under virtualization/* (the operator
+# chart's pinned component tags); kube-rbac-proxy comes from observability/*.
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator
+  catalog_id: virtualization/sriov-network-operator
+  version: ${SRIOV_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-network-operator_${SRIOV_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator-config-daemon
+  catalog_id: virtualization/sriov-network-operator-config-daemon
+  version: ${SRIOV_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-network-operator-config-daemon_${SRIOV_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator-webhook
+  catalog_id: virtualization/sriov-network-operator-webhook
+  version: ${SRIOV_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-network-operator-webhook_${SRIOV_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-cni
+  catalog_id: virtualization/sriov-cni
+  version: ${SRIOV_CNI_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-cni_${SRIOV_CNI_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/ib-sriov-cni
+  catalog_id: virtualization/ib-sriov-cni
+  version: ${SRIOV_IB_CNI_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_ib-sriov-cni_${SRIOV_IB_CNI_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/ovs-cni-plugin
+  catalog_id: virtualization/ovs-cni-plugin
+  version: ${SRIOV_OVS_CNI_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_ovs-cni-plugin_${SRIOV_OVS_CNI_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/rdma-cni
+  catalog_id: virtualization/rdma-cni
+  version: ${SRIOV_RDMA_CNI_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_rdma-cni_${SRIOV_RDMA_CNI_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-device-plugin
+  catalog_id: virtualization/sriov-network-device-plugin
+  version: ${SRIOV_DEVICE_PLUGIN_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-network-device-plugin_${SRIOV_DEVICE_PLUGIN_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/network-resources-injector
+  catalog_id: virtualization/network-resources-injector
+  version: ${SRIOV_NRI_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_network-resources-injector_${SRIOV_NRI_VERSION}.tar
+- key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-metrics-exporter
+  catalog_id: virtualization/sriov-network-metrics-exporter
+  version: ${SRIOV_METRICS_EXPORTER_VERSION}
+  dest: offline-files/sriov
+  tar: ghcr.io_k8snetworkplumbingwg_sriov-network-metrics-exporter_${SRIOV_METRICS_EXPORTER_VERSION}.tar
+- key: sriov:quay.io/brancz/kube-rbac-proxy
+  catalog_id: observability/kube-rbac-proxy
+  version: ${SRIOV_KUBE_RBAC_PROXY_VERSION}
+  dest: offline-files/sriov
+  tar: quay.io_brancz_kube-rbac-proxy_${SRIOV_KUBE_RBAC_PROXY_VERSION}.tar
 - key: rdma:ghcr.io/mellanox/k8s-rdma-shared-dev-plugin
   catalog_id: gpu/rdma-shared-dev-plugin
   version: ${RDMA_IMAGE_TAG}

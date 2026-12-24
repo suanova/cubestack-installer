@@ -1418,6 +1418,7 @@ load_config() {
         MULTUS_SAVE_DIR="${OFFLINE_FILES_ROOT}/multus"
         CNAO_SAVE_DIR="${OFFLINE_FILES_ROOT}/cnao"
         NMSTATE_SAVE_DIR="${OFFLINE_FILES_ROOT}/nmstate"
+        SRIOV_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/sriov"
         NVIDIA_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/nvidia-gpu-operator"
         AMD_GPU_OPERATOR_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/amd-gpu-operator"
         RDMA_SAVE_DIR="${OFFLINE_FILES_ROOT}/rdma"
@@ -1427,7 +1428,7 @@ load_config() {
         CEPH_IMAGE_DIR="${OFFLINE_FILES_ROOT}/kubespray/${KUBESPRAY_VERSION}/images"
         export CUBESTACK_RELEASE_ROOT METAX_OFFLINE_DIR METAX_PKG_DIR \
                CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR \
-               CNAO_SAVE_DIR NMSTATE_SAVE_DIR \
+               CNAO_SAVE_DIR NMSTATE_SAVE_DIR SRIOV_OFFLINE_DIR \
                NVIDIA_GPU_OPERATOR_OFFLINE_DIR AMD_GPU_OPERATOR_OFFLINE_DIR RDMA_SAVE_DIR \
                NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR \
                MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
@@ -1555,10 +1556,11 @@ load_config() {
     METAX_PKG_DIR="${METAX_PKG_DIR:-${METAX_OFFLINE_DIR}}"
     METAX_IMAGE_DIR="${METAX_IMAGE_DIR:-${LOCAL_REPO_DIR}/images}"
     METAX_CHART_DIR="${METAX_CHART_DIR:-${REPO_ROOT}/deployments/cubestack-addon/metax-gpu-operator/metax-operator}"
+    SRIOV_OFFLINE_DIR="${SRIOV_OFFLINE_DIR:-${OFFLINE_FILES_ROOT}/sriov}"
     export OFFLINE_FILES_ROOT KUBESPRAY_VERSION OFFLINE_FILES_DIR LOCAL_REPO_DIR KUBESPRAY_BASE_DIR \
            OFFLINE_VERIFY_MODE OFFLINE_VERIFY_JOBS \
            KUBESPRAY_INV_DIR KUBESPRAY_DIR METAX_OFFLINE_DIR METAX_PKG_DIR \
-           METAX_IMAGE_DIR METAX_CHART_DIR
+           METAX_IMAGE_DIR METAX_CHART_DIR SRIOV_OFFLINE_DIR
     # 全局派生变量(续): REGISTRY_IP 留空时从 METALLB_POOL 自动取池内首地址作为 LoadBalancer VIP
     # (cluster.conf 约定 "留空 = 自动派生", 与 sync-kubespray-config.sh 写入 addons.yml 的规则一致;
     #  centralized 于此, 让 deploy-registry.sh / setup-registry-expose.sh 等所有消费者拿到同一值)

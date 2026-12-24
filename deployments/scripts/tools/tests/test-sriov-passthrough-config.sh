@@ -1,0 +1,125 @@
+#!/bin/bash
+# test-sriov-passthrough-config.sh — SR-IOV 可选直通开关/静态资产/默认 no-op 回归(纯离线)
+set -uo pipefail
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
+DEPLOY="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
+MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/32_sriov_passthrough.sh"
+VMOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/33_verify_sriov_passthrough.sh"
+METAX="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"
+CHART="${REPO_ROOT}/deployments/cubestack-addon/sriov/sriov-network-operator-chart"
+BASE="${REPO_ROOT}/versions/base.yaml"
+GROUPFILE="${REPO_ROOT}/versions/groups.yaml"
+DEFAULTS="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
+EXAMPLE="${REPO_ROOT}/deployments/config/cluster.conf.example"
+TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
+fail=0
+chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$3] 实际[$2]"; fail=1; fi; }
+chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
+chk_absent() { if [[ "$3" != *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 不应包含 [$2]"; fail=1; fi; }
+plan_has() { printf '%s\n' "$2" | sed -n 's/^.*本次执行模块: //p' | tr ' ' '\n' | grep -qx "$1"; }
+
+mk_conf() {  # <path> [extra]
+    local f="$1"; shift
+    cat > "${f}" <<'EOF'
+NODES=("master,m1,192.0.2.1,root,-" "worker,w1,192.0.2.2,root,-")
+SSH_DEFAULT_PASSWORD="dummy"
+CEPH_MODE=none
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="w1"
+METAX_GPU_ENABLED=true
+NVIDIA_GPU_OPERATOR_ENABLED=false
+T_HEAD_PPU_ENABLED=false
+MULTUS_ENABLED=true
+NETSHOOT_ENABLED=false
+EOF
+    [ "$#" -gt 0 ] && printf '%s\n' "$@" >> "${f}"
+    return 0
+}
+plan() { local c="$1"; shift; CLUSTER_CONF="${c}" LOG_VERBOSE=0 bash "${DEPLOY}" "$@" 2>&1; }
+
+echo "== ① 默认 no-op(开关关闭) =="
+CONF_OFF="${TMP}/off.conf"; mk_conf "${CONF_OFF}"
+out="$(plan "${CONF_OFF}" --list)"
+for m in sriov_passthrough verify_sriov_passthrough; do
+    if plan_has "$m" "$out"; then echo "  FAIL 默认计划不应含 $m"; fail=1; else echo "  ok  默认计划不含 $m"; fi
+done
+chk_contains "默认不进入执行计划" "SRIOV_PASSTHROUGH_ENABLED" "$(plan "${CONF_OFF}" --list-steps --verbose)"
+
+echo "== ② 打开开关后的调度 =="
+CONF_ON="${TMP}/on.conf"; mk_conf "${CONF_ON}" "SRIOV_PASSTHROUGH_ENABLED=true" "SRIOV_PF_NAMES=\"eth0\""
+out="$(plan "${CONF_ON}" --list)"
+if plan_has sriov_passthrough "$out"; then echo "  ok  计划含 sriov_passthrough"; else echo "  FAIL 计划缺 sriov_passthrough"; fail=1; fi
+chk_contains "verbose 显示开关" "SRIOV_PASSTHROUGH_ENABLED=true" "$(plan "${CONF_ON}" --list-steps --verbose)"
+
+echo "== ③ 模块元数据 / 开关门禁 / 卸载分支顺序 =="
+for k in "MODULE: sriov_passthrough" "PHASE: addon" "DEFAULT: 0" "REPEAT: 0" \
+         "TOGGLE: SRIOV_PASSTHROUGH_ENABLED" "UNINSTALL: 1" \
+         "REQUIRES: metax_gpu vm_support k8s_deploy k8s_registry"; do
+    chk_contains "模块头 ${k}" "${k}" "$(cat "${MOD}" 2>/dev/null)"
+done
+chk_contains "verify 模块头" "MODULE: verify_sriov_passthrough" "$(cat "${VMOD}" 2>/dev/null)"
+chk_contains "verify 以总开关为门禁" 'SRIOV_PASSTHROUGH_ENABLED:-false}" in' "$(cat "${VMOD}" 2>/dev/null)"
+uninstall_line="$(grep -n 'CUBESTACK_MODULE_ACTION.*uninstall' "${MOD}" | head -1 | cut -d: -f1)"
+toggle_line="$(grep -n 'SRIOV_PASSTHROUGH_ENABLED:-false}' "${MOD}" | head -1 | cut -d: -f1)"
+chk "卸载分支位于开关判断之前" "$([ "${uninstall_line:-0}" -lt "${toggle_line:-999999}" ] && echo yes || echo no)" "yes"
+
+echo "== ④ 关键实现契约 =="
+chk_contains "operator 用 vendored chart" "sriov-network-operator-chart" "$(cat "${MOD}")"
+chk_contains "helm 由本地 chart 安装" 'helm upgrade --install "${REL}" "${CHART_DIR}"' "$(cat "${MOD}")"
+chk_contains "resourcePrefix 下发" 'operator.resourcePrefix' "$(cat "${MOD}")"
+chk_contains "SriovOperatorConfig 部署" 'sriovOperatorConfig.deploy=true' "$(cat "${MOD}")"
+chk_contains "policy deviceType vfio-pci" '"deviceType": devtype' "$(cat "${MOD}")"
+chk_contains "policy isRdma" '"isRdma": isrdma == "true"' "$(cat "${MOD}")"
+chk_contains "policy pfNames/rootDevices" 'pfNames' "$(cat "${MOD}")"
+chk_contains "等 NodeState Succeeded" 'sriovnetworknodestate' "$(cat "${MOD}")"
+chk_contains "MetaX virtDriver" '"virtDriver": driver' "$(cat "${MOD}")"
+chk_contains "MetaX vfio cmInit" '"vfio": {"vfio": text}' "$(cat "${MOD}")"
+chk_contains "KubeVirt permittedHostDevices" 'permittedHostDevices' "$(cat "${MOD}")"
+chk_contains "externalResourceProvider" 'externalResourceProvider' "$(cat "${MOD}")"
+chk_contains "MetaX 模块清空默认 vfio 样例" 'vfioConfig: []' "$(cat "${METAX}")"
+chk_contains "MetaX 模块按开关写 virtDriver" 'vendor.virtDriver=${_METAX_VIRT_DRIVER}' "$(cat "${METAX}")"
+
+echo "== ⑤ chart / 镜像 pin / groups / 离线目录 =="
+[ -f "${CHART}/Chart.yaml" ] && echo "  ok  chart vendored(Chart.yaml)" || { echo "  FAIL chart 缺失"; fail=1; }
+chk_contains "chart version 1.7.0" "version: 1.7.0" "$(cat "${CHART}/Chart.yaml" 2>/dev/null)"
+chk_contains "chart appVersion v1.7.0" "appVersion: v1.7.0" "$(cat "${CHART}/Chart.yaml" 2>/dev/null)"
+for tag in "sriov-network-operator:v1.7.0" "sriov-cni:v2.10.0" \
+           "sriov-network-device-plugin:v3.11.0" "network-resources-injector:v1.10.0" \
+           "kube-rbac-proxy:v0.23.0"; do
+    chk_contains "chart 镜像 pin ${tag}" "${tag}" "$(cat "${CHART}/values.yaml" 2>/dev/null)"
+done
+chk "groups 新增 sriov" "$(awk '/^  sriov:$/{n++} END{print n+0}' "${GROUPFILE}")" "1"
+chk_contains "base 有 sriov 镜像" "sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator" "$(cat "${BASE}")"
+chk_contains "base 用 catalog_id" "catalog_id: virtualization/sriov-network-operator" "$(cat "${BASE}")"
+chk_contains "base offline 目录" "dest: offline-files/sriov" "$(cat "${BASE}")"
+chk_contains "kube-rbac-proxy catalog" "catalog_id: observability/kube-rbac-proxy" "$(cat "${BASE}")"
+[ -f "${REPO_ROOT}/deployments/offline-files/sriov/README.md" ] \
+    && echo "  ok  offline-files/sriov README" || { echo "  FAIL offline-files/sriov README 缺失"; fail=1; }
+chk_contains "lib-common release 重定向" 'SRIOV_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/sriov"' "$(cat "${REPO_ROOT}/deployments/scripts/lib-common.sh")"
+
+echo "== ⑥ 配置声明(唯一处 / 默认关) =="
+chk_contains "example 声明总开关" 'SRIOV_PASSTHROUGH_ENABLED="${SRIOV_PASSTHROUGH_ENABLED:-false}"' "$(cat "${EXAMPLE}")"
+chk_absent "defaults 不重复总开关" 'SRIOV_PASSTHROUGH_ENABLED=' "$(cat "${DEFAULTS}")"
+for v in SRIOV_NAMESPACE SRIOV_RESOURCE_PREFIX SRIOV_RESOURCE_NAME SRIOV_PF_NAMES \
+         SRIOV_ROOT_DEVICES SRIOV_POLICY_NODES SRIOV_NUM_VFS METAX_VIRT_DRIVER \
+         METAX_VFIO_NODES KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED KUBEVIRT_PCI_VENDOR_SELECTOR; do
+    chk_contains "defaults 声明 ${v}" "${v}=" "$(cat "${DEFAULTS}")"
+done
+_dups="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "${DEFAULTS}" | sort | uniq -d)"
+chk "defaults 单文件无重复赋值" "${_dups:-none}" "none"
+_dups2="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "${EXAMPLE}" | sort | uniq -d)"
+chk "example 单文件无重复赋值" "${_dups2:-none}" "none"
+
+echo "== ⑦ 版本基线自检 =="
+if python3 "${REPO_ROOT}/deployments/scripts/tools/validate-base-baseline.py" >/dev/null 2>&1; then
+    echo "  ok  validate-base-baseline"
+else
+    echo "  FAIL validate-base-baseline"; fail=1
+fi
+if python3 "${REPO_ROOT}/deployments/scripts/tools/k8s/sync-versions.py" --root "${REPO_ROOT}" --check >/dev/null 2>&1; then
+    echo "  ok  sync-versions --check"
+else
+    echo "  FAIL sync-versions --check(defaults 生成块未同步)"; fail=1
+fi
+
+exit "${fail}"
