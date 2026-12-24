@@ -7,7 +7,7 @@ kubespray:
     path: deployments/kubespray/kubespray
 mirror:
   repo: suanova/container-image-mirror
-  commit: 758f681b9c02ecd68c61eed64ad91e2cba4ebd36
+  commit: 79029db30ee65c9fd25fba6ece52ddf0ce69d996
   path: index.json
 env:
   API_LB_NGINX_IMAGE_TAG: 1.30.6-alpine
