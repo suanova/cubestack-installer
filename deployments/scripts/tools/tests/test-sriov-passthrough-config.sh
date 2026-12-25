@@ -6,12 +6,15 @@ DEPLOY="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
 MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/32_sriov_passthrough.sh"
 VMOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/33_verify_sriov_passthrough.sh"
 METAX="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"
-CHART="${REPO_ROOT}/deployments/cubestack-addon/sriov/sriov-network-operator-chart"
+CHART_DIR="${REPO_ROOT}/deployments/cubestack-addon/sriov"
+CHART_TGZ="${CHART_DIR}/sriov-network-operator-chart-1.7.0.tgz"
 BASE="${REPO_ROOT}/versions/base.yaml"
 GROUPFILE="${REPO_ROOT}/versions/groups.yaml"
 DEFAULTS="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
 EXAMPLE="${REPO_ROOT}/deployments/config/cluster.conf.example"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
+CHART="${TMP}/sriov-network-operator-chart"
+[ -f "${CHART_TGZ}" ] && tar -xzf "${CHART_TGZ}" -C "${TMP}" 2>/dev/null || true
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$3] 实际[$2]"; fail=1; fi; }
 chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2]"; fail=1; fi; }
@@ -65,9 +68,12 @@ chk "卸载分支位于开关判断之前" "$([ "${uninstall_line:-0}" -lt "${to
 
 echo "== ④ 关键实现契约 =="
 chk_contains "operator 用 vendored chart" "sriov-network-operator-chart" "$(cat "${MOD}")"
-chk_contains "helm 由本地 chart 安装" 'helm upgrade --install "${REL}" "${CHART_DIR}"' "$(cat "${MOD}")"
-chk_contains "resourcePrefix 下发" 'operator.resourcePrefix' "$(cat "${MOD}")"
-chk_contains "SriovOperatorConfig 部署" 'sriovOperatorConfig.deploy=true' "$(cat "${MOD}")"
+chk_contains "helm 由本地 chart tgz 安装" 'helm upgrade --install "${REL}" "${CHART_TGZ}"' "$(cat "${MOD}")"
+chk_contains "helm 用临时 values.yaml" '-f "${VALUES_FILE}"' "$(cat "${MOD}")"
+chk_contains "临时解压 chart" 'tar -xzf "${CHART_TGZ}" -C "${_WORK}"' "$(cat "${MOD}")"
+chk_contains "CRD 预应用(SSA)" 'apply --server-side --force-conflicts -f -' "$(cat "${MOD}")"
+chk_contains "resourcePrefix 下发" 'resourcePrefix: "${RES_PREFIX}"' "$(cat "${MOD}")"
+chk_contains "SriovOperatorConfig 部署" '  deploy: true' "$(cat "${MOD}")"
 chk_contains "policy deviceType vfio-pci" '"deviceType": devtype' "$(cat "${MOD}")"
 chk_contains "policy isRdma" '"isRdma": isrdma == "true"' "$(cat "${MOD}")"
 chk_contains "policy pfNames/rootDevices" 'pfNames' "$(cat "${MOD}")"
@@ -80,7 +86,13 @@ chk_contains "MetaX 模块清空默认 vfio 样例" 'vfioConfig: []' "$(cat "${M
 chk_contains "MetaX 模块按开关写 virtDriver" 'vendor.virtDriver=${_METAX_VIRT_DRIVER}' "$(cat "${METAX}")"
 
 echo "== ⑤ chart / 镜像 pin / groups / 离线目录 =="
-[ -f "${CHART}/Chart.yaml" ] && echo "  ok  chart vendored(Chart.yaml)" || { echo "  FAIL chart 缺失"; fail=1; }
+[ -f "${CHART}/Chart.yaml" ] && echo "  ok  chart tgz vendored($(basename "${CHART_TGZ}"))" || { echo "  FAIL chart tgz 缺失/无法解压"; fail=1; }
+_yaml_n="$(find "${CHART_DIR}" -type f \( -name '*.yaml' -o -name '*.yml' \) | wc -l)"
+chk "chart 目录不保留解压 YAML" "${_yaml_n}" "0"
+_tgz_sha="$(sha256sum "${CHART_TGZ}" 2>/dev/null | awk '{print $1}')"
+chk "chart tgz 文件 sha256(层 digest)" "${_tgz_sha}" "7e5e841809226a80766677e0d297bad2f216992f7f2d1d1a9855bb5a398de529"
+chk "chart tgz.digest 边车(OCI manifest digest)" "$(cat "${CHART_TGZ}.digest" 2>/dev/null)" \
+    "sha256:728f9f4d7d142f52325cd716040275cc883f3b9f8dbcecfb4c7e19f4e907b1ff"
 chk_contains "chart version 1.7.0" "version: 1.7.0" "$(cat "${CHART}/Chart.yaml" 2>/dev/null)"
 chk_contains "chart appVersion v1.7.0" "appVersion: v1.7.0" "$(cat "${CHART}/Chart.yaml" 2>/dev/null)"
 for tag in "sriov-network-operator:v1.7.0" "sriov-cni:v2.10.0" \

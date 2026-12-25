@@ -18,7 +18,8 @@
 #     allocatable 出现 <resourcePrefix>/<resourceName> → patch MetaX ClusterOperator
 #     (virtDriver=vfio-pci + metax-vfio-config) → patch KubeVirt permittedHostDevices。
 #   · 镜像: offline-files/sriov/*.tar → 内置 registry <registry>/sriov; 版本钉见 versions/base.yaml。
-#   · chart: vendored 在 deployments/cubestack-addon/sriov/sriov-network-operator-chart。
+#   · chart: vendored 原版 tgz 在 deployments/cubestack-addon/sriov/; 安装时临时解压
+#     crds/ 预应用(SSA)并生成临时 values.yaml, helm 直接用 tgz 安装(仓库不存解压 YAML)。
 #   · 节点 IOMMU/ACS/vfio-pci 内核模块不在本模块范围(节点 OS 配置 story); 只检查/告警。
 # 数据源: cluster.conf (SRIOV_* / METAX_VFIO_* / KUBEVIRT_* / VM_HOSTS / REGISTRY_*)
 # 用法:   sudo ./deploy-cluster.sh --steps sriov_passthrough
@@ -30,7 +31,8 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
 ADDON_DIR="${REPO_ROOT}/deployments/cubestack-addon/sriov"
-CHART_DIR="${ADDON_DIR}/sriov-network-operator-chart"
+CHART_VER="${SRIOV_VERSION#v}"
+CHART_TGZ="${ADDON_DIR}/sriov-network-operator-chart-${CHART_VER}.tgz"
 SAVE_DIR="${SRIOV_OFFLINE_DIR:-${REPO_ROOT}/deployments/offline-files/sriov}"
 
 NS="${SRIOV_NAMESPACE:-sriov-network-operator}"
@@ -114,8 +116,8 @@ REG_DIRECT="${REGISTRY_DIRECT:-${REG_IP}:${REGISTRY_PORT:-5000}}"
 PUSH_REPO="${REG_DIRECT}/sriov"
 IMAGE_BASE="${REG_BASE}/sriov"
 
-[ -f "${CHART_DIR}/Chart.yaml" ] \
-    || { err "vendored chart 缺失: ${CHART_DIR}/Chart.yaml（deployments/cubestack-addon/sriov/sriov-network-operator-chart）"; exit 1; }
+[ -f "${CHART_TGZ}" ] \
+    || { err "vendored chart 缺失: ${CHART_TGZ}（deployments/cubestack-addon/sriov/）"; exit 1; }
 command -v helm >/dev/null 2>&1 || { err "未找到 helm(需 3.0+); 请先安装 Helm"; exit 1; }
 command -v skopeo >/dev/null 2>&1 || { err "未找到 skopeo(离线镜像推送必需)"; exit 1; }
 
@@ -244,8 +246,8 @@ _push_one network-resources-injector "${SRIOV_NRI_VERSION}"
 _push_one sriov-network-metrics-exporter "${SRIOV_METRICS_EXPORTER_VERSION}"
 _push_one kube-rbac-proxy "${SRIOV_KUBE_RBAC_PROXY_VERSION}"
 
-# ---------------- helm 安装 operator(恒用 vendored 本地 chart) ----------------
-say "[2/5] helm 安装 ${REL} → ${NS}(chart=${CHART_DIR##*/}, registry=${REG_BASE}) ..."
+# ---------------- helm 安装 operator(恒用 vendored 原版 chart tgz) ----------------
+say "[2/5] helm 安装 ${REL} → ${NS}(chart=$(basename "${CHART_TGZ}"), registry=${REG_BASE}) ..."
 API_ENTRY_IP="$(api_entry_ip)" || exit 1
 ensure_hosts_entry "${REG_IP}" "${REGISTRY_DOMAIN}"
 ensure_hosts_entry "${API_ENTRY_IP}" "${API_DOMAIN}"
@@ -258,25 +260,52 @@ case "${_DISABLE_DRAIN}" in true|false) ;; *) err "SRIOV_DISABLE_DRAIN 非法(tr
 _CONFIG_MODE="${SRIOV_CONFIGURATION_MODE:-daemon}"
 case "${_CONFIG_MODE}" in daemon|systemd) ;; *) err "SRIOV_CONFIGURATION_MODE 非法(daemon|systemd)"; exit 1 ;; esac
 
-helm upgrade --install "${REL}" "${CHART_DIR}" \
+# chart 只保留原版 tgz: 临时解压取 crds/ 预应用(SSA 幂等), values.yaml 临时生成。
+_WORK="$(mktemp -d)"
+trap 'rm -rf "${_WORK}"' EXIT
+tar -xzf "${CHART_TGZ}" -C "${_WORK}" \
+    || { err "解压 chart 失败: ${CHART_TGZ}"; exit 1; }
+CHART_DIR="$(find "${_WORK}" -mindepth 1 -maxdepth 1 -type d | head -1 || true)"
+[ -n "${CHART_DIR}" ] && [ -d "${CHART_DIR}/crds" ] \
+    || { err "chart 内未找到 crds/ 目录(${CHART_TGZ} 结构异常?)"; exit 1; }
+
+say "  预应用 chart CRD(crds/ 目录, SSA 幂等) ..."
+for _crd in "${CHART_DIR}"/crds/*.yaml; do
+    [ -f "${_crd}" ] || continue
+    if cat "${_crd}" | SSH "${K}" apply --server-side --force-conflicts -f - >/dev/null 2>&1; then
+        ok "  CRD 已应用: $(basename "${_crd}")"
+    else
+        err "CRD apply 失败: $(basename "${_crd}")"; exit 1
+    fi
+done
+
+VALUES_FILE="${_WORK}/values.yaml"
+cat > "${VALUES_FILE}" <<EOF
+operator:
+  fullnameOverride: "${REL}"
+  clusterType: kubernetes
+  resourcePrefix: "${RES_PREFIX}"
+sriovOperatorConfig:
+  deploy: true
+  disableDrain: ${_DISABLE_DRAIN}
+  configurationMode: "${_CONFIG_MODE}"
+images:
+  operator: "${IMAGE_BASE}/sriov-network-operator:${SRIOV_VERSION}"
+  sriovConfigDaemon: "${IMAGE_BASE}/sriov-network-operator-config-daemon:${SRIOV_VERSION}"
+  webhook: "${IMAGE_BASE}/sriov-network-operator-webhook:${SRIOV_VERSION}"
+  sriovCni: "${IMAGE_BASE}/sriov-cni:${SRIOV_CNI_VERSION}"
+  ibSriovCni: "${IMAGE_BASE}/ib-sriov-cni:${SRIOV_IB_CNI_VERSION}"
+  ovsCni: "${IMAGE_BASE}/ovs-cni-plugin:${SRIOV_OVS_CNI_VERSION}"
+  rdmaCni: "${IMAGE_BASE}/rdma-cni:${SRIOV_RDMA_CNI_VERSION}"
+  sriovDevicePlugin: "${IMAGE_BASE}/sriov-network-device-plugin:${SRIOV_DEVICE_PLUGIN_VERSION}"
+  resourcesInjector: "${IMAGE_BASE}/network-resources-injector:${SRIOV_NRI_VERSION}"
+  metricsExporter: "${IMAGE_BASE}/sriov-network-metrics-exporter:${SRIOV_METRICS_EXPORTER_VERSION}"
+  metricsExporterKubeRbacProxy: "${IMAGE_BASE}/kube-rbac-proxy:${SRIOV_KUBE_RBAC_PROXY_VERSION}"
+EOF
+
+helm upgrade --install "${REL}" "${CHART_TGZ}" \
     --namespace "${NS}" --create-namespace \
-    --set "operator.fullnameOverride=${REL}" \
-    --set "operator.clusterType=kubernetes" \
-    --set "operator.resourcePrefix=${RES_PREFIX}" \
-    --set "sriovOperatorConfig.deploy=true" \
-    --set "sriovOperatorConfig.disableDrain=${_DISABLE_DRAIN}" \
-    --set "sriovOperatorConfig.configurationMode=${_CONFIG_MODE}" \
-    --set "images.operator=${IMAGE_BASE}/sriov-network-operator:${SRIOV_VERSION}" \
-    --set "images.sriovConfigDaemon=${IMAGE_BASE}/sriov-network-operator-config-daemon:${SRIOV_VERSION}" \
-    --set "images.webhook=${IMAGE_BASE}/sriov-network-operator-webhook:${SRIOV_VERSION}" \
-    --set "images.sriovCni=${IMAGE_BASE}/sriov-cni:${SRIOV_CNI_VERSION}" \
-    --set "images.ibSriovCni=${IMAGE_BASE}/ib-sriov-cni:${SRIOV_IB_CNI_VERSION}" \
-    --set "images.ovsCni=${IMAGE_BASE}/ovs-cni-plugin:${SRIOV_OVS_CNI_VERSION}" \
-    --set "images.rdmaCni=${IMAGE_BASE}/rdma-cni:${SRIOV_RDMA_CNI_VERSION}" \
-    --set "images.sriovDevicePlugin=${IMAGE_BASE}/sriov-network-device-plugin:${SRIOV_DEVICE_PLUGIN_VERSION}" \
-    --set "images.resourcesInjector=${IMAGE_BASE}/network-resources-injector:${SRIOV_NRI_VERSION}" \
-    --set "images.metricsExporter=${IMAGE_BASE}/sriov-network-metrics-exporter:${SRIOV_METRICS_EXPORTER_VERSION}" \
-    --set "images.metricsExporterKubeRbacProxy=${IMAGE_BASE}/kube-rbac-proxy:${SRIOV_KUBE_RBAC_PROXY_VERSION}" \
+    -f "${VALUES_FILE}" \
     --wait --timeout 300s \
     || { err "helm 安装 ${REL} 失败/超时(检查镜像推送与 chart values)"; exit 1; }
 SSH "${K}" -n "${NS}" rollout status deploy/"${REL}" --timeout=5m >/dev/null 2>&1 \
