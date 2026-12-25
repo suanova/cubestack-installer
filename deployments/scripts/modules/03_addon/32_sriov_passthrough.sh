@@ -289,6 +289,9 @@ sriovOperatorConfig:
   deploy: true
   disableDrain: ${_DISABLE_DRAIN}
   configurationMode: "${_CONFIG_MODE}"
+  # kubespray 节点无 node-role.kubernetes.io/worker label; 用 os=linux 让 config-daemon 在所有 Linux 节点调度
+  configDaemonNodeSelector:
+    kubernetes.io/os: "linux"
 images:
   operator: "${IMAGE_BASE}/sriov-network-operator:${SRIOV_VERSION}"
   sriovConfigDaemon: "${IMAGE_BASE}/sriov-network-operator-config-daemon:${SRIOV_VERSION}"

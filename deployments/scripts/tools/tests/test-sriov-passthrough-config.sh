@@ -74,6 +74,8 @@ chk_contains "临时解压 chart" 'tar -xzf "${CHART_TGZ}" -C "${_WORK}"' "$(cat
 chk_contains "CRD 预应用(SSA)" 'apply --server-side --force-conflicts -f -' "$(cat "${MOD}")"
 chk_contains "resourcePrefix 下发" 'resourcePrefix: "${RES_PREFIX}"' "$(cat "${MOD}")"
 chk_contains "SriovOperatorConfig 部署" '  deploy: true' "$(cat "${MOD}")"
+chk_contains "config-daemon 节点选择器" 'configDaemonNodeSelector:' "$(cat "${MOD}")"
+chk_contains "config-daemon 选全 Linux 节点" 'kubernetes.io/os: "linux"' "$(cat "${MOD}")"
 chk_contains "policy deviceType vfio-pci" '"deviceType": devtype' "$(cat "${MOD}")"
 chk_contains "policy isRdma" '"isRdma": isrdma == "true"' "$(cat "${MOD}")"
 chk_contains "policy pfNames/rootDevices" 'pfNames' "$(cat "${MOD}")"

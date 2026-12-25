@@ -13,7 +13,8 @@
 1. 从 `offline-files/sriov/` 把 SR-IOV v1.7.0 镜像 tar 推到集群内置 registry 的 `sriov/` 命名空间；
 2. `helm upgrade --install sriov-network-operator`（**恒用仓库内 vendored 原版 chart tgz**：
    `deployments/cubestack-addon/sriov/sriov-network-operator-chart-1.7.0.tgz`；脚本临时解压
-   `crds/` 预应用并生成临时 `values.yaml`，仓库不保留解压后的 YAML）；
+   `crds/` 预应用并生成临时 `values.yaml`，仓库不保留解压后的 YAML；`configDaemonNodeSelector`
+   设为 `kubernetes.io/os=linux`，因为 kubespray 节点没有 `node-role.kubernetes.io/worker` label）；
 3. 按直通节点逐台创建 `SriovNetworkNodePolicy`（`deviceType: vfio-pci`、`linkType: eth`、
    `isRdma: false`、`nicSelector.pfNames`/`nicSelector.rootDevices`、`numVfs`），等 `SriovNetworkNodeState.syncStatus=Succeeded`；
 4. 等节点 `allocatable[<resourcePrefix>/<resourceName>] > 0`（默认 `metax-tech.com/vfio-gpu`）；
