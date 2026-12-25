@@ -753,7 +753,9 @@ except Exception: pass' || true)"
 _SRIOV_PT=0
 case "${SRIOV_PASSTHROUGH_ENABLED:-false}" in true|True|1|yes|on) _SRIOV_PT=1 ;; esac
 _METAX_VIRT_DRIVER=""
-_METAX_SRIOV_VALUES="${WORK_DIR}/sriov-passthrough-values.yaml"
+# 必须写到临时目录: WORK_DIR 在 METAX_PKG_DIR(=版本树 offline-files/metax-gpu)内,
+# 写入会被离线完整性门禁判成 extra_file(sealed release 树只读语义)。
+_METAX_SRIOV_VALUES="$(mktemp "${TMPDIR:-/tmp}/metax-sriov-values.XXXXXX")"
 if [ "${_SRIOV_PT}" = "1" ]; then
     _METAX_VIRT_DRIVER="${METAX_VIRT_DRIVER:-vfio-pci}"
     _vfio_nodes="${METAX_VFIO_NODES:-${SRIOV_POLICY_NODES:-${VM_HOSTS:-}}}"
@@ -794,6 +796,7 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     -f "${_METAX_SRIOV_VALUES}" \
     --wait --timeout 300s \
     || warn "  helm 安装/等待超时(检查 --set 与 chart; 资源可能已创建, 继续等待 DS)..."
+rm -f "${_METAX_SRIOV_VALUES}"
 
 # ---------------- 5. 等待就绪 + 验证 ----------------
 # 有 GPU 节点: 保持原有完整等待(全部 DS Ready + 解除 master + 打标 + allocatable 验证)
