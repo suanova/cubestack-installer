@@ -337,25 +337,27 @@ done <<< "${_pols}"
 for _n in "${NODE_NAMES[@]}"; do
     _pol="$(vm_host_nncp_name "${_n}" "${SRIOV_POLICY_NAME:-metax-vfio-passthrough}")"
     vm_nncp_name_valid "${_pol}" || { err "policy 名非法: ${_pol}"; exit 1; }
-    python3 - "${_n}" "${_pol}" "${RES_PREFIX}" "${RES_NAME}" "${SRIOV_NUM_VFS:-8}" \
+    python3 - "${_n}" "${_pol}" "${RES_NAME}" "${SRIOV_NUM_VFS:-8}" \
         "${SRIOV_DEVICE_TYPE:-vfio-pci}" "${SRIOV_LINK_TYPE:-eth}" "${SRIOV_IS_RDMA:-false}" \
         "${PF_NAMES[*]:-}" "${ROOT_DEVS[*]:-}" "${NS}" <<'PY' \
         | SSH "${K}" apply -f - >/dev/null
 import json, sys
-node, name, prefix, res, numvfs, devtype, linktype, isrdma, pfs, roots, ns = sys.argv[1:12]
+node, name, res, numvfs, devtype, linktype, isrdma, pfs, roots, ns = sys.argv[1:11]
 spec = {
     "resourceName": res,
-    "resourcePrefix": prefix,
     "deviceType": devtype,
     "linkType": linktype,
     "isRdma": isrdma == "true",
     "numVfs": int(numvfs),
     "nodeSelector": {"kubernetes.io/hostname": node},
 }
+nic = {}
 if pfs.strip():
-    spec["pfNames"] = pfs.split()
+    nic["pfNames"] = pfs.split()
 if roots.strip():
-    spec["rootDevices"] = roots.split()
+    nic["rootDevices"] = roots.split()
+if nic:
+    spec["nicSelector"] = nic
 print(json.dumps({
     "apiVersion": "sriovnetwork.openshift.io/v1",
     "kind": "SriovNetworkNodePolicy",

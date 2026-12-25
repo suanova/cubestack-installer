@@ -100,15 +100,16 @@ for _n in "${NODE_NAMES[@]}"; do
     printf '%s' "${_pjson}" | python3 -c '
 import json,sys
 d=json.load(sys.stdin); s=d.get("spec",{}); node=sys.argv[1]
-exp={"resourceName":sys.argv[2],"resourcePrefix":sys.argv[3],"deviceType":"vfio-pci",
-     "linkType":sys.argv[4],"isRdma":sys.argv[5]=="true","numVfs":int(sys.argv[6])}
+exp={"resourceName":sys.argv[2],"deviceType":"vfio-pci",
+     "linkType":sys.argv[3],"isRdma":sys.argv[4]=="true","numVfs":int(sys.argv[5])}
 bad=[]
 for k,v in exp.items():
     if s.get(k)!=v: bad.append(f"{k}={s.get(k)!r}(期望 {v!r})")
 if (s.get("nodeSelector") or {}).get("kubernetes.io/hostname")!=node: bad.append("nodeSelector.kubernetes.io/hostname 不匹配")
-if not s.get("pfNames") and not s.get("rootDevices"): bad.append("pfNames/rootDevices 均为空")
+nic = s.get("nicSelector") or {}
+if not nic.get("pfNames") and not nic.get("rootDevices"): bad.append("nicSelector.pfNames/rootDevices 均为空")
 if bad: print("; ".join(bad)); sys.exit(1)
-' "${_n}" "${RES_NAME}" "${RES_PREFIX}" "${SRIOV_LINK_TYPE:-eth}" "${SRIOV_IS_RDMA:-false}" "${SRIOV_NUM_VFS:-8}" \
+' "${_n}" "${RES_NAME}" "${SRIOV_LINK_TYPE:-eth}" "${SRIOV_IS_RDMA:-false}" "${SRIOV_NUM_VFS:-8}" \
         || { err "${_n}: policy ${_pol} 字段不符合配置"; exit 1; }
     _state="$(SSH "${K}" -n "${NS}" get sriovnetworknodestate "${_n}" -o json 2>/dev/null \
         | python3 -c 'import sys,json;print(json.load(sys.stdin).get("status",{}).get("syncStatus",""))' 2>/dev/null || true)"

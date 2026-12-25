@@ -15,7 +15,7 @@
    `deployments/cubestack-addon/sriov/sriov-network-operator-chart-1.7.0.tgz`；脚本临时解压
    `crds/` 预应用并生成临时 `values.yaml`，仓库不保留解压后的 YAML）；
 3. 按直通节点逐台创建 `SriovNetworkNodePolicy`（`deviceType: vfio-pci`、`linkType: eth`、
-   `isRdma: false`、`pfNames`/`rootDevices`、`numVfs`），等 `SriovNetworkNodeState.syncStatus=Succeeded`；
+   `isRdma: false`、`nicSelector.pfNames`/`nicSelector.rootDevices`、`numVfs`），等 `SriovNetworkNodeState.syncStatus=Succeeded`；
 4. 等节点 `allocatable[<resourcePrefix>/<resourceName>] > 0`（默认 `metax-tech.com/vfio-gpu`）；
 5. patch MetaX `ClusterOperator`：`spec.vendor.virtDriver=vfio-pci` +
    `spec.driver.cmInit.vfio.vfio`（生成 `metax-vfio-config` ConfigMap）；
@@ -171,7 +171,7 @@ OS 配置（不在范围）。
 | 症状 | 检查 |
 | --- | --- |
 | policy 一直不同步 | `kubectl -n sriov-network-operator get sriovnetworknodepolicy, sriovnetworknodestate -o yaml`；`kubectl -n sriov-network-operator logs ds/sriov-network-config-daemon` |
-| `allocatable` 无资源 | `kubectl -n sriov-network-operator get ds,pods`；确认 `pfNames`/`rootDevices` 与 `numVfs`；确认 device plugin Ready |
+| `allocatable` 无资源 | `kubectl -n sriov-network-operator get ds,pods`；确认 `nicSelector.pfNames`/`rootDevices` 与 `numVfs`；确认 device plugin Ready |
 | VMI 调度失败 | KubeVirt CR `permittedHostDevices` 与 `HostDevices` feature gate；`virt-launcher` 日志 |
 | MetaX 配置未生效 | `kubectl -n metax-operator get cm metax-vfio-config -o yaml`；ClusterOperator `virtDriver=vfio-pci` |
 | 镜像拉取失败 | registry `sriov/` 命名空间是否有全部 11 个 tag；`offline-files/sriov` tar 是否齐全 |
