@@ -535,6 +535,23 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   METAX_LIST_IMAGES=true bash modules/03_addon/06_metax_gpu.sh   # 打印所需镜像 pull/save 命令
   ```
 
+## 扩容 registry 镜像自愈(ensure-registry-images, 2026-12-23)
+
+> 事故见 `docs/troubleshooting.md` 三.19: registry PVC 做过 SC 迁移(删旧重建)后镜像丢失,
+> REPEAT:0 模块不会重推 → 新节点 join 后拉内置 registry 报 `not found` → ImagePullBackOff。
+
+- 工具 `deployments/scripts/tools/k8s/ensure-registry-images.sh`: 扫描集群 workload
+  (Deployment/DaemonSet/StatefulSet/CronJob/Job)引用的内置 registry 镜像, 用 `/v2/` API 区分
+  "确认缺失" 与 "无法确认"(401/5xx/传输/解析异常: 只告警不补推并返回 1); 确认缺失则从
+  `OFFLINE_FILES_ROOT` 离线 tar 按 RepoTag/文件名约定匹配源 tar → `skopeo copy` 补推到
+  `${REGISTRY_DIRECT}/<repo>:<tag>`; 推前复查避免覆盖已有 tag; digest 引用推隔离恢复 tag
+  `cubestack-recovery-<algo>-<hex>`(不改 workload tag)后校验 digest; 匹配不到只告警
+  (版本不一致的 tar 绝不冒充); 支持 `--dry-run`。
+- `07_k8s_scale.sh` 在 kubespray 扩容前(`[2.5/3]`)自动调用: 整体超时
+  `timeout -k 10 ${REGISTRY_SELFHEAL_TIMEOUT:-600}`(终止含 skopeo 的子进程组);
+  推送失败/超时/registry 不可达/无法确认只告警不阻断。
+- 回归: `bash deployments/scripts/tools/tests/test-registry-image-selfheal.sh`(已挂 check-modules ⑮)。
+
 ## NVIDIA GPU Operator 部署速查(英伟达; 2026-10-14 新增)
 
 > 完整文档 `docs/nvidia-gpu-operator.md`; 设计记录 `docs/superpowers/specs/2026-10-14-nvidia-gpu-operator-design.md`。
@@ -596,7 +613,10 @@ sudo ./deployments/scripts/deploy-cluster.sh --list-steps           # 查看全�
   **只认强证据**(bluestore 签名 / ceph 分区 GUID 或分区名 / `ceph-*` VG·`ceph.*` 标签 / `ceph--` dm 名),
   判定实现在同目录 `ceph-disk-classify.py`(纯函数, 可离线单测) —— 改判定口径只改这一处。
   ⚠ 有 LVM 签名但认不出归属时判 `inuse`(**宁可不擦**); `nbd*` 恒 `inuse`(可能是 rbd-nbd 映射, 擦它会写穿 RBD 卷)。
-  清理走 `tools/k8s/ceph-cleanup.sh --list`(只读计划)/`--wipe-disks`/`--all`, 显式 `--wipe-node` 默认拒清 `inuse`/`mixed` 盘。
+  清理走 `tools/k8s/ceph-cleanup.sh --list`(只读计划)/`--wipe-disks`/`--all`, 显式 `--wipe-node` 拒清 `inuse`/`mixed`/未知盘。
+  ⚠ 2026-12-18 起护栏**不可被 `--force` 越过**; 显式 `CEPH_DATA_DISKS` 同样经 `ceph_installable_check --probe`
+  分类校验, 任意指定盘在用/混合/缺失 → 条件不足回退 local-path; 回退/启用 local-path 时
+  `localpath_check_root_disk` 检查根盘 >= `LOCAL_PATH_MIN_ROOT_DISK_GB`(默认 200GiB), 不足红底告警(不阻断)。
   部署前**红底按四类分组 + 判定证据列出节点与盘, 询问 yes/no(CEPH_CONFIRM_SLEEP=0 可跳过)** double-check。
 - **镜像同步**: `tools/images/ceph-sync-images.sh`(复制 tar 到全部节点 + `ctr -n k8s.io images import --no-unpack`)。
 - **清理恢复状态**: 停机方(ceph-cleanup.sh ⓪ / 05_k8s_registry 卸载分支)在 scale 0 前给对象打注解 `cubestack.io/pre-stop-replicas=原副本数`(stop_mark_replicas, 仅首次不覆盖); 恢复方(02_ceph.sh 7.9 成功路径 + deploy-cluster.sh 异常退出 EXIT 钩子, 共用 stop_restore_known_consumers)**只恢复带注解的对象**并清除注解, 无注解=从未停机一律不动。⚠ registry 是 kubespray 建的**裸 ReplicaSet**(`rs/registry`, 非 Deployment), operator 是 Deployment。

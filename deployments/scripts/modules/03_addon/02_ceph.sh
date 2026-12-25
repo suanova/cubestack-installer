@@ -214,7 +214,8 @@ case "${CEPH_POOL_MIN_SIZE}" in ''|*[!0-9]*) err "CEPH_POOL_MIN_SIZE 必须是�
 [ "${CEPH_POOL_MIN_SIZE}" -ge 1 ] || { err "CEPH_POOL_MIN_SIZE 必须 >=1(当前 ${CEPH_POOL_MIN_SIZE})"; exit 1; }
 [ "${CEPH_POOL_MIN_SIZE}" -le "${CEPH_POOL_REPLICAS}" ] || {
     err "CEPH_POOL_MIN_SIZE(${CEPH_POOL_MIN_SIZE}) 不能大于 CEPH_POOL_REPLICAS(${CEPH_POOL_REPLICAS})"; exit 1; }
-CEPH_NODE_MIN_FREE_GB="${CEPH_NODE_MIN_FREE_GB:-20}"          # 存储节点根盘最小可用空间(GiB); 低于此值/有 DiskPressure 时预检失败
+CEPH_MON_DATA_AVAIL_WARN="${CEPH_MON_DATA_AVAIL_WARN:-}"      # Ceph mon root 可用率告警阈值(%); 空=auto: single 20 / multi 30(Ceph 默认)
+CEPH_NODE_MIN_FREE_PCT="${CEPH_NODE_MIN_FREE_PCT:-}"          # 存储节点根盘可用率预检阈值(%); 唯一根盘阈值口径; 空=auto: 有效 mon_data_avail_warn + 5
 CEPH_CLEAN_STALE_LOCAL_PATH="${CEPH_CLEAN_STALE_LOCAL_PATH:-true}"  # true(默认)=预检时清理当前集群未引用且未挂载的 /opt/local-path-provisioner/pvc-*(旧集群残留); false=只告警并失败
 CEPH_TOOLBOX_WAIT_SECONDS="${CEPH_TOOLBOX_WAIT_SECONDS:-300}" # toolbox ceph CLI 可用等待上限(秒)
 CEPH_OSD_MEMORY_TARGET="${CEPH_OSD_MEMORY_TARGET:-12}"
@@ -228,6 +229,10 @@ CEPH_PRE_CLEANUP_EXISTING="${CEPH_PRE_CLEANUP_EXISTING:-true}"   # 覆盖安装:
 _CEPH_PRE_CLEANUP=0
 [ "${CEPH_PRE_CLEANUP_EXISTING}" = "true" ] && _CEPH_PRE_CLEANUP=1
 TOOLS_K8S="${SCRIPT_DIR}/tools/k8s"
+
+# 有效阈值: mon_data_avail_warn(single 默认 20 / multi 30 / 显式覆盖) 与预检可用率阈值(+5 余量)
+_CEPH_MON_AVAIL_WARN_EFF="$(ceph_mon_data_avail_warn_effective "${CEPH_MON_DATA_AVAIL_WARN:-}" "${CEPH_TOPOLOGY_EFFECTIVE:-multi}")" || exit 1
+_CEPH_NODE_MIN_FREE_PCT_EFF="$(ceph_node_min_free_pct_effective "${CEPH_NODE_MIN_FREE_PCT:-}" "${_CEPH_MON_AVAIL_WARN_EFF}")" || exit 1
 
 # 1) 候选 ceph 节点(hostname 列表) —— 选择规则统一在 lib-common 的 ceph_storage_hosts():
 #    CEPH_NODES 显式 > CEPH_NODE_ROLE(默认 master, 即默认只装在 master 节点)
@@ -454,12 +459,12 @@ unset _DISK_NODES _NO_DISK_NODES _hn _OSD_TOTAL _nd _auto_topo _auto_cap
 #   · Rook 日志 "skipping creation of OSDs on nodes [master03]: placement settings do not match"
 #     → master03 没有 OSD → 2 OSD < osd_pool_default_size=3 → HEALTH_WARN(TOO_FEW_OSDS)。
 # 旧脚本只等 900s HEALTH_OK, 必然超时/误判。这里在部署前明确检查并给出可执行处置。
-_ceph_node_free_gb() {   # <ip> <user> → 根文件系统可用 GiB(一位小数); 2=无法读取
-    local _mb _rc=0
-    _mb="$(node_ssh "$1" "$2" "df -Pm / | tail -1 | tr -s ' ' | cut -d' ' -f4" 2>/dev/null)" || _rc=$?
+_ceph_node_root_avail() {   # <ip> <user> → 根文件系统可用 "GiB 百分比"(各一位小数); 2=无法读取
+    local _raw _total_mb _avail_mb _rc=0
+    _raw="$(node_ssh "$1" "$2" "df -Pm / | tail -1 | tr -s ' ' | cut -d' ' -f2,4" 2>/dev/null)" || _rc=$?
     [ "${_rc}" -eq 0 ] || return 2
-    case "${_mb}" in ''|*[!0-9]*) return 2 ;; esac
-    awk -v m="${_mb}" 'BEGIN{printf "%.1f", m/1024}'
+    IFS=' ' read -r _total_mb _avail_mb <<< "${_raw}" || true
+    ceph_root_avail_parse "${_total_mb:-}" "${_avail_mb:-}" || return 2
 }
 
 _ceph_node_has_disk_pressure() {   # <hostname> → 0=有 DiskPressure/taint; 1=无; 2=读取/解析失败
@@ -503,12 +508,18 @@ _ceph_stale_local_path_is_current() {   # <pvc-uid_ns_name basename> → 0=当�
 }
 
 _ceph_storage_node_preflight() {
-    local _hn _ip _user _free _min_gb _clean _pf_fail=0 _raw _sz _dir _stale_mb _stale_list
-    local _cur_rc _free_rc _dp_rc
-    _min_gb="${CEPH_NODE_MIN_FREE_GB:-20}"
-    case "${_min_gb}" in ''|*[!0-9]*) _min_gb=20 ;; esac
+    local _hn _ip _user _free _clean _pf_fail=0 _raw _sz _dir _stale_mb _stale_list
+    local _cur_rc _free_rc _dp_rc _root_info _avail_pct _mon_warn _min_pct
+    _mon_warn="${_CEPH_MON_AVAIL_WARN_EFF:-}"
+    if [ -z "${_mon_warn}" ]; then
+        _mon_warn="$(ceph_mon_data_avail_warn_effective "${CEPH_MON_DATA_AVAIL_WARN:-}" "${CEPH_TOPOLOGY_EFFECTIVE:-multi}")" || exit 1
+    fi
+    _min_pct="${_CEPH_NODE_MIN_FREE_PCT_EFF:-}"
+    if [ -z "${_min_pct}" ]; then
+        _min_pct="$(ceph_node_min_free_pct_effective "${CEPH_NODE_MIN_FREE_PCT:-}" "${_mon_warn}")" || exit 1
+    fi
     _clean="${CEPH_CLEAN_STALE_LOCAL_PATH:-true}"
-    say "[1.5/8] 存储节点预检: 根盘空间 / DiskPressure / 陈旧 local-path 数据 ..."
+    say "[1.5/8] 存储节点预检: 根盘可用率(阈值 ${_min_pct}%, mon_data_avail_warn=${_mon_warn}%) / DiskPressure / 陈旧 local-path 数据 ..."
     for _hn in "${CEPH_NODE_HOSTS[@]}"; do
         _ip=""
         _user="${SSH_USER:-ubuntu}"
@@ -523,14 +534,17 @@ _ceph_storage_node_preflight() {
             _pf_fail=1
             continue
         fi
+        _root_info=""
         _free=""
+        _avail_pct=""
         _free_rc=0
-        _free="$(_ceph_node_free_gb "${_ip}" "${_user}")" || _free_rc=$?
+        _root_info="$(_ceph_node_root_avail "${_ip}" "${_user}")" || _free_rc=$?
         if [ "${_free_rc}" -ne 0 ]; then
-            err "  ${_hn}: 无法读取根盘可用空间(df 失败/SSH 异常), 不能确认空间充足"
+            err "  ${_hn}: 无法读取根盘可用空间/可用率(df 失败/SSH 异常), 不能确认空间充足"
             _pf_fail=1
             continue
         fi
+        read -r _free _avail_pct <<< "${_root_info}"
         _stale_mb=0
         _stale_list=""
         # du -sm 输出 "MB<TAB>path"; 只处理上个集群残留(当前集群无同 UID PVC)
@@ -573,12 +587,13 @@ _ceph_storage_node_preflight() {
                         || warn "    ${_hn}: 删除失败 ${_dir}(可能被进程占用; 重启节点后重试)"
                 done <<< "${_raw}"
                 _free_rc=0
-                _free="$(_ceph_node_free_gb "${_ip}" "${_user}")" || _free_rc=$?
+                _root_info="$(_ceph_node_root_avail "${_ip}" "${_user}")" || _free_rc=$?
                 if [ "${_free_rc}" -ne 0 ]; then
-                    err "  ${_hn}: 清理后无法读取根盘可用空间(df 失败/SSH 异常)"
+                    err "  ${_hn}: 清理后无法读取根盘可用空间/可用率(df 失败/SSH 异常)"
                     _pf_fail=1
                     continue
                 fi
+                read -r _free _avail_pct <<< "${_root_info}"
             else
                 err "  ${_hn}: 根盘有 ${_stale_mb}MB 陈旧 local-path 数据(上个集群残留): ${_stale_list}"
                 err "        当前集群没有同 UID 的 PVC; 它会占用根盘并触发 kubelet DiskPressure → mon 被驱逐、OSD 被跳过"
@@ -611,16 +626,17 @@ _ceph_storage_node_preflight() {
             err "  ${_hn}: 仍有 DiskPressure taint(node.kubernetes.io/disk-pressure)"
             err "        处理: 释放根盘空间后重跑; 排查: ssh <node> 'df -h /; sudo du -sh /opt/local-path-provisioner /var/lib/containerd /var/log'"
             _pf_fail=1
-        elif [ -n "${_free}" ] && awk -v f="${_free}" -v m="${_min_gb}" 'BEGIN{exit !(f < m)}'; then
-            err "  ${_hn}: 根盘可用 ${_free}GiB < 阈值 ${_min_gb}GiB(CEPH_NODE_MIN_FREE_GB)"
-            err "        处理: 清理陈旧 local-path / containerd / 日志, 或扩大磁盘; 释放后重跑"
+        elif [ -n "${_avail_pct}" ] && awk -v p="${_avail_pct}" -v m="${_min_pct}" 'BEGIN{exit !(p < m)}'; then
+            err "  ${_hn}: 根盘可用率 ${_avail_pct}% < 阈值 ${_min_pct}%(有效 mon_data_avail_warn=${_mon_warn}% + 5% 安全余量; CEPH_NODE_MIN_FREE_PCT 可显式覆盖)"
+            err "        当前根盘可用 ${_free}GiB; 低于阈值时 mon 会报 MON_DISK_LOW(HEALTH_WARN), 导致 [7/8] 等待 HEALTH_OK 空等 900s"
+            err "        处理: 释放根盘空间(旧离线包/临时文件/日志)或扩大磁盘; 或显式设置 CEPH_MON_DATA_AVAIL_WARN(如 20)后重跑"
             _pf_fail=1
         else
-            ok "  ${_hn}: 根盘可用 ${_free:-?}GiB, 无 DiskPressure"
+            ok "  ${_hn}: 根盘可用 ${_free:-?}GiB(${_avail_pct:-?}%), 无 DiskPressure"
         fi
     done
     if [ "${_pf_fail}" = "1" ]; then
-        err "Ceph 部署前预检失败: 存储节点磁盘压力/空间不足; 不进入 Ceph 部署(避免 mon 被驱逐/OSD 被跳过/HEALTH_WARN 白等)"
+        err "Ceph 部署前预检失败: 存储节点磁盘压力/空间/可用率不足; 不进入 Ceph 部署(避免 mon 被驱逐/OSD 被跳过/MON_DISK_LOW 空等 900s)"
         exit 1
     fi
     ok "存储节点预检通过"
@@ -1354,6 +1370,7 @@ else
     echo "  cephConfig:"
     echo "    global:"
     echo "      mon_clock_drift_allowed: \"1.5\""
+    echo "      mon_data_avail_warn: \"${_CEPH_MON_AVAIL_WARN_EFF}\""
     echo "      osd_pool_default_size: \"${CEPH_POOL_REPLICAS}\""
     echo "      osd_pool_default_min_size: \"${CEPH_POOL_MIN_SIZE}\""
     if [ "${CEPH_TOPOLOGY_EFFECTIVE:-}" = "single" ]; then
@@ -1567,7 +1584,7 @@ rm -f "${LOCAL_CR}"
             #   (toolbox 是否可用由 [6/8] 的重启+闸门保证 —— 2026-09-24 起不再假设"Ready 就等于
             #    ceph CLI 能跑通", 旧 keyring 场景下这个假设是错的。)
             if [ "${_CEPH_TUNED:-0}" = "0" ]; then
-                say "  预调优: mon clock skew 阈值 → 1.5s(在等待前设置, 避免 clock skew 卡 900s)..."
+                say "  预调优: mon clock skew 阈值 → 1.5s, mon_data_avail_warn → ${_CEPH_MON_AVAIL_WARN_EFF}%(在等待前设置, 避免卡 900s)..."
                 SSH "${K} -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- \
                     timeout 15 ceph config set mon mon_clock_drift_allowed 1.5 >/dev/null 2>&1" || true
                 SSH "${K} -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- \
@@ -1584,6 +1601,13 @@ rm -f "${LOCAL_CR}"
                         timeout 15 ceph config set global osd_pool_default_min_size ${CEPH_POOL_MIN_SIZE} >/dev/null 2>&1"; then
                         _pool_tuned=1
                     fi
+                fi
+                # mon 根盘可用率告警阈值: 单节点默认 20 / 多节点 30(Ceph 默认) / 显式 CEPH_MON_DATA_AVAIL_WARN;
+                # 与预检同口径。失败同样不置 _CEPH_TUNED, 下一轮重试(避免阈值未下发, 根盘 ~30% 时白等 900s)。
+                if [ "${_pool_tuned}" = "1" ]; then
+                    SSH "${K} -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- \
+                        timeout 15 ceph config set global mon_data_avail_warn "${_CEPH_MON_AVAIL_WARN_EFF}" >/dev/null 2>&1" \
+                        || _pool_tuned=0
                 fi
                 if [ "${_pool_tuned}" = "1" ]; then
                     _ceph_apply_single_node_pg_limit || _pool_tuned=0
@@ -1698,7 +1722,14 @@ for p in d.get("items", []):
                 _mon="$(printf '%s\n' "${_CEPH_SUM}" | grep -E '^\s+mon:' | sed 's/^\s*//' || true)"
                 _osd="$(printf '%s\n' "${_CEPH_SUM}" | grep -E '^\s+osd:' | sed 's/^\s*//' || true)"
                 _pgs="$(printf '%s\n' "${_CEPH_SUM}" | grep -E '^\s+pgs:' | sed 's/^\s*//' || true)"
-                say "  [${i}/90] phase=${_ph} health=${_hl:-unknown}; ${_mon:-mon:?} ${_osd:-osd:?} ${_pgs:-pgs:?}(继续等待)"
+                _warn_summary=""
+                if [ "${_hl}" = "HEALTH_WARN" ]; then
+                    _hd_warn="$( (SSH "${K}" -n "${CEPH_NAMESPACE}" exec deploy/rook-ceph-tools -- \
+                        timeout 15 ceph health detail 2>/dev/null) || true )"
+                    _warn_summary="$(printf '%s\n' "${_hd_warn}" \
+                        | grep -E '^\[(WRN|ERR)\]' | head -1 | sed -E 's/^\[(WRN|ERR)\] //' || true)"
+                fi
+                say "  [${i}/90] phase=${_ph} health=${_hl:-unknown}; ${_mon:-mon:?} ${_osd:-osd:?} ${_pgs:-pgs:?}${_warn_summary:+; 告警: ${_warn_summary}}(继续等待)"
                 # ★ 2026-10-14 自愈(实机 0-OSD 事故): phase=Ready 但 OSD 恒为 0 —— osd-prepare
                 #   是**一次性 Job**, 盘点被跳过(如 ceph-volume inventory 因 nbd 残留崩溃)时它
                 #   已 Completed, 单纯等待永远不会出现 OSD。此处**一次性**重触发: 删除已完成的
@@ -1765,7 +1796,22 @@ for p in d.get("items", []):
                 err "        ⑤ 重跑 --steps ceph"
                 exit 1
             fi
-            warn "  Ceph 集群 Ready 但未 HEALTH_OK(ceph -s 见健康告警, 多数场景可继续)"
+            _hd_now="$( (SSH "${K}" -n "${CEPH_NAMESPACE}" exec deploy/rook-ceph-tools -- \
+                timeout 15 ceph health detail 2>/dev/null) || true )"
+            _warn_now="$(printf '%s\n' "${_hd_now}" | grep -E '^\[(WRN|ERR)\]' | head -5 || true)"
+            if [ -n "${_warn_now}" ]; then
+                warn "  Ceph 集群 Ready 但未 HEALTH_OK; 当前告警:"
+                while IFS= read -r _wl; do warn "    ${_wl}"; done <<< "${_warn_now}"
+            else
+                warn "  Ceph 集群 Ready 但未 HEALTH_OK(未取到 ceph health detail; ceph -s 见健康告警, 多数场景可继续)"
+            fi
+            warn "  查看完整告警: kubectl -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- timeout 15 ceph health detail"
+            if printf '%s' "${_hd_now}" | grep -q 'MON_DISK_LOW'; then
+                warn "  MON_DISK_LOW(根盘可用率低)处置: 释放根盘空间, 或放宽阈值: kubectl -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- timeout 15 ceph config set global mon_data_avail_warn 20(可按需调整 CEPH_MON_DATA_AVAIL_WARN)"
+            else
+                warn "  处置: 按上述告警处理后再执行; 多数场景可继续, 部署后可复查 ceph -s"
+            fi
+            unset _hd_now _warn_now _wl 2>/dev/null || true
         else
             err "  Ceph 集群 900s 内未 Ready(phase=${_ph_now:-未知}); 查看: kubectl -n ${CEPH_NAMESPACE} get cephcluster,pods / ceph -s; 常见: 磁盘未清理/内存不足/镜像未同步"
             exit 1
@@ -1828,6 +1874,11 @@ for p in d.get("items", []):
         fi
         if [ "${_pool_tuned}" = "1" ]; then
             _ceph_apply_single_node_pg_limit || _pool_tuned=0
+        fi
+        if [ "${_pool_tuned}" = "1" ]; then
+            SSH "${K}" -n ${CEPH_NAMESPACE} exec deploy/rook-ceph-tools -- \
+                timeout 15 ceph config set global mon_data_avail_warn "${_CEPH_MON_AVAIL_WARN_EFF}" >/dev/null 2>&1 \
+                || _pool_tuned=0
         fi
         if [ "${_pool_tuned}" = "1" ] && [ "${CEPH_EFF_FAILURE_DOMAIN:-host}" = "osd" ]; then
             _ceph_ensure_osd_crush_default || _pool_tuned=0
