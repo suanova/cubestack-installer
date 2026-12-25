@@ -767,6 +767,7 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-extra-modules-dirs.sh test-platform-modules-adapter.sh \
            test-vm-support-config.sh test-vm-nmstate.sh \
            test-vm-host-nncp.sh test-vm-host-preflight.sh \
+           test-sriov-passthrough-config.sh \
            test-registry-image-selfheal.sh; do
     _tp="${REPO_ROOT}/deployments/scripts/tools/tests/${_t}"
     if [ ! -f "${_tp}" ]; then

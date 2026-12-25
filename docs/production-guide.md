@@ -799,7 +799,7 @@ rdma-shared-dp-ds 8         8         8       8            8
 | 5 | **占位模式不会随"装上真卡"自动更新** | ConfigMap 已下发就不会重建:必须 `--steps rdma_shared_dev_plugin --fresh` |
 | 6 | `RDMA_ACTIVE_ONLY=true` 会过滤 DOWN/DISABLED 的卡 | "卡在但没资源"先看链路状态,别先怀疑插件 |
 | 7 | 装了卡但**驱动没起** | 容器内 `ibv_devices` 无输出 → 查宿主机 MLNX_OFED / `lsmod \| grep mlx5_ib` |
-| 8 | 本插件是 **PF 共享** | 需要 SR-IOV 独占 VF 的场景要换 `sriov-network-device-plugin`(不在本平台范围内) |
+| 8 | 本插件是 **PF 共享** | 需要 SR-IOV 独占 VF 的场景应改用 SR-IOV 直通功能(`SRIOV_PASSTHROUGH_ENABLED`，见 `docs/sriov-metax-passthrough.md`)，不要与本插件对同一 PF 同时切 VF |
 
 > 深挖:`deployments/cubestack-addon/rdma/CUBESTACK.md`(逐项设计说明)、`docs/troubleshooting.md` §8/§9(实测事故)、`docs/netshoot.md`(诊断 pod)。
 

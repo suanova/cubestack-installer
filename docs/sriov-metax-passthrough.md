@@ -1,0 +1,178 @@
+# SR-IOV 可选直通 + MetaX GPU vfio-passthrough
+
+> 对应 installer 的 `SRIOV_PASSTHROUGH_ENABLED`（默认 `false`）。这是一个**单一 install-time opt-in**：
+> 不开时 installer 不安装 SR-IOV Network Operator、不创建 `SriovNetworkNodePolicy`、不改 MetaX /
+> KubeVirt 配置；打开后把 MetaX GPU 以 `metax-tech.com/vfio-gpu` 暴露给 KubeVirt VMI。
+>
+> 节点侧 IOMMU/ACS、`vfio-pci` 内核模块与 guest 内驱动**不在本功能范围**（属于节点 OS 配置）。
+
+## 1. 产物与顺序
+
+模块 `32_sriov_passthrough.sh`（`--steps sriov_passthrough`）按顺序执行：
+
+1. 从 `offline-files/sriov/` 把 SR-IOV v1.7.0 镜像 tar 推到集群内置 registry 的 `sriov/` 命名空间；
+2. `helm upgrade --install sriov-network-operator`（**恒用仓库内 vendored 原版 chart tgz**：
+   `deployments/cubestack-addon/sriov/sriov-network-operator-chart-1.7.0.tgz`；脚本临时解压
+   `crds/` 预应用并生成临时 `values.yaml`，仓库不保留解压后的 YAML；`configDaemonNodeSelector`
+   设为 `kubernetes.io/os=linux`，因为 kubespray 节点没有 `node-role.kubernetes.io/worker` label）；
+3. 按直通节点逐台创建 `SriovNetworkNodePolicy`（`deviceType: vfio-pci`、`linkType: eth`、
+   `isRdma: false`、`nicSelector.pfNames`/`nicSelector.rootDevices`、`numVfs`），等 `SriovNetworkNodeState.syncStatus=Succeeded`；
+4. 等节点 `allocatable[<resourcePrefix>/<resourceName>] > 0`（默认 `metax-tech.com/vfio-gpu`）；
+5. patch MetaX `ClusterOperator`：`spec.vendor.virtDriver=vfio-pci` +
+   `spec.driver.cmInit.vfio.vfio`（生成 `metax-vfio-config` ConfigMap）；
+6. patch KubeVirt `permittedHostDevices.pciHostDevices`：资源
+   `<resourcePrefix>/<resourceName>`、`externalResourceProvider: true`、厂商选择器 `9999:<device>`。
+
+verify 模块 `33_verify_sriov_passthrough.sh`（`--steps verify_sriov_passthrough`）以同一总开关为门禁，
+断言 operator/config-daemon、policy 字段、NodeState、allocatable、MetaX CR/ConfigMap 与 KubeVirt CR；
+IOMMU/`vfio-pci` 只做告警。
+
+## 2. 前置
+
+- `VM_SUPPORT_ENABLED=true`：VM 宿主 label、CNAO linuxBridge、nmstate/NNCP 已就绪
+  （见 `docs/vm-support.md`）。
+- `METAX_GPU_ENABLED=true`：MetaX GPU Operator 已安装（`metax-tech.com/gpu`）。
+- 节点 OS（由 OS 团队/手动包负责）：BIOS/内核开启 IOMMU、`vfio-pci` 可用、GPU 的 PF 未被
+  宿主驱动/其他插件独占；无 libvirt/qemu 包。
+- KubeVirt（由 `cubestack-operator` 安装）建议先就绪；未安装时本模块会跳过 KubeVirt patch 并告警，
+  KubeVirt 安装后**重跑** `--steps sriov_passthrough` 即可补上。
+
+## 3. 配置
+
+`cluster.conf`：
+
+```bash
+VM_SUPPORT_ENABLED=true
+VM_HOSTS="worker01,worker02"
+METAX_GPU_ENABLED=true
+
+SRIOV_PASSTHROUGH_ENABLED=true
+
+# 直通节点（空=复用 VM_HOSTS；hostname 或 IP）
+# SRIOV_POLICY_NODES="worker01"
+
+# PF 选择：至少一项
+#   · 网卡 PF 用 Linux 网口名（支持 eth0#0-7 写法）
+SRIOV_PF_NAMES="eth0"
+#   · GPU/加速卡无 netdev 时用 PCI BDF
+# SRIOV_ROOT_DEVICES="0000:3b:00.0"
+# SRIOV_NUM_VFS=8
+
+# 资源名（默认 metax-tech.com/vfio-gpu）
+# SRIOV_RESOURCE_PREFIX="metax-tech.com"
+# SRIOV_RESOURCE_NAME="vfio-gpu"
+
+# 单节点/不允许 drain 时
+# SRIOV_DISABLE_DRAIN=true
+
+# MetaX vfio 配置（空 vfio 节点=SRIOV_POLICY_NODES；gpus 为空=由 MetaX 默认处理）
+# METAX_VFIO_NODES="worker01"
+# METAX_VFIO_GPUS=""
+
+# KubeVirt permittedHostDevices：selectors 空=在直通节点用 lspci 自动采集 9999:<device>
+# KUBEVIRT_PCI_VENDOR_SELECTOR="9999:xxxx"
+# KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=true
+```
+
+其余默认值（命名空间、release 名、linkType、configurationMode、超时等）见
+`cluster.defaults.conf` §4.5c。
+
+执行：
+
+```bash
+sudo ./deploy-cluster.sh --steps sriov_passthrough
+sudo ./deploy-cluster.sh --steps verify_sriov_passthrough
+```
+
+`--enable sriov_passthrough` 会把开关持久化为 `SRIOV_PASSTHROUGH_ENABLED=true` 并立即部署。
+
+## 4. 离线镜像
+
+镜像由 `container-image-mirror` 同步到 Harbor `mirrors/`（PR：
+`feat/sriov-network-operator`，合并后 Actions 自动同步；同步完成前离线物化会因 Harbor
+缺 tag 失败，属预期）。清单如下：
+
+| 镜像 | tag |
+| --- | --- |
+| `ghcr.io/k8snetworkplumbingwg/sriov-network-operator` | v1.7.0 |
+| `.../sriov-network-operator-config-daemon` | v1.7.0 |
+| `.../sriov-network-operator-webhook` | v1.7.0 |
+| `.../sriov-cni` | v2.10.0 |
+| `.../ib-sriov-cni` | v1.3.0 |
+| `.../ovs-cni-plugin` | v0.40.0 |
+| `.../rdma-cni` | v1.6.0 |
+| `.../sriov-network-device-plugin` | v3.11.0 |
+| `.../network-resources-injector` | v1.10.0 |
+| `.../sriov-network-metrics-exporter` | v1.2.0 |
+| `quay.io/brancz/kube-rbac-proxy` | v0.23.0 |
+
+`versions/base.yaml` 的 `sriov` 组按 `catalog_id`（`virtualization/*`、`observability/kube-rbac-proxy`）
+钉版本；release 物化后 tar 落在版本树 `offline-files/sriov/`，模块逐镜像 `skopeo copy` 到内置 registry。
+任何缺失会 fail-fast 并点名 tar。
+
+## 5. 验证（含 VMI 冒烟）
+
+`verify_sriov_passthrough` 覆盖到"资源可分配 + MetaX/KubeVirt 配置正确"。完整的 VMI 设备
+分配验证（需要可启动镜像）手工执行：
+
+```yaml
+apiVersion: kubevirt.io/v1
+kind: VirtualMachineInstance
+metadata:
+  name: vfio-gpu-smoke
+spec:
+  domain:
+    devices:
+      hostDevices:
+      - deviceName: metax-tech.com/vfio-gpu
+        name: gpu1
+      disks:
+      - name: containerdisk
+        disk: {bus: virtio}
+  volumes:
+  - name: containerdisk
+    containerDisk:
+      image: <可启动的容器盘镜像>
+```
+
+```bash
+kubectl apply -f vfio-gpu-smoke.yaml
+kubectl get vmi vfio-gpu-smoke -w   # 期望 Running / virt-launcher 拿到 VF
+```
+
+> guest 内 MetaX 驱动不在本功能范围。
+
+## 6. 与非 VM GPU 负载 / RDMA 插件的边界
+
+- 资源 `metax-tech.com/vfio-gpu` 的 VF 是**独占**直通；同一 PF 上仍有 `metax-tech.com/gpu`
+  设备插件时，可分配量取决于 MetaX 驱动/VF 切分。verify 会在 `metax-tech.com/gpu=0` 时告警，
+  升级/回归前请按现场确认。
+- `10_rdma_shared_dev_plugin.sh` 是 **PF 共享**；需要 SR-IOV 独占 VF 的网卡场景应改用本模块的
+  SR-IOV device plugin，而不是 RDMA shared plugin。二者不要对同一 PF 同时切 VF。
+- 直通 VF 的 VM 一般**不可热迁移**。
+
+## 7. 卸载 / 回滚
+
+```bash
+sudo ./deploy-cluster.sh --steps sriov_passthrough   # 先把开关置 false，再按模块卸载
+```
+
+卸载分支（`CUBESTACK_MODULE_ACTION=uninstall`，优雅覆盖反序调用）会：
+
+1. 删除本模块创建的 `SriovNetworkNodePolicy`；
+2. 把 MetaX `ClusterOperator` 的 `virtDriver`/vfio 配置清空；
+3. 从 KubeVirt `permittedHostDevices` 移除本资源条目；
+4. `helm uninstall` 并清理 SR-IOV CRD（带 finalizer 清理）。
+
+节点上的 VF 配置由 config-daemon 删除 policy 时恢复；**不会**回滚节点 IOMMU/vfio-pci 的
+OS 配置（不在范围）。
+
+## 8. 排查
+
+| 症状 | 检查 |
+| --- | --- |
+| policy 一直不同步 | `kubectl -n sriov-network-operator get sriovnetworknodepolicy, sriovnetworknodestate -o yaml`；`kubectl -n sriov-network-operator logs ds/sriov-network-config-daemon` |
+| `allocatable` 无资源 | `kubectl -n sriov-network-operator get ds,pods`；确认 `nicSelector.pfNames`/`rootDevices` 与 `numVfs`；确认 device plugin Ready |
+| VMI 调度失败 | KubeVirt CR `permittedHostDevices` 与 `HostDevices` feature gate；`virt-launcher` 日志 |
+| MetaX 配置未生效 | `kubectl -n metax-operator get cm metax-vfio-config -o yaml`；ClusterOperator `virtDriver=vfio-pci` |
+| 镜像拉取失败 | registry `sriov/` 命名空间是否有全部 11 个 tag；`offline-files/sriov` tar 是否齐全 |

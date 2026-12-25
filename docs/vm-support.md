@@ -2,7 +2,7 @@
 
 > 本文对应 installer 的 `VM_SUPPORT_ENABLED` 功能：CNAO linuxBridge、kubernetes-nmstate、VM 宿主 label 和 NNCP。
 >
-> OS 包(NetworkManager/KVM 模块)由 OS 团队/单独手动包负责；SR-IOV/GPU 直通是单独 PR。详细设计见 `docs/vm-support-prerequisites-plan.md`，KubeVirt 原理见 `docs/kubevirt-architecture-and-deployment.md`。
+> OS 包(NetworkManager/KVM 模块)由 OS 团队/单独手动包负责；SR-IOV/GPU 直通是可选的独立功能(`SRIOV_PASSTHROUGH_ENABLED`，见 `docs/sriov-metax-passthrough.md`)。详细设计见 `docs/vm-support-prerequisites-plan.md`，KubeVirt 原理见 `docs/kubevirt-architecture-and-deployment.md`。
 
 ## 1. 前提
 
@@ -108,7 +108,7 @@ bash deployments/scripts/tools/k8s/vm-host-nncp.sh --cleanup-stale --yes
 - CNAO 与 Multus 只能有一个 owner；本实现使用模型 B(复用 `09_multus.sh`)。
 - per-VM `cnv-bridge` NAD/IPAM 由平台控制器(如 `cubestack-ipam`)创建，installer 不覆盖。
 - 应用 NNCP 是节点主网络迁移：会短暂断网，必须维护窗口 + 一次一台 + 看门狗。
-- GPU/SR-IOV VM 一般不可热迁移；本功能不安装对应 Operator。
+- GPU/SR-IOV VM 一般不可热迁移；本功能本身不安装直通 Operator(可选直通见 `docs/sriov-metax-passthrough.md`)。
 - **NetworkManager 必须真正接管目标网卡**：Ubuntu stock `network-manager` 的
   `/usr/lib/NetworkManager/conf.d/10-globally-managed-devices.conf` 会把全部设备设为
   `unmanaged`；需用 `/etc/NetworkManager/conf.d/` 覆盖为只排除 K8s 接口
