@@ -59,7 +59,8 @@ items=[x for x in (phd.get("pciHostDevices") or []) if x.get("resourceName")!=ta
 print(json.dumps({"spec":{"configuration":{"permittedHostDevices":{"pciHostDevices":items}}}}))
 ' "${RESOURCE}" 2>/dev/null)" || return 0
     [ -n "${_p}" ] || return 0
-    SSH "${K}" -n "${KUBEVIRT_NS}" patch kubevirt kubevirt --type merge -p "${_p}" >/dev/null 2>&1 || true
+    printf '%s' "${_p}" | SSH "${K}" -n "${KUBEVIRT_NS}" patch kubevirt kubevirt --type merge \
+        --patch-file=/dev/stdin >/dev/null 2>&1 || true
 }
 
 # ---------------- 卸载(优雅覆盖; 位于开关检查之前) ----------------
@@ -75,9 +76,9 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
         esac
     done <<< "${_pols}"
     # SR-IOV 卸载前先撤销 MetaX 的 virtDriver, 避免 ClusterOperator 指向不再存在的 vfio 配置。
-    SSH "${K}" -n "${METAX_NS}" patch clusteroperator "${METAX_CO}" --type merge \
-        -p '{"spec":{"vendor":{"virtDriver":""},"driver":{"cmInit":{"vfio":{"vfio":""}}}}}' \
-        >/dev/null 2>&1 || true
+    printf '%s' '{"spec":{"vendor":{"virtDriver":""},"driver":{"cmInit":{"vfio":{"vfio":""}}}}}' \
+        | SSH "${K}" -n "${METAX_NS}" patch clusteroperator "${METAX_CO}" --type merge \
+            --patch-file=/dev/stdin >/dev/null 2>&1 || true
     _uninstall_kubevirt_host_devices || true
     if command -v helm >/dev/null 2>&1 && sync_kubeconfig >/dev/null 2>&1; then
         helm uninstall "${REL}" -n "${NS}" --wait --timeout 180s >/dev/null 2>&1 \
@@ -318,7 +319,7 @@ wait_crd_established "sriovnetworknodepolicies.sriovnetwork.openshift.io" "sriov
 ok "  operator Ready, CRD 就绪"
 
 # ---------------- policy(逐节点) ----------------
-say "[3/5] 创建 SriovNetworkNodePolicy(${RESOURCE}, deviceType=${SRIOV_DEVICE_TYPE}) ..."
+say "[3/5] 创建 SriovNetworkNodePolicy(${RESOURCE}, deviceType=${SRIOV_DEVICE_TYPE:-vfio-pci}) ..."
 # 收敛旧 policy: 同名前缀但已不在本次节点集合中的条目(节点缩容/改名后 --fresh 重跑)。
 _expected=" "
 for _n in "${NODE_NAMES[@]}"; do
@@ -425,7 +426,9 @@ PY
 )"
 SSH "${K}" -n "${METAX_NS}" get clusteroperator "${METAX_CO}" >/dev/null 2>&1 \
     || { err "MetaX ClusterOperator ${METAX_NS}/${METAX_CO} 不存在; 请先 --steps metax_gpu"; exit 1; }
-SSH "${K}" -n "${METAX_NS}" patch clusteroperator "${METAX_CO}" --type merge -p "${_vfio_patch}" >/dev/null
+printf '%s' "${_vfio_patch}" | SSH "${K}" -n "${METAX_NS}" patch clusteroperator "${METAX_CO}" --type merge \
+    --patch-file=/dev/stdin >/dev/null \
+    || { err "patch MetaX ClusterOperator vfio 配置失败"; exit 1; }
 ok "  ClusterOperator virtDriver=${METAX_VIRT_DRIVER:-vfio-pci}, vfio 节点: ${VFIO_NODES[*]}"
 
 # ---------------- KubeVirt permittedHostDevices ----------------
@@ -468,7 +471,8 @@ for s in sels:
     items.append({"pciVendorSelector": s.upper(), "resourceName": res, "externalResourceProvider": True})
 print(json.dumps({"spec":{"configuration":{"permittedHostDevices":{"pciHostDevices":items}}}}))
 ' "${RESOURCE}" "${_selectors[@]}")" || { err "生成 KubeVirt patch 失败"; exit 1; }
-        SSH "${K}" -n "${KUBEVIRT_NS}" patch kubevirt kubevirt --type merge -p "${_kv_patch}" >/dev/null \
+        printf '%s' "${_kv_patch}" | SSH "${K}" -n "${KUBEVIRT_NS}" patch kubevirt kubevirt --type merge \
+            --patch-file=/dev/stdin >/dev/null \
             || { err "patch KubeVirt permittedHostDevices 失败"; exit 1; }
         ok "  permittedHostDevices: ${RESOURCE} ← ${_selectors[*]}"
     fi
