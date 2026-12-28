@@ -176,6 +176,16 @@ kubectl get vmi vfio-gpu-smoke -w   # 期望 Running / virt-launcher 拿到 VF
 sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/32_sriov_passthrough.sh
 ```
 
+> ⚠ **卸载范围与保护要求**：本模块卸载会删除全部 7 个 SR-IOV CRD（`*.sriovnetwork.openshift.io`）
+> 及其下**所有命名空间**的全部自定义资源（集群级删除，不止本模块创建的 policy）。执行前会检查：
+> 安装登记 `kube-system/cubestack-install-record` 必须包含 `sriov_passthrough`（否则跳过并保留资源）；
+> 且除本模块拥有的 `SriovNetworkNodePolicy`（命名空间 `SRIOV_NAMESPACE`，名称前缀
+> `SRIOV_POLICY_NAME`）、`SriovOperatorConfig(<SRIOV_NAMESPACE>/default)` 和 operator 生成的
+> `SriovNetworkNodeState(<SRIOV_NAMESPACE>)` 外，不得存在其他 SR-IOV 自定义资源
+> （包括 `SriovNetwork` / `SriovIBNetwork` / `OVSNetwork` / `SriovNetworkPoolConfig`，以及
+> 其他命名空间/前缀的 policy 或 operator config）。存在非本模块资源时卸载会在做任何修改前中止并列出清单；
+> 请先备份/删除/迁移这些资源，或保留外部 SR-IOV operator 管理，再重试。
+
 同时把 `cluster.conf` 中 `SRIOV_PASSTHROUGH_ENABLED` 改为 `false`，避免后续全量部署重新安装。
 全集群覆盖安装/拆除时，`deployments/scripts/tools/k8s/cluster-teardown.sh --uninstall`
 也会按安装登记反序调用同一卸载分支。
@@ -185,7 +195,7 @@ sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon
 1. 删除本模块创建的 `SriovNetworkNodePolicy`；
 2. 把 MetaX `ClusterOperator` 的 `virtDriver`/vfio 配置清空；
 3. 从 KubeVirt `permittedHostDevices` 移除本资源条目；
-4. `helm uninstall` 并清理 SR-IOV CRD（带 finalizer 清理）。
+4. `helm uninstall` 并清理全部 SR-IOV CRD（带 finalizer 清理；集群级删除，影响所有命名空间下该 kind 的全部资源）。
 
 节点上的 VF 配置由 config-daemon 删除 policy 时恢复；**不会**回滚节点 IOMMU/vfio-pci 的
 OS 配置（不在范围）。

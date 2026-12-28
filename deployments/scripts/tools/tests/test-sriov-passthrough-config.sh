@@ -241,6 +241,81 @@ else
     echo "  skip helm 渲染校验(helm / PyYAML 不可用)"
 fi
 
+echo "== ④c 卸载保护(归属校验 + 非本模块 SR-IOV 资源中止) =="
+chk_contains "卸载前校验安装登记" 'component_is_recorded sriov_passthrough' "$(cat "${MOD}")"
+chk_contains "卸载前扫描非本模块资源" '_sriov_foreign_resources' "$(cat "${MOD}")"
+chk_contains "非本模块资源中止说明" '检测到非本模块管理的 SR-IOV 资源' "$(cat "${MOD}")"
+chk_contains "文档说明卸载范围与保护要求" '卸载范围与保护要求' "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+chk_contains "文档说明集群级 CRD 删除范围" '集群级删除，不止本模块创建的 policy' "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+_rec_line="$(grep -nF 'component_is_recorded sriov_passthrough' "${MOD}" | head -1 | cut -d: -f1)"
+_for_line="$(grep -nF '_foreign="$(_sriov_foreign_resources' "${MOD}" | head -1 | cut -d: -f1)"
+_delpol_line="$(grep -nF 'delete "${_p}"' "${MOD}" | head -1 | cut -d: -f1)"
+_crd_line="$(grep -nF 'delete_crd_with_finalizer_cleanup' "${MOD}" | head -1 | cut -d: -f1)"
+chk "卸载检查顺序: 登记 → 扫描 → 删 policy → 删 CRD" "yes" \
+    "$([ -n "${_rec_line}" ] && [ -n "${_for_line}" ] && [ -n "${_delpol_line}" ] && [ -n "${_crd_line}" ] \
+        && [ "${_rec_line}" -lt "${_for_line}" ] && [ "${_for_line}" -lt "${_delpol_line}" ] && [ "${_delpol_line}" -lt "${_crd_line}" ] \
+        && echo yes || echo no)"
+awk '/^_sriov_foreign_resources\(\)/,/^}[[:space:]]*$/' "${MOD}" > "${TMP}/fn-sriov-foreign.sh"
+chk "可提取 _sriov_foreign_resources" "1" "$([ -s "${TMP}/fn-sriov-foreign.sh" ] && echo 1 || echo 0)"
+if [ -s "${TMP}/fn-sriov-foreign.sh" ]; then
+    _foreign_case() {  # <mode> → stdout: rc + foreign lines
+        (
+            set +u
+            K="kubectl"
+            SH_MODE="$1"
+            err() { printf 'ERR:%s\n' "$*" >&2; }
+            SSH() {
+                local cmd="$1"
+                case "${SH_MODE}" in
+                    missing) printf 'error: the server doesn'"'"'t have a resource type "sriovnetworknodepolicies"\n' >&2; return 1 ;;
+                    fail_one)
+                        case "${cmd}" in
+                            *"get sriovnetwork "*) printf 'Unable to connect to the server: dial tcp\n' >&2; return 1 ;;
+                        esac ;;
+                esac
+                case "${cmd}" in
+                    *"get sriovnetworknodepolicy "*)
+                        printf '%s' '{"items":[
+                          {"metadata":{"name":"metax-vfio-passthrough-node1","namespace":"sriov-network-operator"}},
+                          {"metadata":{"name":"other-policy","namespace":"sriov-network-operator"}},
+                          {"metadata":{"name":"metax-vfio-passthrough-x","namespace":"other-ns"}}
+                        ]}' ;;
+                    *"get sriovnetwork "*)
+                        printf '%s' '{"items":[{"metadata":{"name":"vm-net","namespace":"default"}}]}' ;;
+                    *"get sriovoperatorconfig "*)
+                        printf '%s' '{"items":[
+                          {"metadata":{"name":"default","namespace":"sriov-network-operator"}},
+                          {"metadata":{"name":"other","namespace":"sriov-network-operator"}}
+                        ]}' ;;
+                    *"get sriovnetworknodestate "*)
+                        printf '%s' '{"items":[
+                          {"metadata":{"name":"node1","namespace":"sriov-network-operator"}},
+                          {"metadata":{"name":"foreign","namespace":"other-ns"}}
+                        ]}' ;;
+                    *) printf '%s' '{"items":[]}' ;;
+                esac
+            }
+            source "${TMP}/fn-sriov-foreign.sh"
+            _foreign_out="$(_sriov_foreign_resources "sriov-network-operator" "metax-vfio-passthrough")"
+            _foreign_rc=$?
+            printf 'rc=%s\n%s\n' "${_foreign_rc}" "${_foreign_out}"
+        ) 2>/dev/null
+    }
+    _fout_raw="$(_foreign_case normal)"
+    chk "正常扫描 rc=0" "${_fout_raw%%$'\n'*}" "rc=0"
+    _fout="${_fout_raw#*$'\n'}"
+    chk_contains "仅列出非本模块资源(policy 前缀/命名空间)" "SriovNetworkNodePolicy sriov-network-operator/other-policy" "${_fout}"
+    chk_contains "其他命名空间前缀 policy 也算非本模块" "SriovNetworkNodePolicy other-ns/metax-vfio-passthrough-x" "${_fout}"
+    chk_contains "SriovNetwork 任意存在即非本模块" "SriovNetwork default/vm-net" "${_fout}"
+    chk_contains "非 default operatorconfig 非本模块" "SriovOperatorConfig sriov-network-operator/other" "${_fout}"
+    chk_contains "其他命名空间 NodeState 非本模块" "SriovNetworkNodeState other-ns/foreign" "${_fout}"
+    chk_absent "本模块 policy 不列出" "metax-vfio-passthrough-node1" "${_fout}"
+    chk_absent "本命名空间 NodeState 不列出" "sriov-network-operator/node1" "${_fout}"
+    chk "CRD 未安装视为无资源(rc=0,无输出)" "$(_foreign_case missing)" "rc=0"
+    _ffail="$(_foreign_case fail_one)"
+    chk "查询失败 fail-closed(rc=1)" "${_ffail%%$'\n'*}" "rc=1"
+fi
+
 echo "== ⑤ chart / 镜像 pin / groups / 离线目录 =="
 [ -f "${CHART}/Chart.yaml" ] && echo "  ok  chart tgz vendored($(basename "${CHART_TGZ}"))" || { echo "  FAIL chart tgz 缺失/无法解压"; fail=1; }
 _yaml_n="$(find "${CHART_DIR}" -type f \( -name '*.yaml' -o -name '*.yml' \) | wc -l)"

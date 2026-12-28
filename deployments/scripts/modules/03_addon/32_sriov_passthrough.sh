@@ -72,9 +72,98 @@ print(json.dumps({"spec":{"configuration":{"permittedHostDevices":{"pciHostDevic
         --patch-file=/dev/stdin >/dev/null 2>&1 || true
 }
 
+# 输出不属于本模块的 SR-IOV 自定义资源(<Kind> <ns>/<name>, 每行一个), 供卸载前保护检查。
+# 归属: SriovNetworkNodePolicy 仅本命名空间且名称前缀 SRIOV_POLICY_NAME;
+#       SriovOperatorConfig 仅 <NS>/default; SriovNetworkNodeState 仅 operator 命名空间内的状态对象;
+#       其余 kind(SriovNetwork/SriovIBNetwork/OVSNetwork/SriovNetworkPoolConfig) 本模块不创建,
+#       任意存在都算非本模块。
+# CRD 未安装视为无资源; 其他查询/解析失败返回非 0(调用方必须中止卸载, fail-closed)。
+_sriov_foreign_resources() {  # <namespace> <policy-name-prefix>
+    local _ns="$1" _prefix="$2" _kind _out _errf _rc _err
+    _errf="$(mktemp)"
+    for _kind in sriovnetworknodepolicy sriovnetwork sriovibnetwork ovsnetwork \
+                 sriovnetworkpoolconfig sriovoperatorconfig sriovnetworknodestate; do
+        _rc=0
+        _out="$(SSH "timeout 15 ${K} get ${_kind} -A -o json" 2>"${_errf}" </dev/null)" || _rc=$?
+        if [ "${_rc}" -ne 0 ]; then
+            _err="$(cat "${_errf}" 2>/dev/null || true)"
+            case "${_err}" in
+                *"the server doesn't have a resource type"*|*"could not find the requested resource"*|*"(NotFound)"*)
+                    continue ;;
+                *)
+                    err "  查询 ${_kind} 失败, 无法确认是否存在非本模块 SR-IOV 资源 → 拒绝卸载"
+                    [ -n "${_err}" ] && err "    $(printf '%s' "${_err}" | tail -1)"
+                    rm -f "${_errf}"; return 1 ;;
+            esac
+        fi
+        printf '%s' "${_out}" | python3 -c '
+import json, sys
+ns_ok, prefix, kind = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    items = json.load(sys.stdin).get("items", []) or []
+except Exception:
+    sys.exit(2)
+label = {
+    "sriovnetworknodepolicy": "SriovNetworkNodePolicy",
+    "sriovnetwork": "SriovNetwork",
+    "sriovibnetwork": "SriovIBNetwork",
+    "ovsnetwork": "OVSNetwork",
+    "sriovnetworkpoolconfig": "SriovNetworkPoolConfig",
+    "sriovoperatorconfig": "SriovOperatorConfig",
+    "sriovnetworknodestate": "SriovNetworkNodeState",
+}.get(kind, kind)
+for item in items:
+    md = item.get("metadata") or {}
+    ns = md.get("namespace", "")
+    name = md.get("name", "")
+    if kind == "sriovnetworknodepolicy":
+        owned = ns == ns_ok and name.startswith(prefix)
+    elif kind == "sriovoperatorconfig":
+        owned = ns == ns_ok and name == "default"
+    elif kind == "sriovnetworknodestate":
+        owned = ns == ns_ok
+    else:
+        owned = False
+    if not owned:
+        print("%s %s/%s" % (label, ns or "<cluster>", name or "?"))
+' "${_ns}" "${_prefix}" "${_kind}" || { err "  解析 ${_kind} 资源列表失败 → 拒绝卸载"; rm -f "${_errf}"; return 1; }
+    done
+    rm -f "${_errf}"
+    return 0
+}
+
 # ---------------- 卸载(优雅覆盖; 位于开关检查之前) ----------------
 if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
     init_remote_kubectl || exit 1
+    # 归属前置: 只有本安装器登记过的安装才卸载; 且卸载会删除全部 7 个 SR-IOV CRD,
+    # 任何非本模块资源存在时必须在改动前中止, 避免误删共享/用户资源。
+    _rec_rc=0
+    component_is_recorded sriov_passthrough || _rec_rc=$?
+    case "${_rec_rc}" in
+        0) ;;
+        1)
+            say "  sriov_passthrough: 未发现本安装器的安装登记 → 不做所有权推定, 跳过卸载(保留全部资源)"
+            say "    如确认是本安装器残留但登记缺失: 核对 kubectl -n ${NS} get deploy,sriovnetworknodepolicy,sriovoperatorconfig 后手工处理"
+            exit 0 ;;
+        *)
+            err "  sriov_passthrough: 读取安装登记失败 → 无法确认归属, 中止卸载(未做任何修改)"
+            exit 1 ;;
+    esac
+    _pol_prefix="${SRIOV_POLICY_NAME:-metax-vfio-passthrough}"
+    _foreign=""
+    if ! _foreign="$(_sriov_foreign_resources "${NS}" "${_pol_prefix}")"; then
+        err "  sriov_passthrough: 无法确认 SR-IOV 资源归属 → 中止卸载(未做任何修改)"
+        exit 1
+    fi
+    if [ -n "${_foreign}" ]; then
+        err "  sriov_passthrough: 检测到非本模块管理的 SR-IOV 资源, 中止卸载(未做任何修改)"
+        printf '%s\n' "${_foreign}" | sed 's/^/    /'
+        err "  卸载会删除全部 7 个 SR-IOV CRD 及其下所有自定义资源(集群级, 非仅本模块 policy)"
+        err "  本模块仅拥有: SriovNetworkNodePolicy(${NS}, 名称前缀 ${_pol_prefix})、"
+        err "    SriovOperatorConfig(${NS}/default) 与 operator 生成的 SriovNetworkNodeState(${NS})"
+        err "  请先备份/删除/迁移以上非本模块资源, 再重跑卸载"
+        exit 1
+    fi
     say "  sriov_passthrough: 删除 policy / helm release / CRD ..."
     # 先删 policy: 停掉 config-daemon 的 VF 配置循环, 再卸 operator。
     _pols="$(SSH "${K}" -n "${NS}" get sriovnetworknodepolicy -o name 2>/dev/null || true)"
