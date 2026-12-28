@@ -81,6 +81,14 @@ chk "② CM 名" "cubestack-install-record" "$(jget "$(cat "${TMP}/apply1.json")
 chk "② CM ns" "kube-system" "$(jget "$(cat "${TMP}/apply1.json")" 'd["metadata"]["namespace"]')"
 chk "② record.json 内含组件" "github_registry" \
     "$(jget "$(cat "${TMP}/apply1.json")" 'json.loads(d["data"]["record.json"])["components"][0]["key"]')"
+# installing 状态: 新安装可在首次变更前写意图(中断后卸载凭该登记识别归属)
+FAKE_APPLY="${TMP}/apply-intent.json" libfn 'record_installed_component sriov_passthrough installing' >/dev/null
+chk "② installing 状态写入" "installing" \
+    "$(jget "$(cat "${TMP}/apply-intent.json")" 'json.loads(d["data"]["record.json"])["components"][0]["status"]')"
+FAKE_CM="${TMP}/apply-intent.json" FAKE_APPLY="${TMP}/apply-intent2.json" \
+    libfn 'record_installed_component sriov_passthrough' >/dev/null
+chk "② 完成时更新为 done 且归并同一条目" "done:1" \
+    "$(jget "$(cat "${TMP}/apply-intent2.json")" 'json.loads(d["data"]["record.json"])["components"][0]["status"]'):$(jget "$(cat "${TMP}/apply-intent2.json")" 'len(json.loads(d["data"]["record.json"])["components"])')"
 
 # 已有 CM(含旧登记) → 合并保留旧 seq
 cat > "${TMP}/cm.json" <<EOF

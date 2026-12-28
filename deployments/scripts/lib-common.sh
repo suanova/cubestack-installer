@@ -168,7 +168,7 @@ is_state_completed() {
 # 设计: docs/graceful-overwrite/design.md(方案 A)。--fresh 等覆盖场景由 cluster-teardown.sh
 # 读这份登记 → 按**首装序**反序调用各模块卸载段(模块头部 `# UNINSTALL: 1`)。
 # 写失败**绝不阻断部署**(warn 即可; 覆盖时自会走探测降级路径)。
-# 用法: record_installed_component <key>   (模块在安装成功点调用; 需已 init_remote_kubectl)
+# 用法: record_installed_component <key> [status]   (status 默认 done; 可在首次变更前写 installing 表意图; 需已 init_remote_kubectl)
 RECORD_CM_NS="kube-system"
 RECORD_CM_NAME="cubestack-install-record"
 
@@ -217,8 +217,8 @@ print(json.dumps(cm, ensure_ascii=False))
 '
 }
 
-record_installed_component() {   # <key>
-    local key="$1" cur merged
+record_installed_component() {   # <key> [status=done]
+    local key="$1" status="${2:-done}" cur merged
     [ -n "${key}" ] || return 0
     if [ "${_INIT_REMOTE_KUBECTL:-0}" != "1" ]; then
         warn "登记跳过(远端 kubectl 未初始化): ${key}"
@@ -231,7 +231,7 @@ record_installed_component() {   # <key>
 try: print(json.loads(sys.stdin.read()).get("data",{}).get("record.json") or "{}")
 except Exception: print("{}")')"
     fi
-    merged="$(printf '%s' "${cur:-{\}}" | _record_merge_json "${key}" done)" \
+    merged="$(printf '%s' "${cur:-{\}}" | _record_merge_json "${key}" "${status}")" \
         || { warn "登记合并失败: ${key}(不影响部署)"; return 0; }
     printf '%s' "${merged}" | _record_cm_json | SSH "${K} apply -f -" >/dev/null 2>&1 \
         || warn "登记写入失败: ${key}(不影响部署; 覆盖时将走探测降级路径)"
@@ -3087,6 +3087,87 @@ vm_hosts_resolve() {
     done
     # 完整校验通过后才输出: 防止 mapfile < <(...) 忽略进程替换退出码时消费到部分前缀
     [ "${#_out[@]}" -gt 0 ] && printf '%s\n' "${_out[@]}"
+    return 0
+}
+
+# ---------------- K8s 节点名解析 / 直通目标节点解析 ----------------
+# 将 hostname 或 IP 解析为 K8s node name。前置: init_remote_kubectl 已执行(SSH/K)。
+# 顺序: 直接当节点名命中 → 按 NODES/地址反查 IP → 匹配节点 InternalIP。
+k8s_node_name_for_host() {  # <hostname-or-ip>
+    local _h="${1:-}" _ip _n
+    [ -n "${_h}" ] || return 1
+    if SSH "${K}" get node "${_h}" >/dev/null 2>&1; then
+        printf '%s\n' "${_h}"; return 0
+    fi
+    if printf '%s' "${_h}" | grep -Eq '^[0-9.]+$'; then
+        _ip="${_h}"
+    else
+        _ip="$(node_ip_by_hostname "${_h}" 2>/dev/null || true)"
+    fi
+    [ -n "${_ip}" ] || return 1
+    _n="$(SSH "${K}" get nodes -o json 2>/dev/null | python3 -c '
+import json,sys
+ip=sys.argv[1]
+try:
+    items=json.load(sys.stdin).get("items",[])
+except Exception:
+    sys.exit(2)
+for n in items:
+    md=n.get("metadata") or {}
+    for a in (n.get("status") or {}).get("addresses") or []:
+        if a.get("type")=="InternalIP" and a.get("address")==ip:
+            print(md.get("name","")); sys.exit(0)
+sys.exit(1)
+' "${_ip}" 2>/dev/null)" || return 1
+    [ -n "${_n}" ] || return 1
+    printf '%s\n' "${_n}"
+}
+
+# 解析 MetaX VFIO 直通目标节点为去重后的 K8s node name(每行一个)。
+# 输入优先级: METAX_VFIO_NODES > SRIOV_POLICY_NODES(兼容旧配置) > VM_HOSTS(经 vm_hosts_resolve)。
+# 前置: init_remote_kubectl 已执行。任一节点无法解析返回非 0。
+metax_vfio_targets_resolve() {
+    local _csv="${METAX_VFIO_NODES:-${SRIOV_POLICY_NODES:-}}" _h _n _seen=" " _out=""
+    if [ -n "${_csv}" ]; then
+        _csv="$(printf '%s' "${_csv}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | awk 'NF')"
+    else
+        _csv="$(vm_hosts_resolve)" || return 1
+    fi
+    [ -n "${_csv}" ] || return 1
+    while IFS= read -r _h; do
+        [ -n "${_h}" ] || continue
+        # 独立 stdin: 防止 SSH 读取并吞掉本循环的后续目标节点
+        _n="$(k8s_node_name_for_host "${_h}" </dev/null)" || {
+            err "无法把 '${_h}' 解析为 K8s node(检查 METAX_VFIO_NODES/SRIOV_POLICY_NODES/VM_HOSTS)"
+            return 1
+        }
+        case "${_seen}" in *" ${_n} "*) continue ;; esac
+        _seen="${_seen}${_n} "
+        _out="${_out}${_n}"$'\n'
+    done <<< "${_csv}"
+    [ -n "${_out}" ] || return 1
+    printf '%s' "${_out}"
+    return 0
+}
+
+# 解析 MetaX VFIO GPU 选择: 仅未设置时默认 all; 显式空值/非法格式 fail-fast。
+# 输出归一化后的值(all 或逗号分隔 GPU 编号)。
+metax_vfio_gpus_resolve() {
+    local _raw _v
+    if [ "${METAX_VFIO_GPUS+x}" = "x" ]; then
+        _raw="${METAX_VFIO_GPUS}"
+    else
+        _raw="all"
+    fi
+    _v="$(printf '%s' "${_raw}" | tr -d '[:space:]')"
+    case "${_v}" in
+        all) ;;
+        *)
+            printf '%s' "${_v}" | grep -Eq '^[0-9]+(,[0-9]+)*$' \
+                || { err "METAX_VFIO_GPUS=${_raw} 非法(需 all 或逗号分隔 GPU 编号, 如 0,1,2; 不允许空)"; return 1; }
+            ;;
+    esac
+    printf '%s\n' "${_v}"
     return 0
 }
 
