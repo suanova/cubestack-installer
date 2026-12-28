@@ -65,7 +65,7 @@ set_key metrics_server_enabled      "$(bool "${METRICS_SERVER_ENABLED:-true}")"
 set_key helm_enabled                "$(bool "${HELM_ENABLED:-true}")"
 set_key ingress_nginx_enabled       "$(bool "${INGRESS_NGINX_ENABLED:-false}")"
 set_key dashboard_enabled           "$(bool "${DASHBOARD_ENABLED:-false}")"
-set_key cert_manager_enabled        "$(bool "${CERT_MANAGER_ENABLED:-false}")"
+set_key cert_manager_enabled        "$(bool "${CERT_MANAGER_ENABLED:-true}")"
 set_key gateway_api_enabled         "$(bool "${GATEWAY_API_ENABLED:-false}")"
 
 # ingress-nginx Service 类型: 跟随全局暴露方式(metallb→LoadBalancer, nodeport→NodePort + 30080/30081)
@@ -114,5 +114,70 @@ else
     say "镜像命名=$(cubestack_image_naming) → local-path helper 保持上游默认"
 fi
 unset _mirror
+
+# ---- cert-manager 调度适配 ----
+# 跟随平台 placement 配置(NODE_POOL_ENABLED + NODE_POOL_PLATFORM_PLACEMENT, 默认 true):
+#   · tolerations 恒写: control-plane/master NoSchedule + unschedulable NoSchedule,
+#     兼容单节点 / 仅 control-plane(带污点) / GPU taint worker(不抢 GPU 节点)集群;
+#   · nodeSelector 在平台 placement 开启时钉 control-plane; 关闭时不写(让 kubespray 默认调度)。
+# 独立标记块幂等替换: 每次先移除旧块与同名活跃键, 再按当前配置追加(置于文件末尾保证幂等)。
+_update_cert_manager_placement() {
+    local placement="$1"
+    python3 - "${ADDONS_YML}" "${placement}" <<'PY'
+import re
+import sys
+
+path, placement = sys.argv[1], sys.argv[2] == "true"
+lines = open(path, encoding="utf-8").read().splitlines()
+BEGIN = "# >>> cubestack: cert-manager placement (managed by sync-addons-config.sh) >>>"
+END = "# <<< cubestack: cert-manager placement <<<"
+out, i = [], 0
+while i < len(lines):
+    if lines[i].strip() == BEGIN:
+        i += 1
+        while i < len(lines) and lines[i].strip() != END:
+            i += 1
+        i += 1
+        continue
+    if re.match(r"^(cert_manager_tolerations|cert_manager_nodeselector):", lines[i]):
+        i += 1
+        while i < len(lines) and lines[i].startswith((" ", "\t")):
+            i += 1
+        continue
+    out.append(lines[i]); i += 1
+while out and out[-1].strip() == "":
+    out.pop()
+block = [
+    "",
+    BEGIN,
+    "cert_manager_tolerations:",
+    "  - key: node-role.kubernetes.io/control-plane",
+    "    operator: Exists",
+    "    effect: NoSchedule",
+    "  - key: node-role.kubernetes.io/master",
+    "    operator: Exists",
+    "    effect: NoSchedule",
+    "  - key: node.kubernetes.io/unschedulable",
+    "    operator: Exists",
+    "    effect: NoSchedule",
+]
+if placement:
+    block += [
+        "cert_manager_nodeselector:",
+        '  node-role.kubernetes.io/control-plane: ""',
+    ]
+block.append(END)
+out.extend(block)
+open(path, "w", encoding="utf-8").write("\n".join(out) + "\n")
+PY
+}
+_cm_placement=false
+if bool_is_true "${NODE_POOL_ENABLED:-true}" \
+   && bool_is_true "${NODE_POOL_PLATFORM_PLACEMENT:-true}"; then
+    _cm_placement=true
+fi
+_update_cert_manager_placement "${_cm_placement}"
+say "cert-manager 调度适配: tolerations=control-plane/master/unschedulable, master_nodeselector=${_cm_placement}"
+unset _cm_placement
 
 ok "addons.yml 组件开关已同步: $(grep -cE '^[a-z_]+_enabled: (true|false)$' "${ADDONS_YML}") 项"

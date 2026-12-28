@@ -241,7 +241,7 @@ operator 模块与 NVIDIA GPU operator 模块均调用它 —— 新模块**应�
 | `HELM_ENABLED` | `true` | addons.yml | Helm |
 | `INGRESS_NGINX_ENABLED` | `false` | addons.yml | ingress-nginx |
 | `DASHBOARD_ENABLED` | `false` | addons.yml | dashboard |
-| `CERT_MANAGER_ENABLED` | `false` | addons.yml | cert-manager |
+| `CERT_MANAGER_ENABLED` | `true` | addons.yml | cert-manager(kubespray addon;**2.2 默认启用**, Gateway HTTPS/TLS 证书签发依赖;可显式 false 关闭)。`sync-addons-config.sh` 同时写入 `cert_manager_tolerations`/`cert_manager_nodeselector`(跟随 `NODE_POOL_PLATFORM_PLACEMENT`, 默认容忍 control-plane/master/unschedulable taint) |
 | `GATEWAY_API_ENABLED` | `false` | addons.yml | Gateway API |
 | `METAX_GPU_ENABLED` | `false` | `metax_gpu` 模块 | 沐曦 GPU Operator |
 

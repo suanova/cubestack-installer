@@ -7,7 +7,7 @@ kubespray:
     path: deployments/kubespray/kubespray
 mirror:
   repo: suanova/container-image-mirror
-  commit: 78f477dc3d0aafc449060c2e41df6f00b248d54a
+  commit: 8a42a3de1977a52a5dc115ef4a995c5390d773f7
   path: index.json
 env:
   API_LB_NGINX_IMAGE_TAG: 1.30.6-alpine
@@ -19,6 +19,8 @@ env:
   BUSYBOX_TAG: 1.38.0
   CALICO_VERSION: v3.32.2
   CEPH_VERSION: v20.2.2
+  # cert-manager kubespray addon (Gateway HTTPS/TLS 证书签发; v1.15.3 与 vendored kubespray 一致)
+  CERT_MANAGER_VERSION: v1.15.3
   COREDNS_VERSION: v1.12.4
   CPA_VERSION: v1.10.3
   DNS_NODE_CACHE_VERSION: 1.25.0
@@ -206,6 +208,21 @@ images:
   version: ${METALLB_VERSION}
   dest: offline-files/kubespray/${KUBESPRAY_VERSION}/images
   tar: quay.io_metallb_speaker_${METALLB_VERSION}.tar
+- key: k8s-base:quay.io/jetstack/cert-manager-controller
+  catalog_id: kubernetes/cert-manager-controller
+  version: ${CERT_MANAGER_VERSION}
+  dest: offline-files/kubespray/${KUBESPRAY_VERSION}/images
+  tar: quay.io_jetstack_cert-manager-controller_${CERT_MANAGER_VERSION}.tar
+- key: k8s-base:quay.io/jetstack/cert-manager-cainjector
+  catalog_id: kubernetes/cert-manager-cainjector
+  version: ${CERT_MANAGER_VERSION}
+  dest: offline-files/kubespray/${KUBESPRAY_VERSION}/images
+  tar: quay.io_jetstack_cert-manager-cainjector_${CERT_MANAGER_VERSION}.tar
+- key: k8s-base:quay.io/jetstack/cert-manager-webhook
+  catalog_id: kubernetes/cert-manager-webhook
+  version: ${CERT_MANAGER_VERSION}
+  dest: offline-files/kubespray/${KUBESPRAY_VERSION}/images
+  tar: quay.io_jetstack_cert-manager-webhook_${CERT_MANAGER_VERSION}.tar
 - key: k8s-base:ghcr.io/kube-vip/kube-vip
   catalog_id: kubernetes/kube-vip
   version: ${KUBE_VIP_VERSION}

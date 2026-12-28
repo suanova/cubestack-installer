@@ -37,6 +37,7 @@ env:
   CPA_VERSION: v1.10.3
   ETCD_VERSION: v3.6.16
   CALICO_VERSION: v3.32.2
+  CERT_MANAGER_VERSION: v1.15.3
   METALLB_VERSION: v0.13.9
   KUBE_VIP_VERSION: v1.3.1
   REGISTRY_IMAGE_TAG: 2.8.1
@@ -125,6 +126,9 @@ grep -q '^METRICS_SERVER_VERSION=v0.9.1$' \
 grep -q '^metrics_server_version: "0.9.1"$' \
     "${TMP}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml" \
     || fail "managed value missing from inventory"
+grep -q '^cert_manager_version: "1.15.3"$' \
+    "${TMP}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml" \
+    || fail "cert-manager version missing from inventory"
 grep -q '^etcd_binary_checksum: "sha256:1111' \
     "${TMP}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml" \
     || fail "checksum scalar missing from inventory"

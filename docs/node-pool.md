@@ -152,6 +152,12 @@ sudo env NODE_POOL_ACTION=remove ./deploy-cluster.sh --steps node_pool
 `metallb-system/ds/speaker` 是 DaemonSet，只补 toleration（必须全节点，含 cordon master）。
 `NODE_POOL_PLATFORM_PLACEMENT` 默认 true（系统组件钉 master）；设为 false 可关闭该步骤（不动系统组件）。
 
+> **cert-manager addon**（2.2 默认启用）由 kubespray addon 安装，placement 在清单渲染前
+> 由 `sync-addons-config.sh` 写入 `addons.yml`：`cert_manager_tolerations` 恒含
+> control-plane/master/unschedulable，`cert_manager_nodeselector` 跟随本开关（默认钉
+> control-plane）。保证单节点 / 仅 control-plane / GPU taint worker 集群三个 cert-manager
+> Pod 均可调度。
+
 > ⚠ **local-path registry 例外**：`local-path` 的 PV 由 `WaitForFirstConsumer` 钉在首个
 > consumer 节点（`kubernetes.io/hostname`）。工具检测到 registry 使用 `local-path` 时
 > **不**给 registry RS 加 master nodeSelector，保持其留在 PV 所在节点；但仍写入必需的

@@ -128,52 +128,90 @@ def listener_info(listener):
     scheme = "https" if proto in ("HTTPS", "TLS") else "http"
     return scheme, int(port)
 
-def gateway_endpoints(ns, name):
-    g = gw_by_key.get((ns, name))
+def gateway_listeners(g):
     listeners = (g.get("spec", {}) or {}).get("listeners", []) if g else []
     if not listeners:
         listeners = [{"name": "http", "protocol": "HTTP", "port": 80}]
-    addrs = []
+    return listeners
+
+def listener_name(listener, idx=0):
+    name = listener.get("name")
+    if name:
+        return name
+    proto = (listener.get("protocol") or "HTTP").lower()
+    port = listener.get("port") or (443 if proto in ("https", "tls") else 80)
+    return f"{proto}-{port}"
+
+def listener_allows_route(listener, route_ns, gw_ns):
+    # Gateway API allowedRoutes.namespaces.from: Same 只允许同 namespace 的 HTTPRoute;
+    # 缺省/All 放行(兼容旧 Gateway 夹具/未显式声明)。Selector 无 namespace labels 可
+    # 评估, 保守按同 namespace 处理。
+    allowed = (((listener.get("allowedRoutes") or {}).get("namespaces") or {}).get("from"))
+    if allowed in ("Same", "Selector"):
+        return route_ns == gw_ns
+    return True
+
+def gateway_endpoints(ns, name, listeners=None, redirect_port=None):
+    g = gw_by_key.get((ns, name))
+    all_listeners = gateway_listeners(g)
+    if listeners is None:
+        listeners = all_listeners
     svc = owning_service(ns, name)
     svc_type = ""
+    svc_ports = []
+    service_lbs = []
     if svc:
         st = svc.get("spec", {}) or {}
         svc_type = (st.get("type") or "ClusterIP")
-        lb_addrs = []
+        svc_ports = st.get("ports", []) or []
         for i in (svc.get("status", {}) or {}).get("loadBalancer", {}).get("ingress", []) or []:
             v = i.get("ip") or i.get("hostname")
             if v:
-                lb_addrs.append(v)
-        for v in lb_addrs:
-            addrs.append(("lb", v))
-        # NodePort 回退: 显式 NodePort; 或 LoadBalancer 尚未分配 ingress(如 MetalLB 未就绪 /
-        # Service 仍在 Pending)但已分配 nodePort —— 供 pick_endpoints 从 metallb 回退到 NodePort
-        # (2026-10-23 CodeRabbit: 旧逻辑只认 type==NodePort, Pending LB 会得不到任何端点)。
-        if node_ip and (svc_type == "NodePort" or (svc_type == "LoadBalancer" and not lb_addrs)):
-            for p in st.get("ports", []) or []:
-                np = p.get("nodePort")
-                if np:
-                    addrs.append(("nodeport", int(np)))
+                service_lbs.append(v)
     # Gateway status address: only externally meaningful for a LoadBalancer Service.
     # When Service ownership is unavailable (svc_type == "", e.g. the Service query
     # failed or the owning Service is temporarily absent), accept it only for
     # non-private gateways: the paired private gateway's status address is a ClusterIP
     # and must never be advertised as MetalLB (2026-10-23 CodeRabbit). NodePort is
-    # served through node IP + spec.ports[].nodePort above.
+    # served through node IP + spec.ports[].nodePort below.
     _private_gw = "private" in (name or "").lower()
+    lb_addrs = list(service_lbs)
     if g and (svc_type == "LoadBalancer" or (svc_type == "" and not _private_gw)):
         for a in (g.get("status", {}) or {}).get("addresses", []) or []:
-            if a.get("value"):
-                addrs.append(("lb", a["value"]))
+            if a.get("value") and a["value"] not in lb_addrs:
+                lb_addrs.append(a["value"])
     out = []
-    for kind, val in addrs:
-        if kind == "nodeport":
-            scheme, _ = listener_info(listeners[0])
-            out.append({"kind": "nodeport", "host": node_ip, "port": val, "scheme": scheme})
-        else:
-            for l in listeners:
-                scheme, port = listener_info(l)
-                out.append({"kind": "lb", "host": val, "port": port, "scheme": scheme})
+    for v in lb_addrs:
+        for l in listeners:
+            scheme, port = listener_info(l)
+            out.append({"kind": "lb", "host": v, "port": port, "scheme": scheme})
+    # NodePort 回退: 显式 NodePort; 或 LoadBalancer 尚未分配 ingress(如 MetalLB 未就绪 /
+    # Service 仍在 Pending)但已分配 nodePort —— 供 pick_endpoints 从 metallb 回退到 NodePort
+    # (2026-10-23 CodeRabbit: 旧逻辑只认 type==NodePort, Pending LB 会得不到任何端点)。
+    # 按 Service port → nodePort 对应到 Gateway listener(port / name) 决定 scheme:
+    # HTTPS listener 输出 https://(修复旧版 NodePort 硬编码 listeners[0] 一律 http://)。
+    want_nodeport = bool(node_ip and (svc_type == "NodePort"
+                                      or (svc_type == "LoadBalancer" and not service_lbs)))
+    if want_nodeport:
+        for li, l in enumerate(listeners):
+            scheme, lport = listener_info(l)
+            lname = listener_name(l, li)
+            matched = []
+            for p in svc_ports:
+                np = p.get("nodePort")
+                if not np:
+                    continue
+                pport = p.get("port")
+                pname = p.get("name")
+                if (pport is not None and str(pport) == str(lport)) \
+                        or (lname and pname and str(pname) == lname):
+                    matched.append(int(np))
+            # NodePort TLS 且 Service 未显式列出 https nodePort 时, 使用显式的
+            # TLS redirectPort(operator 文档要求 NodePort 模式填 HTTPS NodePort)。
+            if not matched and scheme == "https" and redirect_port:
+                matched.append(int(redirect_port))
+            for np in matched:
+                out.append({"kind": "nodeport", "host": node_ip, "port": np, "scheme": scheme})
     # 去重
     seen, uniq = set(), []
     for e in out:
@@ -223,6 +261,78 @@ if not ui_routes:
     # 兜底: 任一路由的 backend 含 ui/portal/web
     ui_routes = [r for r in routes if any(("ui" in n.lower() or "portal" in n.lower() or "web" in n.lower()) for n in backend_names(r))]
 
+def build_redirect_info():
+    # 收集 HTTP→HTTPS redirect HTTPRoute: 标记挂载到的 listener(只挂重定向路由, 不挂 UI)
+    # 及其显式 redirectPort(供 NodePort HTTPS 地址回退)。
+    info = {}
+    for r in routes:
+        if is_ui(r):
+            continue
+        spec = r.get("spec", {}) or {}
+        rns = ((r.get("metadata", {}) or {}).get("namespace") or "default")
+        is_redirect = False
+        redir_port = None
+        for rule in spec.get("rules", []) or []:
+            for flt in rule.get("filters", []) or []:
+                if (flt.get("type") or "") == "RequestRedirect":
+                    rr = flt.get("requestRedirect") or {}
+                    if (rr.get("scheme") or "").lower() == "https":
+                        is_redirect = True
+                        p = rr.get("port")
+                        if isinstance(p, int) and p > 0:
+                            redir_port = p
+        if not is_redirect:
+            continue
+        for pref in spec.get("parentRefs") or []:
+            pns = pref.get("namespace") or rns
+            pname = pref.get("name")
+            if not pname:
+                continue
+            gw = gw_by_key.get((pns, pname))
+            if not gw:
+                continue
+            ent = info.setdefault((pns, pname), {"listeners": set(), "port": None})
+            if redir_port and not ent["port"]:
+                ent["port"] = redir_port
+            listeners = gateway_listeners(gw)
+            sec = pref.get("sectionName")
+            for li, l in enumerate(listeners):
+                name = listener_name(l, li)
+                if sec:
+                    if name != sec:
+                        continue
+                elif not listener_allows_route(l, rns, pns):
+                    continue
+                ent["listeners"].add(name)
+    return info
+
+redirect_info = build_redirect_info()
+
+def allowed_listeners_for_route(g, rns, pref):
+    gw_md = (g.get("metadata", {}) or {}) if g else {}
+    gw_ns = gw_md.get("namespace") or pref.get("namespace") or rns
+    gw_name = gw_md.get("name") or pref.get("name") or ""
+    redirect_only = redirect_info.get((gw_ns, gw_name), {}).get("listeners", set())
+    listeners = gateway_listeners(g)
+    has_tls = any(listener_info(l)[0] == "https" for l in listeners)
+    sec = pref.get("sectionName")
+    out = []
+    for li, l in enumerate(listeners):
+        name = listener_name(l, li)
+        if sec and name != sec:
+            continue
+        if not listener_allows_route(l, rns, gw_ns):
+            continue
+        # TLS 开启时 operator 把 http listener 收紧为 allowedRoutes Same(只挂同
+        # namespace 的 redirect 路由); 即使路由恰在同 namespace, 也不把 http 当 UI 入口。
+        allowed_from = (((l.get("allowedRoutes") or {}).get("namespaces") or {}).get("from"))
+        if has_tls and (l.get("protocol") or "HTTP").upper() == "HTTP" and allowed_from == "Same":
+            continue
+        if name in redirect_only:
+            continue
+        out.append(l)
+    return out
+
 def pick_endpoints(endpoints):
     lb = [e for e in endpoints if e["kind"] == "lb"]
     np = [e for e in endpoints if e["kind"] == "nodeport"]
@@ -248,7 +358,12 @@ def emit_for_parent(r, rns, pref, hostnames):
     pname = pref.get("name")
     if not pname:
         return
-    endpoints, _ = gateway_endpoints(pns, pname)
+    g = gw_by_key.get((pns, pname))
+    listeners = allowed_listeners_for_route(g, rns, pref) if g else None
+    if g and not listeners:
+        return
+    redirect_port = redirect_info.get((pns, pname), {}).get("port")
+    endpoints, _ = gateway_endpoints(pns, pname, listeners, redirect_port=redirect_port)
     eps, kind = pick_endpoints(endpoints)
     paths = ui_paths(r)
     if not paths:
@@ -283,7 +398,17 @@ if not entries:
         cand = gateways[:1]
     for g in cand:
         md = g.get("metadata", {}) or {}
-        endpoints, _ = gateway_endpoints(md.get("namespace", "default"), md.get("name", ""))
+        gns = md.get("namespace", "default")
+        gname = md.get("name", "")
+        all_listeners = gateway_listeners(g)
+        redir = redirect_info.get((gns, gname), {})
+        redirect_only = redir.get("listeners", set())
+        listeners = [l for li, l in enumerate(all_listeners)
+                     if listener_name(l, li) not in redirect_only]
+        if not listeners:
+            listeners = all_listeners
+        endpoints, _ = gateway_endpoints(gns, gname, listeners,
+                                         redirect_port=redir.get("port"))
         eps, kind = pick_endpoints(endpoints)
         for ep in eps:
             port = "" if ep["port"] in (80, 443) else f":{ep['port']}"

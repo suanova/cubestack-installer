@@ -25,7 +25,7 @@
 #         vendored kubespray 的表一致
 #         (只判一致, 期望值现算不写死; 换树/换钉子即报)
 #      B) 两个无模块开关键(LOCAL_VOLUME_PROVISIONER_ENABLED / NFD_ENABLED)的默认声明(两 conf 任一)
-#      C) **写入者闭环**: inventory 的 group_vars/all/k8s-versions.yml 里 10 个 kubespray 版本变量
+#      C) **写入者闭环**: inventory 的 group_vars/all/k8s-versions.yml 里 11 个 kubespray 版本变量
 #         确实存在且 == cluster.conf 的钉子(写入者 = tools/k8s/sync-kubespray-config.sh 3.2 节)
 #      A 只证"钉子自洽"(== 表值), C 才证"部署真会用钉子"; 缺 C 时删掉写入节/改错值照样全绿。
 #   ⑰ 凭据卫生: 含密钥的"生成物"(external-ceph 导出 / cluster.conf)必须**未被 git 跟踪**
@@ -761,6 +761,7 @@ for _t in test-kubespray-patches.sh test-update-kube-vip-addons.sh \
            test-metax-maca-fallback.sh \
            test-materialize-docker-fallback.sh \
            test-nodeport-leak-preflight.sh test-sync-versions.sh \
+           test-cert-manager-addon.sh \
            test-offline-addon-images.sh test-k8s-registry-storage.sh \
            test-deploy-enable-deploy.sh test-ceph-health-fast.sh \
            test-ceph-mon-disk-guard.sh \
@@ -859,6 +860,7 @@ KSD_PINS=(
     "CPA_VERSION:dnsautoscaler_version"
     "ETCD_VERSION:etcd_version"
     "CALICO_VERSION:calico_version"
+    "CERT_MANAGER_VERSION:cert_manager_version"
     "METALLB_VERSION:metallb_version"
     "KUBE_VIP_VERSION:kube_vip_version"
     "REGISTRY_IMAGE_TAG:registry_version"
@@ -942,7 +944,7 @@ else
             say "  ${_cn}: CALICO_VERSION=${_calico} 在 calico_crds_checksums 表内"
         fi
 
-        # ---- ⑯-C 写入者闭环: inventory 的 10 个版本键 == 本 conf 的钉子(逐键点名) ----
+        # ---- ⑯-C 写入者闭环: inventory 的 11 个版本键 == 本 conf 的钉子(逐键点名) ----
         # 这一节回答的是"部署真会用这些钉子吗" —— 见文件头 ⑯-C 说明。取不到钉子侧时**不重复报**
         # (那已由上面的 ⑯-A 报过红), 只报 inventory 侧缺键/值不符。
         if [ -f "${KSD_INV_YML}" ]; then
@@ -993,7 +995,7 @@ else
     done
 
     [ "${KSD_BAD}" = "0" ] && \
-        ok "  ⑯ k8s 基座钉子闭环通过(A: K8S_VERSION 在 kubelet_checksums 表内, calico/etcd/coredns/pause/node-cache/metrics/cpa/nginx-tag/lvp/nfd 与树内表逐项对齐; B: 两个无模块开关声明在位; C: inventory 10 个版本键 == 钉子)"
+        ok "  ⑯ k8s 基座钉子闭环通过(A: K8S_VERSION 在 kubelet_checksums 表内, calico/etcd/coredns/pause/node-cache/metrics/cpa/nginx-tag/lvp/nfd 与树内表逐项对齐; B: 两个无模块开关声明在位; C: inventory 11 个版本键 == 钉子)"
 fi
 unset _cn _cf _k8s _k8s_bare _major _want_calico _want_etcd _want_coredns _want_pause _want_ndc _want_metrics _want_cpa _want_nginx _want_lvp _want_nfd _k _v _pv _kv _pin _got _pair KSD_PINS KSD_INV_YML 2>/dev/null || true
 

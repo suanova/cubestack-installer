@@ -125,5 +125,59 @@ chk "非私有 Gateway 仍保留状态地址回退" '["http://10.0.0.100/"]' \
 chk "私有 Gateway 的 ClusterIP 不输出" '[]' \
     "$(_run "$_gw_pair" "$_rt_pair" "$_svc_none" metallb | _urls)"
 
+echo "== ⑨ TLS LoadBalancer 重定向: http listener Same + redirect route → 只输出 https:// =="
+_gw_tls_redir='{"items":[{"metadata":{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},"spec":{"listeners":[
+ {"name":"http","protocol":"HTTP","port":80,"allowedRoutes":{"namespaces":{"from":"Same"}}},
+ {"name":"https","protocol":"HTTPS","port":443,"allowedRoutes":{"namespaces":{"from":"All"}}}
+]},"status":{"addresses":[]}}]}'
+_gw_tls_direct='{"items":[{"metadata":{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},"spec":{"listeners":[
+ {"name":"http","protocol":"HTTP","port":80,"allowedRoutes":{"namespaces":{"from":"All"}}},
+ {"name":"https","protocol":"HTTPS","port":443,"allowedRoutes":{"namespaces":{"from":"All"}}}
+]},"status":{"addresses":[]}}]}'
+_gw_tls_only='{"items":[{"metadata":{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},"spec":{"listeners":[
+ {"name":"https","protocol":"HTTPS","port":443,"allowedRoutes":{"namespaces":{"from":"All"}}}
+]},"status":{"addresses":[]}}]}'
+_svc_lb_tls='{"items":[{"metadata":{"name":"envoy-cubestack-gateway-abc","namespace":"envoy-gateway-system","labels":{"gateway.envoyproxy.io/owning-gateway-name":"cubestack-gateway","gateway.envoyproxy.io/owning-gateway-namespace":"envoy-gateway-system"}},"spec":{"type":"LoadBalancer","ports":[{"name":"http","port":80,"nodePort":30080},{"name":"https","port":443,"nodePort":30443}]},"status":{"loadBalancer":{"ingress":[{"ip":"10.0.0.100"}]}}}]}'
+_svc_np_tls='{"items":[{"metadata":{"name":"envoy-cubestack-gateway-abc","namespace":"envoy-gateway-system","labels":{"gateway.envoyproxy.io/owning-gateway-name":"cubestack-gateway","gateway.envoyproxy.io/owning-gateway-namespace":"envoy-gateway-system"}},"spec":{"type":"NodePort","ports":[{"name":"http","port":80,"nodePort":30080},{"name":"https","port":443,"nodePort":30443}]},"status":{"loadBalancer":{}}}]}'
+_svc_np_tls_min='{"items":[{"metadata":{"name":"envoy-cubestack-gateway-abc","namespace":"envoy-gateway-system","labels":{"gateway.envoyproxy.io/owning-gateway-name":"cubestack-gateway","gateway.envoyproxy.io/owning-gateway-namespace":"envoy-gateway-system"}},"spec":{"type":"NodePort","ports":[{"name":"http","port":80,"nodePort":30080}]},"status":{"loadBalancer":{}}}]}'
+_rt_tls='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_rt_tls_same_ns='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"envoy-gateway-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_rt_tls_sec_http='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"http"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_rt_tls_sec_https='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"https"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_rt_tls_redirect='{"metadata":{"name":"cubestack-gateway-http-redirect","namespace":"envoy-gateway-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"http"}],"rules":[{"filters":[{"type":"RequestRedirect","requestRedirect":{"scheme":"https","port":30443,"statusCode":302}}],"matches":[{"path":{"type":"PathPrefix","value":"/"}}]}]}}'
+_rt_tls_both='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}},'"${_rt_tls_redirect}"']}'
+_rt_tls_same_ns_both='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"envoy-gateway-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}},'"${_rt_tls_redirect}"']}'
+chk "LB 重定向(跨 ns 路由)只输出 https" '["https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_tls_both" "$_svc_lb_tls" metallb | _urls)"
+chk "LB 重定向(同 ns 路由也不挂 http 重定向 listener)" '["https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_tls_same_ns_both" "$_svc_lb_tls" metallb | _urls)"
+chk "http listener Same + https(即使同 ns 且无 redirect route)只输出 https" '["https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_tls_same_ns" "$_svc_lb_tls" metallb | _urls)"
+chk_contains "human 标签仍为 MetalLB" "CubeStack Web UI (MetalLB): https://10.0.0.100/" \
+    "$(_run_human "$_gw_tls_redir" "$_rt_tls_both" "$_svc_lb_tls" metallb)"
+
+echo "== ⑩ LB 直连 HTTPS(无重定向/仅 https listener; redirect off 时 http 仍可用) =="
+chk "仅 https listener → https://VIP" '["https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_only" "$_rt_tls" "$_svc_lb_tls" metallb | _urls)"
+chk "redirect off(http All + https All)输出 http + https" '["http://10.0.0.100/", "https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_tls" "$_svc_lb_tls" metallb | _urls)"
+
+echo "== ⑪ NodePort HTTPS(显式 redirectPort; 不再硬编码 listeners[0] 输出 http) =="
+chk "NodePort TLS 重定向 → https + https nodePort" '["https://10.0.0.10:30443/"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_tls_both" "$_svc_np_tls" nodeport | _urls)"
+# 显式 redirectPort 回退: Service 未列出 https nodePort 时用 redirect HTTPRoute 的 port
+chk "显式 redirectPort 回退 HTTPS NodePort" '["https://10.0.0.10:30443/"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_tls_both" "$_svc_np_tls_min" nodeport | _urls)"
+chk_contains "human NodePort https" "CubeStack Web UI (NodePort): https://10.0.0.10:30443/" \
+    "$(_run_human "$_gw_tls_redir" "$_rt_tls_both" "$_svc_np_tls" nodeport)"
+
+echo "== ⑫ 路由 parentRefs[].sectionName 绑定 =="
+chk "sectionName=https(redirect off)只输出 https" '["https://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_tls_sec_https" "$_svc_lb_tls" metallb | _urls)"
+chk "sectionName=http(redirect off)只输出 http" '["http://10.0.0.100/"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_tls_sec_http" "$_svc_lb_tls" metallb | _urls)"
+chk "NodePort sectionName=http 只输出 http nodePort" '["http://10.0.0.10:30080/"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_tls_sec_http" "$_svc_np_tls" nodeport | _urls)"
+
 echo "---------------------------------------------"
 [ "${fail}" = "0" ] && { echo "✅ cubestack UI URL 发现回归通过"; exit 0; } || { echo "❌ cubestack UI URL 发现回归失败"; exit 1; }

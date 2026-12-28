@@ -1,0 +1,19 @@
+# ═══════════════════════════════════════════════════════════════════════════
+# cubestack-installer: cert-manager addon 安装 play(2.1 → 2.2 升级前置)
+#
+# kubespray 的 cert-manager addon 挂在 "Install Kubernetes apps" play 的
+# ingress_controller 角色依赖里(见 roles/kubernetes-apps/ingress_controller/meta/main.yml,
+# when: cert_manager_enabled)。升级 --upgrade-operator 不重跑全量 cluster.yml, 因此用本
+# 独立 play 只执行 cert_manager role, 避免误触发 k8s 基座/其它 addon 的收敛。
+#
+# 由 cubestack-offline.sh addon-cert-manager 调用(ensure-cert-manager-addon.sh 编排:
+# 同步 addons.yml → 预加载三镜像 → 本 play → 等待 CRD + 三个 Deployment 就绪)。
+# ═══════════════════════════════════════════════════════════════════════════
+- name: Install cert-manager addon
+  hosts: kube_control_plane
+  gather_facts: false
+  any_errors_fatal: "{{ kubespray_any_errors_fatal | default(true) }}"
+  environment: "{{ proxy_disable_env }}"
+  roles:
+    - { role: kubespray_defaults }
+    - { role: kubernetes-apps/ingress_controller/cert_manager }

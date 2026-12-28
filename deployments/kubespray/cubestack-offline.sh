@@ -203,6 +203,7 @@ usage() {
     echo "  download   [名称]           下载离线资源（使用 download-hosts.yml，本地 root）"
     echo "  download-files [名称]       仅下载 k8s 二进制/文件（不拉镜像；在线安装用）"
     echo "  install    [名称] [选项]    执行集群安装（使用 hosts.yml，各节点用户按 ansible_user）"
+    echo "  addon-cert-manager [名称]  安装/收敛 cert-manager addon（2.2 升级前置; 仅 kubespray addon role）"
     echo "  reset      [名称] --yes     清除目标节点上的旧集群状态（覆盖安装的前置步骤; 见下）"
     echo "  scale      [名称] [选项]    扩容集群 — 添加新节点到已有集群"
     echo "  check      [名称]           预检资源与连通性"
@@ -2124,6 +2125,36 @@ write_offline_vars() {
     } > "${out}"
 }
 
+cmd_addon_cert_manager() {
+    highlight "安装/收敛 cert-manager addon [${CLUSTER_NAME}]..."
+    ensure_kubespray
+    ensure_venv
+
+    # 刷新离线变量(与 install/scale 共用同一生成器; download_cache_dir/local_release_dir 指向当前版本树)
+    local offline_vars="${INVENTORY_DIR}/group_vars/all/offline.yml"
+    write_offline_vars "${offline_vars}"
+
+    # 只预加载 cert-manager 三个镜像(离线 tar 的 RepoTag 为 mirror 名, Pod 直接命中 containerd)
+    local saved_patterns="${PRELOAD_IMAGE_PATTERNS:-}"
+    local cm_patterns="cert-manager"
+    PRELOAD_IMAGE_PATTERNS="${cm_patterns}"
+    preload_images "all"
+    PRELOAD_IMAGE_PATTERNS="${saved_patterns}"
+
+    local playbook="${KUBESPRAY_DIR}/patch-playbooks/cubestack-cert-manager.yml"
+    [ -f "${playbook}" ] || err "缺少 cert-manager addon playbook: ${playbook}(请更新 installer/CLI 镜像)"
+    cd "${KUBESPRAY_DIR}"
+    local cm_log="/tmp/${CLUSTER_NAME}-cert-manager.log"
+    run_ansible_playbook "${cm_log}" \
+        patch-playbooks/cubestack-cert-manager.yml \
+        -i "${INVENTORY_DIR}/hosts.yml" \
+        --become --become-user=root \
+        --skip-tags system-packages,kube-proxy \
+        -vv \
+        || err "cert-manager addon 应用失败(ansible-playbook; 日志: ${cm_log})"
+    log "✅ cert-manager addon 已应用(kubespray role)"
+}
+
 cmd_install() {
     highlight "安装集群 [${CLUSTER_NAME}]..."
     ensure_kubespray
@@ -2562,7 +2593,7 @@ elif [ -z "${PRELOAD_IMAGE_PATTERNS:-}" ]; then
     #   断言脚本会跳过上面那条 ${CUBESTACK_PRELOAD_IMAGE_PATTERNS} 透传行, 取到本行);
     #   本份漂移会让"备料保留 / 节点预加载"两边不一致
     #   (典型症状: 装了却没有镜像)。新增镜像 token 时四处都要加。
-    PRELOAD_IMAGE_PATTERNS="calico_cni calico_kube-controllers calico_node etcd kube-apiserver kube-controller-manager kube-proxy kube-scheduler coredns cluster-proportional-autoscaler k8s-dns-node-cache metrics-server pause local-volume-provisioner node-feature-discovery metallb kube-vip library_registry local-path-provisioner busybox library_nginx"
+    PRELOAD_IMAGE_PATTERNS="calico_cni calico_kube-controllers calico_node etcd kube-apiserver kube-controller-manager kube-proxy kube-scheduler coredns cluster-proportional-autoscaler k8s-dns-node-cache metrics-server pause local-volume-provisioner node-feature-discovery metallb kube-vip library_registry local-path-provisioner busybox library_nginx cert-manager"
     log "预加载镜像集合(内置默认最小集合): ${PRELOAD_IMAGE_PATTERNS}"
 fi
 export PRELOAD_IMAGE_PATTERNS
@@ -2720,6 +2751,7 @@ case "${COMMAND}" in
         cmd_scale
         ;;
     check)    cmd_check ;;
+    addon-cert-manager) cmd_addon_cert_manager ;;
     preload)  preload_images "${LIMIT_GROUP:-all}" ;;   # 单独预加载镜像(补镜像/修复)
     *)        usage ;;
 esac

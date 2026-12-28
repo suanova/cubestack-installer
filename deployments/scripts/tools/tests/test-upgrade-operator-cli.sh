@@ -39,6 +39,7 @@ cat > "${MODULES}/deploy.sh" <<'EOS'
   printf 'OFFLINE=%s\n' "${CUBESTACK_OFFLINE_ROOT:-}"
   printf 'LOG_FILE=%s\n' "${LOG_FILE:-<unset>}"
 } > "${FAKE_DEPLOY_DUMP:?FAKE_DEPLOY_DUMP required}"
+[ -n "${FAKE_ORDER_LOG:-}" ] && printf 'deploy\n' >> "${FAKE_ORDER_LOG}"
 case " $* " in
   *" --check-upgrade-json "*) printf '{"status":"UPGRADE_AVAILABLE","exitCode":10}\n' ;;
 esac
@@ -73,6 +74,8 @@ run_env() {  # 额外 env 由调用方通过环境传入; 这里只统一公共�
     CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
     CUBESTACK_PLATFORM_MODULES_DIR="${MODULES}" \
     OFFLINE_FILES_ROOT="${OFFLINE}" CUBESTACK_OFFLINE_ROOT="${OFFLINE}" \
+    KUBESPRAY_INV_DIR="${TMP}/inv" \
+    CERT_MANAGER_ENABLED="${CERT_MANAGER_ENABLED:-false}" \
     FAKE_DEPLOY_DUMP="${TMP}/dump.txt" \
     bash "${DEPLOY}" "$@"
 }
@@ -256,5 +259,65 @@ out="$(CLUSTER_CONF="${TMP}/cluster-old.conf" \
 chk "配置 release 树缺失 rc=2(检查契约)" "2" "${rc}"
 chk_contains "提示 deploy.sh 不存在" "deploy.sh 不存在" "${out}"
 chk_not_contains "不得出现 load_config 的 release 校验退出" "未找到发布版本" "${out}"
+
+echo "== ⑰ 2.2 升级前置: dry-run 只读校验 cert-manager 离线三镜像 =="
+imgdir="${OFFLINE}/kubespray/v2.32.0/images"; mkdir -p "${imgdir}"
+for c in controller cainjector webhook; do
+    : > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-${c}_v1.15.3.tar"
+done
+: > "${TMP}/dump.txt"
+out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run + 三镜像在位 rc=0" "0" "${rc}"
+chk_contains "dry-run 仍委托 release" "--upgrade-dry-run" "$(dumpval args)"
+rm -f "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run 缺镜像 rc=2" "2" "${rc}"
+chk_contains "dry-run 报 cert-manager 缺失" "cert-manager" "${out}"
+: > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+
+echo "== ⑱ 2.2 正式升级: cert-manager addon 先于 release operator 升级 =="
+mkdir -p "${TMP}/inv/group_vars/k8s_cluster" "${TMP}/inv/group_vars/all"
+printf 'cert_manager_enabled: false\n' > "${TMP}/inv/group_vars/k8s_cluster/addons.yml"
+printf 'loadbalancer_apiserver_localhost: true\n' > "${TMP}/inv/group_vars/all/all.yml"
+cat > "${TMP}/cluster.conf" <<'EOF'
+NODES=("master,m1,10.0.0.1,root,-")
+SSH_USER="root"
+KUBESPRAY_PROFILE="none"
+EOF
+cat > "${TMP}/bin/ssh" <<'FAKE'
+#!/bin/bash
+cmd="$*"
+case "${cmd}" in
+    *"get crd "*)
+        [ -f "${FAKE_CM_READY_FILE:?}" ] || exit 1
+        exit 0 ;;
+    *"get deploy "*"-o json"*)
+        [ -f "${FAKE_CM_READY_FILE:?}" ] || exit 1
+        printf '%s' '{"items":[
+          {"metadata":{"name":"cert-manager"},"spec":{"replicas":1},"status":{"readyReplicas":1}},
+          {"metadata":{"name":"cert-manager-cainjector"},"spec":{"replicas":1},"status":{"readyReplicas":1}},
+          {"metadata":{"name":"cert-manager-webhook"},"spec":{"replicas":1},"status":{"readyReplicas":1}}
+        ]}'
+        exit 0 ;;
+    *) exit 0 ;;
+esac
+FAKE
+chmod +x "${TMP}/bin/ssh"
+cat > "${TMP}/fake-offline.sh" <<'FAKE'
+#!/bin/bash
+[ -n "${FAKE_ORDER_LOG:-}" ] && printf 'cert-manager-addon\n' >> "${FAKE_ORDER_LOG}"
+: > "${FAKE_CM_READY_FILE:?}"
+exit 0
+FAKE
+chmod +x "${TMP}/fake-offline.sh"
+: > "${TMP}/dump.txt"; : > "${TMP}/order.log"; rm -f "${TMP}/cm.ready"
+out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 \
+    CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT="${TMP}/fake-offline.sh" \
+    FAKE_CM_READY_FILE="${TMP}/cm.ready" FAKE_ORDER_LOG="${TMP}/order.log" \
+    run_priv --upgrade-operator --yes --no-verify-offline 2>&1)"; rc=$?
+chk "正式升级 rc=0" "0" "${rc}"
+chk_contains "release 升级已执行" "--upgrade" "$(dumpval args)"
+chk "cert-manager addon 先于 release operator 升级" "cert-manager-addon deploy" "$(tr '\n' ' ' < "${TMP}/order.log" | sed 's/ $//')"
+chk_contains "addons.yml 已启用 cert-manager" "cert_manager_enabled: true" "$(cat "${TMP}/inv/group_vars/k8s_cluster/addons.yml")"
 
 exit "${fail}"
