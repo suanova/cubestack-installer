@@ -86,6 +86,10 @@ chk_absent "56 不检查 SR-IOV NodeState/operator" "sriovnetworknodestate" "$(c
 chk_contains "56 断言 vendorID=0x9999 等字段" '"vendorID": "0x9999"' "$(cat "${VMOD}")"
 chk_contains "56 断言 metax-tech.com 域" '"domain": "metax-tech.com"' "$(cat "${VMOD}")"
 chk_contains "56 断言 vfio-gpu allocatable" 'allocatable' "$(cat "${VMOD}")"
+chk_contains "56 断言设备插件归属函数" '_verify_metax_device_plugin_owner' "$(cat "${VMOD}")"
+chk_contains "56 断言 devicePlugin.deploy" 'spec.devicePlugin.deploy' "$(cat "${VMOD}")"
+chk_contains "56 校验 daemonsets(pods) 归属" 'get daemonsets -o json' "$(cat "${VMOD}")"
+chk_contains "56 校验目标节点设备插件 Pod Ready" '目标节点缺少 MetaX 设备插件' "$(cat "${VMOD}")"
 
 echo "== ⑤ MetaX vendor stack 单 writer(06_metax_gpu.sh) =="
 chk_contains "MetaX 模块支持显式 vfio vendor 字段" '--set "vendor.vendorID=0x9999"' "$(cat "${METAX}")"
@@ -213,6 +217,52 @@ if bash "${_BH}/harness.sh" >/dev/null 2>&1; then
     echo "  ok  MetaX 就绪校验 + KubeVirt whitelist apply/remove 行为"
 else
     echo "  FAIL MetaX/KubeVirt 行为回归"; fail=1
+fi
+
+echo "== ⑧c 行为回归: 56 MetaX 设备插件归属(桩) =="
+_BV="${TMP}/behav56"; mkdir -p "${_BV}"
+{
+    cat <<'HARNESS'
+set -euo pipefail
+err(){ echo "ERR:$*" >&2; }
+warn(){ :; }
+ok(){ :; }
+say(){ :; }
+RESOURCE="metax-tech.com/vfio-gpu"
+METAX_NS="metax-operator"
+K="kubectl"
+NODE_NAMES=("node1" "node2")
+CR_JSON='{"spec":{"devicePlugin":{"deploy":true,"image":{"name":"gpu-device"}}}}'
+DS_JSON='{"items":[{"metadata":{"name":"metax-gpu-device"},"spec":{"template":{"spec":{"containers":[{"image":"registry.example:5000/metax/gpu-device:0.15.3"}]}}}}]}'
+PODS_JSON='{"items":[{"metadata":{"name":"metax-gpu-device-a","ownerReferences":[{"kind":"DaemonSet","name":"metax-gpu-device"}]},"spec":{"nodeName":"node1","containers":[{"image":"registry.example:5000/metax/gpu-device:0.15.3"}]},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"metax-gpu-device-b","ownerReferences":[{"kind":"DaemonSet","name":"metax-gpu-device"}]},"spec":{"nodeName":"node2","containers":[{"image":"registry.example:5000/metax/gpu-device:0.15.3"}]},"status":{"phase":"Running","conditions":[{"type":"Ready","status":"True"}]}}]}'
+SSH(){
+  local cmd="$*"
+  case "$cmd" in
+    *"get daemonsets -o json"*) printf '%s' "${DS_JSON}" ;;
+    *"get pods -o json"*) printf '%s' "${PODS_JSON}" ;;
+    *) return 1 ;;
+  esac
+}
+HARNESS
+    awk '/^_verify_metax_device_plugin_owner\(\)/,/^}/' "${VMOD}"
+    cat <<'TALLY'
+_verify_metax_device_plugin_owner "${CR_JSON}"
+# 1) 非 MetaX stack 镜像的 DaemonSet 必须失败
+DS_JSON='{"items":[{"metadata":{"name":"metax-gpu-device"},"spec":{"template":{"spec":{"containers":[{"image":"evil.example/other/plugin:1"}]}}}}]}'
+if _verify_metax_device_plugin_owner "${CR_JSON}" >/dev/null 2>&1; then exit 1; fi
+DS_JSON='{"items":[{"metadata":{"name":"metax-gpu-device"},"spec":{"template":{"spec":{"containers":[{"image":"registry.example:5000/metax/gpu-device:0.15.3"}]}}}}]}'
+# 2) 目标节点缺设备插件 Ready Pod 必须失败
+PODS_JSON='{"items":[]}'
+if _verify_metax_device_plugin_owner "${CR_JSON}" >/dev/null 2>&1; then exit 1; fi
+# 3) devicePlugin.deploy=false 必须失败
+CR_JSON='{"spec":{"devicePlugin":{"deploy":false,"image":{"name":"gpu-device"}}}}'
+if _verify_metax_device_plugin_owner "${CR_JSON}" >/dev/null 2>&1; then exit 1; fi
+TALLY
+} > "${_BV}/harness.sh"
+if bash "${_BV}/harness.sh" >/dev/null 2>&1; then
+    echo "  ok  MetaX 设备插件归属: 正常通过 / 非 MetaX 镜像 / 缺 Ready Pod / deploy=false 均失败"
+else
+    echo "  FAIL MetaX 设备插件归属行为回归"; fail=1
 fi
 
 echo "== ⑨ 版本基线自检 =="

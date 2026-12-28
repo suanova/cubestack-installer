@@ -39,8 +39,9 @@
      - 保留其他 `resourceName` 的条目，仅替换本资源名的条目。
 
    verify 模块 `56_verify_sriov_passthrough.sh`（`--steps verify_sriov_passthrough`）以同一总开关
-   为门禁，断言 MetaX CR vendor 字段/`vfioConfig`、目标节点 `metax-tech.com/vfio-gpu` 可分配、
-   KubeVirt 白名单与显式配置完全一致；IOMMU/`vfio-pci` 只告警。
+   为门禁，断言 MetaX CR vendor 字段/`vfioConfig`、目标节点 `metax-tech.com/vfio-gpu` 可分配且
+   由 MetaX `gpu-device` 设备插件（DaemonSet/目标节点 Ready Pod）注册、KubeVirt 白名单与显式配置
+   完全一致；IOMMU/`vfio-pci` 只告警。
 
 > 该模块**不**安装 SR-IOV Network Operator、不使用 sriov chart/离线镜像、不删除任何 SR-IOV CRD
 > 或外部 SR-IOV 资源；卸载只撤销本模块写入的 KubeVirt `permittedHostDevices` 条目。
@@ -126,7 +127,9 @@ KubeVirt 白名单配置本身不绑定 MetaX：`KUBEVIRT_PCI_VENDOR_SELECTOR` �
 `verify_sriov_passthrough` 覆盖：
 
 - MetaX `ClusterOperator` vendor 字段(`0x9999`/`metax-tech.com`/`mxcd`/`metax`/`vfio-pci`)与
-  `driver.cmInit.vfio.vfio` 含目标节点及非空 `gpus`；
+  `driver.cmInit.vfio.vfio` 含目标节点及非空 `gpus`（与配置的 `METAX_VFIO_GPUS` 一致）；
+- MetaX `gpu-device` 设备插件归属：`ClusterOperator spec.devicePlugin.deploy=true`、对应
+  DaemonSet 存在且镜像属 MetaX stack、每个目标节点有该 DaemonSet 的 Ready Pod；
 - 目标节点 `metax-tech.com/vfio-gpu` allocatable > 0；
 - KubeVirt `permittedHostDevices` 含且仅含配置的 selector 集合，`externalResourceProvider`
   与配置一致；featureGates 含 `HostDevices`（缺省仅告警，由 cubestack-operator chart 默认开启）；

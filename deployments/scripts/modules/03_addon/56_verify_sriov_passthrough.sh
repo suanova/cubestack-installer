@@ -10,7 +10,8 @@
 #   · 以总开关 SRIOV_PASSTHROUGH_ENABLED 为门禁: 关闭直接 skip(默认部署完全 no-op)。
 #   · 断言: MetaX ClusterOperator vendor 字段(vendorID=0x9999/domain=metax-tech.com/
 #     charDev=mxcd/driver=metax/virtDriver=vfio-pci)与 driver.cmInit.vfio.vfio 含目标节点及非空
-#     gpus; 目标节点 metax-tech.com/vfio-gpu allocatable>0; KubeVirt permittedHostDevices
+#     gpus; MetaX 设备插件(gpu-device DaemonSet/目标节点 Ready Pod)归属 vendor stack;
+#     目标节点 metax-tech.com/vfio-gpu allocatable>0; KubeVirt permittedHostDevices
 #     与显式配置的 KUBEVIRT_PCI_VENDOR_SELECTOR / KUBEVIRT_HOST_DEVICE_EXTERNAL_PROVIDER 一致。
 #   · VMI 冒烟不在本脚本(需要可启动镜像); 文档给出手工 VMI 验证步骤。
 #   · 节点 IOMMU/vfio-pci 内核前置只告警(节点 OS 配置不在本功能范围)。
@@ -76,6 +77,107 @@ if [ "${_KV_PHD_ENABLED}" = "true" ]; then
     unset IFS
     [ "${#SELECTORS[@]}" -gt 0 ] || { err "KUBEVIRT_PCI_VENDOR_SELECTOR 未解析出 selector"; exit 1; }
 fi
+
+# 校验 ${RESOURCE} 由 MetaX vendor stack 的设备插件注册:
+#   · ClusterOperator spec.devicePlugin 启用且 image.name 指向设备插件(默认 gpu-device);
+#   · METAX_NS 中存在对应 DaemonSet 且容器镜像仓库名为该设备插件名;
+#   · 每个目标节点均有该 DaemonSet 的 Ready Pod(镜像仍属 MetaX stack)。
+_verify_metax_device_plugin_owner() {  # <clusteroperator-json>
+    local _cjson="$1" _dp_info _dp_name _dp_deploy _ds_json _ds_names _pods_json
+    _dp_info="$(printf '%s' "${_cjson}" | python3 -c '
+import json, sys
+try:
+    d = json.load(sys.stdin)
+except Exception:
+    sys.exit(2)
+spec = d.get("spec") or {}
+dp = spec.get("devicePlugin") or {}
+img = dp.get("image") or {}
+name = str(img.get("name") or "gpu-device").strip() or "gpu-device"
+deploy = dp.get("deploy")
+if deploy is None:
+    enabled = True
+elif isinstance(deploy, str):
+    enabled = deploy.strip().lower() in ("true", "1", "yes", "on")
+else:
+    enabled = bool(deploy)
+print(name)
+print("true" if enabled else "false")
+')" || { err "解析 MetaX ClusterOperator devicePlugin 配置失败"; return 1; }
+    _dp_name="$(printf '%s\n' "${_dp_info}" | sed -n '1p')"
+    _dp_deploy="$(printf '%s\n' "${_dp_info}" | sed -n '2p')"
+    [ -n "${_dp_name}" ] || { err "MetaX devicePlugin.image.name 为空"; return 1; }
+    [ "${_dp_deploy}" = "true" ] \
+        || { err "MetaX ClusterOperator spec.devicePlugin.deploy=${_dp_deploy}(期望 true) → ${RESOURCE} 不是由 MetaX vendor stack 注册"; return 1; }
+    _ds_json="$(SSH "${K}" -n "${METAX_NS}" get daemonsets -o json 2>/dev/null)" \
+        || { err "读取 ${METAX_NS} DaemonSet 失败 → 无法确认 ${RESOURCE} 归属 MetaX vendor stack"; return 1; }
+    _ds_names="$(printf '%s' "${_ds_json}" | python3 -c '
+import json, sys
+dp = sys.argv[1]
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+def repo(image):
+    return str(image).split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+names = []
+for ds in items:
+    md = ds.get("metadata") or {}
+    name = md.get("name") or ""
+    if name != dp and not name.endswith("-" + dp):
+        continue
+    containers = (((ds.get("spec") or {}).get("template") or {}).get("spec") or {}).get("containers") or []
+    images = [c.get("image", "") for c in containers]
+    if not any(repo(i) == dp for i in images):
+        print("DaemonSet %s 镜像不属于 MetaX 设备插件 %s: %s" % (name, dp, ", ".join(images) or "<none>"), file=sys.stderr)
+        sys.exit(1)
+    names.append(name)
+if not names:
+    print("未找到 MetaX 设备插件 DaemonSet(期望 %s 或 *-%s)" % (dp, dp), file=sys.stderr)
+    sys.exit(1)
+print(json.dumps(names))
+' "${_dp_name}")" \
+        || { err "MetaX 设备插件 DaemonSet(${_dp_name}) 不存在或镜像非 MetaX stack → 无法确认 ${RESOURCE} 归属"; return 1; }
+    _pods_json="$(SSH "${K}" -n "${METAX_NS}" get pods -o json 2>/dev/null)" \
+        || { err "读取 ${METAX_NS} Pod 失败 → 无法确认 ${RESOURCE} 归属 MetaX vendor stack"; return 1; }
+    printf '%s' "${_pods_json}" | python3 -c '
+import json, sys
+dp = sys.argv[1]
+ds_names = set(json.loads(sys.argv[2]))
+targets = sys.argv[3:]
+def repo(image):
+    return str(image).split("@", 1)[0].rsplit("/", 1)[-1].split(":", 1)[0]
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+ready_nodes = set()
+for p in items:
+    md = p.get("metadata") or {}
+    owners = md.get("ownerReferences") or []
+    if not any(o.get("kind") == "DaemonSet" and o.get("name") in ds_names for o in owners):
+        continue
+    spec = p.get("spec") or {}
+    st = p.get("status") or {}
+    node = spec.get("nodeName") or ""
+    if node not in targets or st.get("phase") != "Running":
+        continue
+    conds = st.get("conditions") or []
+    if not any(c.get("type") == "Ready" and c.get("status") == "True" for c in conds):
+        continue
+    imgs = [c.get("image", "") for c in (spec.get("containers") or [])]
+    if not any(repo(i) == dp for i in imgs):
+        continue
+    ready_nodes.add(node)
+missing = [n for n in targets if n not in ready_nodes]
+if missing:
+    print("目标节点缺少 MetaX 设备插件 %s Ready Pod: %s" % (dp, ", ".join(missing)), file=sys.stderr)
+    sys.exit(1)
+' "${_dp_name}" "${_ds_names}" "${NODE_NAMES[@]}" \
+        || { err "目标节点缺少 MetaX ${_dp_name} 设备插件 Ready Pod → 无法确认 ${RESOURCE} 归属 MetaX vendor stack"; return 1; }
+    ok "MetaX 设备插件归属: ${_dp_name} DaemonSet(${_ds_names}) 在目标节点 Ready: ${NODE_NAMES[*]}"
+    return 0
+}
 
 say "① MetaX ClusterOperator / vfioConfig(${METAX_NS}/${METAX_CO}) ..."
 _cjson="$(SSH "${K}" -n "${METAX_NS}" get clusteroperator "${METAX_CO}" -o json 2>/dev/null || true)"
@@ -154,6 +256,9 @@ if bad:
     print("allocatable %s 非正: %s" % (res, ", ".join(bad)), file=sys.stderr); sys.exit(1)
 ' "${RESOURCE}" "${NODE_NAMES[@]}" || { err "目标节点 ${RESOURCE} allocatable 未就绪"; exit 1; }
 ok "目标节点 ${RESOURCE} allocatable>0: ${NODE_NAMES[*]}"
+
+say "②b MetaX 设备插件归属(${RESOURCE} ← MetaX vendor stack gpu-device) ..."
+_verify_metax_device_plugin_owner "${_cjson}" || exit 1
 
 say "③ KubeVirt permittedHostDevices ..."
 if [ "${_KV_PHD_ENABLED}" = "true" ]; then
