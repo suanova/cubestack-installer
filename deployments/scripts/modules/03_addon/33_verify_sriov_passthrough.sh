@@ -8,7 +8,8 @@
 # REQUIRES: sriov_passthrough vm_support metax_gpu
 # 说明:
 #   · 以总开关 SRIOV_PASSTHROUGH_ENABLED 为门禁: 关闭直接 skip(默认部署完全 no-op)。
-#   · 断言: operator/config-daemon Ready; 逐节点 policy 字段; NodeState Succeeded;
+#   · 断言: operator/config-daemon Ready; 非 DaemonSet Pod 位于 master(受
+#     SRIOV_MASTER_PLACEMENT 门控, DaemonSet 除外); 逐节点 policy 字段; NodeState Succeeded;
 #     allocatable <prefix>/<name> >0; MetaX virtDriver=vfio-pci + metax-vfio-config;
 #     KubeVirt permittedHostDevices(如已安装)。
 #   · VMI 冒烟不在本脚本(需要可启动镜像); 文档给出手工 VMI 验证步骤。
@@ -33,6 +34,59 @@ RESOURCE="${RES_PREFIX}/${RES_NAME}"
 METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
 
+_MP_MODE=""
+if ! _MP_MODE="$(bool_normalize "${SRIOV_MASTER_PLACEMENT:-true}")"; then
+    err "SRIOV_MASTER_PLACEMENT 值非法: ${SRIOV_MASTER_PLACEMENT:-}(仅支持 true|false/1|0/yes|no/on|off)"
+    exit 1
+fi
+
+# 输出带 control-plane/master 角色标签的 master 节点名(空白分隔); 输入(stdin)=nodes JSON。
+_sriov_master_nodes() {
+    python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+names = []
+for n in items:
+    md = n.get("metadata") or {}
+    labels = md.get("labels") or {}
+    if "node-role.kubernetes.io/control-plane" in labels or "node-role.kubernetes.io/master" in labels:
+        name = md.get("name")
+        if name:
+            names.append(name)
+print(" ".join(names))
+'
+}
+
+# 输出未调度到 master 的活跃非 DaemonSet Pod(<pod>@<node>, 每行一个)。
+# 输入(stdin)=pods JSON; 参数 $1=master 节点名(空白分隔)。忽略 DaemonSet-owned Pod、
+# 已完成 Job Pod 与终止中的 Pod(升级/清理过程中的旧副本)。解析失败返回非 0。
+_sriov_non_ds_off_master() {
+    python3 -c '
+import json, sys
+masters = set(sys.argv[1].split())
+try:
+    items = json.load(sys.stdin).get("items", [])
+except Exception:
+    sys.exit(2)
+off = []
+for p in items:
+    md = p.get("metadata") or {}
+    if md.get("deletionTimestamp"):
+        continue
+    if (p.get("status") or {}).get("phase") in ("Succeeded", "Failed"):
+        continue
+    if any(o.get("kind") == "DaemonSet" for o in (md.get("ownerReferences") or [])):
+        continue
+    node = (p.get("spec") or {}).get("nodeName") or ""
+    if node not in masters:
+        off.append("%s@%s" % (md.get("name", "?"), node or "<unscheduled>"))
+print("\n".join(off))
+' "$1"
+}
+
 say "① SR-IOV operator / config-daemon / SriovOperatorConfig ..."
 SSH "${K}" -n "${NS}" rollout status deploy/"${REL}" --timeout=5m >/dev/null 2>&1 \
     || { err "${NS}/deploy/${REL} 未 Ready"; exit 1; }
@@ -52,6 +106,38 @@ for c in d.get("spec",{}).get("template",{}).get("spec",{}).get("containers",[])
 [ "${_env_prefix}" = "${RES_PREFIX}" ] \
     || { err "operator RESOURCE_PREFIX=${_env_prefix:-<空>} != ${RES_PREFIX}"; exit 1; }
 ok "operator/config-daemon Ready, RESOURCE_PREFIX=${RES_PREFIX}"
+
+# ①b 非 DaemonSet Pod 应位于 master(与安装端 SRIOV_MASTER_PLACEMENT 默认一致)
+if [ "${_MP_MODE}" = "true" ]; then
+    _nodes_json="$( (SSH "${K}" get nodes -o json 2>/dev/null) || true )"
+    _masters=""
+    _masters_rc=0
+    if [ -n "${_nodes_json}" ]; then
+        _masters="$(printf '%s' "${_nodes_json}" | _sriov_master_nodes 2>/dev/null)" || _masters_rc=$?
+    fi
+    if [ -z "${_nodes_json}" ] || [ "${_masters_rc}" -ne 0 ]; then
+        err "  获取/解析节点列表失败 → 无法校验非 DaemonSet Pod 调度位置"; exit 1
+    elif [ -z "${_masters}" ]; then
+        warn "  未找到带 control-plane/master 标签的节点 → 跳过非 DaemonSet Pod 调度位置校验"
+    else
+        _pods_json="$( (SSH "${K}" -n "${NS}" get pods -o json 2>/dev/null) || true )"
+        _off_rc=0
+        _off="$(printf '%s' "${_pods_json}" | _sriov_non_ds_off_master "${_masters}" 2>/dev/null)" || _off_rc=$?
+        if [ "${_off_rc}" -ne 0 ]; then
+            err "  非 DaemonSet Pod 调度位置校验失败(读取/解析 Pod 列表失败)"; exit 1
+        elif [ -n "${_off}" ]; then
+            err "  以下非 DaemonSet Pod 未位于 master(期望非 DaemonSet 组件均调度到 master):"
+            printf '%s\n' "${_off}" | sed 's/^/    /'
+            err "    排查: kubectl -n ${NS} get pods -o wide; 核对 master 标签/污点与 deployment affinity/toleration;"
+            err "    或确认是否显式设置了 SRIOV_MASTER_PLACEMENT=false"
+            exit 1
+        else
+            ok "  非 DaemonSet Pod 均位于 master 节点"
+        fi
+    fi
+else
+    say "  SRIOV_MASTER_PLACEMENT=false: 跳过非 DaemonSet Pod master 调度位置校验"
+fi
 
 _sriov_csv_to_list() {
     local csv="${1:-}" re="${2:-}" _x; local IFS=','

@@ -20,6 +20,11 @@
 #   · 幂等可重复执行(REPEAT: 1): KubeVirt CR 可能由 cubestack-operator 晚于本模块就绪;
 #     未就绪时跳过 permittedHostDevices 并告警, KubeVirt 就绪后重跑 --steps sriov_passthrough
 #     (或再次全量部署)自动补齐, 无需 --fresh。
+#   · master placement(SRIOV_MASTER_PLACEMENT, 默认 true): 非 DaemonSet 的 operator Deployment
+#     通过 values 强制调度到 master(control-plane nodeSelector + required 亲和 +
+#     master/control-plane/unschedulable toleration); DaemonSet(config-daemon/device-plugin/
+#     metrics-exporter)不受约束。chart 默认 admissionControllers=false, 不生成 webhook/injector
+#     组件; Helm pre-delete hook Job 为 chart 硬编码 preferred 亲和(仅卸载时短暂运行)。
 #   · 镜像: offline-files/sriov/*.tar → 内置 registry <registry>/sriov; 版本钉见 versions/base.yaml。
 #   · chart: vendored 原版 tgz 在 deployments/cubestack-addon/sriov/; 安装时临时解压
 #     crds/ 预应用(SSA)并生成临时 values.yaml, helm 直接用 tgz 安装(仓库不存解压 YAML)。
@@ -46,6 +51,7 @@ RESOURCE="${RES_PREFIX}/${RES_NAME}"
 METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 METAX_CO="cluster-operator"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
+MASTER_PLACEMENT="${SRIOV_MASTER_PLACEMENT:-true}"
 
 # 从 KubeVirt CR 去掉本模块加入的 permittedHostDevices 条目(卸载/回滚共用)。
 _uninstall_kubevirt_host_devices() {
@@ -146,6 +152,9 @@ esac
 case "${RES_NAME}" in
     ''|*[!a-z0-9-]*) err "SRIOV_RESOURCE_NAME=${RES_NAME} 非法(小写字母/数字/-)"; exit 1 ;;
 esac
+if ! _MASTER_PLACEMENT_MODE="$(bool_normalize "${MASTER_PLACEMENT}")"; then
+    err "SRIOV_MASTER_PLACEMENT 仅支持 true|false(当前=${MASTER_PLACEMENT})"; exit 1
+fi
 if [ -z "${SRIOV_PF_NAMES:-}" ] && [ -z "${SRIOV_ROOT_DEVICES:-}" ]; then
     err "SRIOV_PASSTHROUGH_ENABLED=true 需要 SRIOV_PF_NAMES 或 SRIOV_ROOT_DEVICES 至少一项"
     err "  · GPU/加速卡无 netdev 时用 SRIOV_ROOT_DEVICES(PCI BDF, 逗号分隔, 如 0000:3b:00.0)"
@@ -289,6 +298,33 @@ operator:
   fullnameOverride: "${REL}"
   clusterType: kubernetes
   resourcePrefix: "${RES_PREFIX}"
+EOF
+if [ "${_MASTER_PLACEMENT_MODE}" = "true" ]; then
+    cat >> "${VALUES_FILE}" <<'EOF'
+  nodeSelector:
+    node-role.kubernetes.io/control-plane: ""
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchExpressions:
+              - key: node-role.kubernetes.io/control-plane
+                operator: Exists
+  tolerations:
+    - key: node-role.kubernetes.io/master
+      operator: Exists
+      effect: NoSchedule
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+    - key: node.kubernetes.io/unschedulable
+      operator: Exists
+      effect: NoSchedule
+EOF
+else
+    warn "  SRIOV_MASTER_PLACEMENT=false: 非 DaemonSet operator Pod 不强制调度到 master(按 chart 默认)"
+fi
+cat >> "${VALUES_FILE}" <<EOF
 sriovOperatorConfig:
   deploy: true
   disableDrain: ${_DISABLE_DRAIN}

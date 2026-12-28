@@ -23,8 +23,17 @@
 6. patch KubeVirt `permittedHostDevices.pciHostDevices`：资源
    `<resourcePrefix>/<resourceName>`、`externalResourceProvider: true`、厂商选择器 `9999:<device>`。
 
+调度位置：默认 `SRIOV_MASTER_PLACEMENT=true`，非 DaemonSet 的 SR-IOV operator Pod
+（`sriov-network-operator` Deployment）通过 helm values 强制调度到 master（`node-role.kubernetes.io/control-plane`
+nodeSelector + required 亲和 + master/control-plane/`node.kubernetes.io/unschedulable` toleration，
+与 `master-placement.sh` 口径一致）；config-daemon / device-plugin / metrics-exporter 等
+DaemonSet 不受约束。chart 默认 `admissionControllers.enabled=false`，不生成 webhook/injector
+组件；Helm pre-delete hook Job 为 chart 内硬编码 preferred 亲和（仅卸载时短暂运行）。
+显式 `SRIOV_MASTER_PLACEMENT=false` 可恢复 chart 默认调度。
+
 verify 模块 `33_verify_sriov_passthrough.sh`（`--steps verify_sriov_passthrough`）以同一总开关为门禁，
-断言 operator/config-daemon、policy 字段、NodeState、allocatable、MetaX CR/ConfigMap 与 KubeVirt CR；
+断言 operator/config-daemon、非 DaemonSet Pod 位于 master（受 `SRIOV_MASTER_PLACEMENT` 门控）、
+policy 字段、NodeState、allocatable、MetaX CR/ConfigMap 与 KubeVirt CR；
 IOMMU/`vfio-pci` 只做告警。
 
 ## 2. 前置
@@ -66,6 +75,9 @@ SRIOV_PF_NAMES="eth0"
 
 # 单节点/不允许 drain 时
 # SRIOV_DISABLE_DRAIN=true
+
+# 非 DaemonSet operator Pod 默认钉 master；false=按 chart 默认
+# SRIOV_MASTER_PLACEMENT=true
 
 # MetaX vfio 配置（空 vfio 节点=SRIOV_POLICY_NODES；gpus 为空=由 MetaX 默认处理）
 # METAX_VFIO_NODES="worker01"
@@ -115,7 +127,7 @@ sudo ./deploy-cluster.sh --steps verify_sriov_passthrough
 
 ## 5. 验证（含 VMI 冒烟）
 
-`verify_sriov_passthrough` 覆盖到"资源可分配 + MetaX/KubeVirt 配置正确"。完整的 VMI 设备
+`verify_sriov_passthrough` 覆盖到"operator/非 DaemonSet Pod 调度位置 + 资源可分配 + MetaX/KubeVirt 配置正确"。完整的 VMI 设备
 分配验证（需要可启动镜像）手工执行：
 
 ```yaml
@@ -186,4 +198,5 @@ OS 配置（不在范围）。
 | `allocatable` 无资源 | `kubectl -n sriov-network-operator get ds,pods`；确认 `nicSelector.pfNames`/`rootDevices` 与 `numVfs`；确认 device plugin Ready |
 | VMI 调度失败 | KubeVirt CR `permittedHostDevices` 与 `HostDevices` feature gate；`virt-launcher` 日志 |
 | MetaX 配置未生效 | `kubectl -n metax-operator get cm metax-vfio-config -o yaml`；ClusterOperator `virtDriver=vfio-pci` |
+| operator Pod 落到 worker / verify 报非 DaemonSet Pod 未位于 master | `kubectl -n sriov-network-operator get pods -o wide`；确认 `SRIOV_MASTER_PLACEMENT` 未被设为 false；重跑 `--steps sriov_passthrough` 应用 values；检查 master 带 `node-role.kubernetes.io/control-plane` 标签且污点在 toleration 覆盖范围内 |
 | 镜像拉取失败 | registry `sriov/` 命名空间是否有全部 11 个 tag；`offline-files/sriov` tar 是否齐全 |
