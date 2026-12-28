@@ -19,10 +19,6 @@ groups:
     description: VM host networking (CNAO linux-bridge + kubernetes-nmstate)
     consumer: vm_support
     kind: image
-  sriov:
-    description: SR-IOV Network Operator + vfio passthrough stack
-    consumer: sriov_passthrough
-    kind: image
   rdma:
     description: RDMA shared device plugin
     consumer: rdma

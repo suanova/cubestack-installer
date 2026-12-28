@@ -747,31 +747,78 @@ except Exception: pass' || true)"
 [ -n "${K8S_VERSION}" ] || K8S_VERSION="v1.28.0"
 
 # ---------------- 4. helm 原生安装(取代 kubectl apply) ----------------
-# SR-IOV 直通(可选): SRIOV_PASSTHROUGH_ENABLED=true 时把 ClusterOperator 切到 vfio-pci
-# 并写 driver.vfioConfig(metax-vfio-config); 关闭时显式清空 chart 自带的 worker-node1
-# 样例, 保证"默认安装不存在直通配置"。
+# GPU 直通(可选): SRIOV_PASSTHROUGH_ENABLED=true 时由 MetaX vendor stack(本模块为唯一 writer)
+# 把 ClusterOperator 切到 vfio-pci: 写 vendor 身份字段 + virtDriver + driver.vfioConfig;
+# KubeVirt permittedHostDevices 白名单由 55_sriov_passthrough.sh 在平台层就绪后独立 patch。
+# 关闭时显式清空 chart 自带的 worker-node1 样例, 保证"默认安装不存在直通配置"。
 _SRIOV_PT=0
-case "${SRIOV_PASSTHROUGH_ENABLED:-false}" in true|True|1|yes|on) _SRIOV_PT=1 ;; esac
+if [ -n "${SRIOV_PASSTHROUGH_ENABLED:-}" ]; then
+    if ! _sriov_pt_norm="$(bool_normalize "${SRIOV_PASSTHROUGH_ENABLED}")"; then
+        err "SRIOV_PASSTHROUGH_ENABLED=${SRIOV_PASSTHROUGH_ENABLED} 非法(仅支持 true|false/1|0/yes|no/on|off)"
+        exit 1
+    fi
+    [ "${_sriov_pt_norm}" = "true" ] && _SRIOV_PT=1
+fi
 _METAX_VIRT_DRIVER=""
+_METAX_EXPECTED_RESOURCE="metax-tech.com/gpu"
+_METAX_VENDOR_ARGS=(
+    --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain="
+    --set "vendor.charDev=" --set "vendor.virtDriver="
+)
+_METAX_VFIO_NODE_NAMES=()
+_METAX_VFIO_GPUS_EFF=""
 # 必须写到临时目录: WORK_DIR 在 METAX_PKG_DIR(=版本树 offline-files/metax-gpu)内,
 # 写入会被离线完整性门禁判成 extra_file(sealed release 树只读语义)。
-_METAX_SRIOV_VALUES="$(mktemp "${TMPDIR:-/tmp}/metax-sriov-values.XXXXXX")"
+_METAX_VFIO_VALUES="$(mktemp "${TMPDIR:-/tmp}/metax-vfio-values.XXXXXX")"
 if [ "${_SRIOV_PT}" = "1" ]; then
+    [ "${VM_SUPPORT_ENABLED:-false}" = "true" ] \
+        || { err "SRIOV_PASSTHROUGH_ENABLED=true 需要 VM_SUPPORT_ENABLED=true(VM 宿主/CNAO/nmstate 前置)"; exit 1; }
     _METAX_VIRT_DRIVER="${METAX_VIRT_DRIVER:-vfio-pci}"
-    _vfio_nodes="${METAX_VFIO_NODES:-${SRIOV_POLICY_NODES:-${VM_HOSTS:-}}}"
-    _vfio_nodes="$(printf '%s' "${_vfio_nodes}" | tr ',' '\n' | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' | awk 'NF')"
-    _vfio_gpus="${METAX_VFIO_GPUS:-}"
-    python3 - "${_METAX_SRIOV_VALUES}" "${_vfio_gpus}" "${_vfio_nodes//$'\n'/ }" <<'PY' || { err "生成 MetaX vfioConfig overlay 失败"; exit 1; }
+    case "${_METAX_VIRT_DRIVER}" in
+        vfio-pci) ;;
+        *) err "METAX_VIRT_DRIVER=${_METAX_VIRT_DRIVER} 非法; MetaX vendor stack 直通只支持 vfio-pci"; exit 1 ;;
+    esac
+    _vfio_gpus="${METAX_VFIO_GPUS:-all}"
+    _vfio_gpus="$(printf '%s' "${_vfio_gpus}" | tr -d '[:space:]')"
+    case "${_vfio_gpus}" in
+        all) ;;
+        *)
+            printf '%s' "${_vfio_gpus}" | grep -Eq '^[0-9]+(,[0-9]+)*$' \
+                || { err "METAX_VFIO_GPUS=${METAX_VFIO_GPUS:-} 非法(需 all 或逗号分隔 GPU 编号, 如 0,1,2)"; exit 1; }
+            ;;
+    esac
+    _METAX_VFIO_GPUS_EFF="${_vfio_gpus}"
+    _vfio_resolved="$(metax_vfio_targets_resolve)" \
+        || { err "无法解析 MetaX vfio 直通目标节点(检查 METAX_VFIO_NODES/SRIOV_POLICY_NODES/VM_HOSTS)"; exit 1; }
+    mapfile -t _METAX_VFIO_NODE_NAMES <<< "${_vfio_resolved}"
+    [ "${#_METAX_VFIO_NODE_NAMES[@]}" -gt 0 ] || { err "MetaX vfio 直通目标节点为空"; exit 1; }
+    for _n in "${_METAX_VFIO_NODE_NAMES[@]}"; do
+        [ -n "${_n}" ] || continue
+        _ip_node="$(SSH "${K}" get node "${_n}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+        [ -n "${_ip_node}" ] || { err "  ${_n}: 无法读取节点 InternalIP"; exit 1; }
+        _pci_n="$(_node_metax_pci_count "${_ip_node}" "$(ssh_user_for_ip "${_ip_node}")")"
+        case "${_pci_n}" in
+            ''|*[!0-9]*) err "  ${_n}: MetaX PCI 设备探测失败(SSH/探测异常), 拒绝写入 vfio 目标"; exit 1 ;;
+            0) err "  ${_n}: 未发现 MetaX PCI 设备(vendor 0x9999), 不能作为 MetaX vfio 直通目标"; exit 1 ;;
+        esac
+    done
+    _METAX_EXPECTED_RESOURCE="${SRIOV_RESOURCE_PREFIX:-metax-tech.com}/${SRIOV_RESOURCE_NAME:-vfio-gpu}"
+    python3 - "${_METAX_VFIO_VALUES}" "${_METAX_VFIO_GPUS_EFF}" "${_METAX_VFIO_NODE_NAMES[@]}" <<'PY' || { err "生成 MetaX vfioConfig overlay 失败"; exit 1; }
 import json, sys
-out, gpus, nodes = sys.argv[1], sys.argv[2], sys.argv[3]
+out, gpus, nodes = sys.argv[1], sys.argv[2], sys.argv[3:]
 with open(out, "w") as f:
     f.write("driver:\n  vfioConfig:\n")
-    for n in nodes.split():
-        f.write(f"  - nodeName: {n}\n    gpus: {json.dumps(gpus)}\n")
+    for n in nodes:
+        f.write(f"  - nodeName: {json.dumps(n)}\n    gpus: {json.dumps(gpus)}\n")
 PY
-    say "  SR-IOV 直通开启: vendor.virtDriver=${_METAX_VIRT_DRIVER}, vfio 节点=${_vfio_nodes:-<空, 由 32 模块稍后 patch>}"
+    _METAX_VENDOR_ARGS=(
+        --set "vendor.vendorID=0x9999" --set "vendor.driver=metax"
+        --set "vendor.domain=metax-tech.com" --set "vendor.charDev=mxcd"
+        --set "vendor.virtDriver=${_METAX_VIRT_DRIVER}"
+    )
+    say "  GPU 直通开启(MetaX vendor stack): vendorID=0x9999, virtDriver=${_METAX_VIRT_DRIVER}, vfio 节点=${_METAX_VFIO_NODE_NAMES[*]}, gpus=${_METAX_VFIO_GPUS_EFF}"
 else
-    printf 'driver:\n  vfioConfig: []\n' > "${_METAX_SRIOV_VALUES}"
+    printf 'driver:\n  vfioConfig: []\n' > "${_METAX_VFIO_VALUES}"
 fi
 
 say "[4/5] helm 安装 ${METAX_RELEASE_NAME} → ${METAX_NAMESPACE}(registry=${METAX_REGISTRY}, k8s=${K8S_VERSION}) ..."
@@ -791,12 +838,11 @@ helm upgrade --install "${METAX_RELEASE_NAME}" "${CHART_DIR}" \
     --set "maca.deploy=${_MACA_DEPLOY}" \
     --set "maca.payload.registry=${METAX_REGISTRY}" \
     --set "maca.payload.images[0]=${METAX_MACA_IMAGE}" \
-    --set "vendor.vendorID=" --set "vendor.driver=" --set "vendor.domain=" \
-    --set "vendor.charDev=" --set "vendor.virtDriver=${_METAX_VIRT_DRIVER}" \
-    -f "${_METAX_SRIOV_VALUES}" \
+    "${_METAX_VENDOR_ARGS[@]}" \
+    -f "${_METAX_VFIO_VALUES}" \
     --wait --timeout 300s \
     || warn "  helm 安装/等待超时(检查 --set 与 chart; 资源可能已创建, 继续等待 DS)..."
-rm -f "${_METAX_SRIOV_VALUES}"
+rm -f "${_METAX_VFIO_VALUES}"
 
 # ---------------- 5. 等待就绪 + 验证 ----------------
 # 有 GPU 节点: 保持原有完整等待(全部 DS Ready + 解除 master + 打标 + allocatable 验证)
@@ -857,8 +903,8 @@ else
 fi
 unset _MASTER_GPU_SEEN
 
-# 验证节点 GPU allocatable(metax-tech.com/gpu)
-say "  验证节点 GPU 资源 allocatable ..."
+# 验证节点 GPU allocatable(默认 metax-tech.com/gpu; 直通模式为 vendor 暴露的 vfio-gpu)
+say "  验证节点 GPU 资源 allocatable(${_METAX_EXPECTED_RESOURCE}) ..."
 # ⚠ 等待 gpu-device DaemonSet 把设备插件注册进 kubelet(最长 300s)再查 allocatable:
 #   DS Ready ≠ 扩展资源已注册 —— 设备插件启动→ListAndWatch→kubelet 刷新 node status 有
 #   秒级~几十秒时延, 立即查询会误报"未发现 GPU"(2026-09-16 实测此竞态)。
@@ -868,11 +914,12 @@ say "  验证节点 GPU 资源 allocatable ..."
 _gpu_allocatable() {
     (SSH "${K} get nodes -o json 2>/dev/null" || true) | python3 -c 'import json,sys
 try:
+    res=sys.argv[1]
     d=json.load(sys.stdin)
     for n in d["items"]:
-        g=n["status"]["allocatable"].get("metax-tech.com/gpu")
+        g=(n.get("status",{}).get("allocatable",{}) or {}).get(res)
         if g: print(n["metadata"]["name"], g)
-except Exception: pass'
+except Exception: pass' "${_METAX_EXPECTED_RESOURCE}"
 }
 GPU_NODES=""
 # 精简模式 maca.ready 兜底(全路径同样适用: 宿主驱动场景 gpu-label 不打 maca.ready 时补打)
@@ -892,7 +939,7 @@ if [ -n "${GPU_NODES}" ]; then
     ok "节点已发现 GPU 资源, 可调度:"
     echo "    ${GPU_NODES}" | sed 's/^/    /'
 else
-    warn "暂未发现沐曦 GPU 卡(metax-tech.com/gpu allocatable 为空): 当前节点没有沐曦 GPU, GPU Operator 组件已就绪但暂无 GPU 资源可调度"
+    warn "暂未发现 GPU 资源(${_METAX_EXPECTED_RESOURCE} allocatable 为空): 当前节点没有对应 GPU 资源, GPU Operator 组件已就绪但暂无 GPU 资源可调度"
     warn "  后续插入 GPU 卡并确保驱动就绪后, 用 --steps verify_metax_gpu 复查节点是否发现 GPU 资源"
 fi
 
