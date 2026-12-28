@@ -2,7 +2,7 @@
 
 SR-IOV Network Operator v1.7.0 镜像 tar 目录。文件由版本树/离线同步机按
 `versions/base.yaml` 的 `sriov` 组物化后放入（tar 不入 git）。模块
-`32_sriov_passthrough.sh` 从这里逐个 `skopeo copy` 到集群内置 registry 的
+`55_sriov_passthrough.sh` 从这里逐个 `skopeo copy` 到集群内置 registry 的
 `sriov/` 命名空间；缺失任何所需 tar 会 fail-fast 并点名文件。
 
 镜像清单（tar 名见 `versions/base.yaml`）：

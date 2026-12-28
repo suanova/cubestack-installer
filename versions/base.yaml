@@ -375,7 +375,9 @@ images:
   tar: quay.io_nmstate_kubernetes-nmstate-handler_${NMSTATE_VERSION}.tar
 # SR-IOV Network Operator v1.7.0 (optional GPU/NIC vfio-passthrough). Images
 # are published by container-image-mirror under virtualization/* (the operator
-# chart's pinned component tags); kube-rbac-proxy comes from observability/*.
+# chart's pinned component tags); kube-rbac-proxy is pinned directly to the
+# Harbor mirror + digest because the mirror index pin (79029db) predates the
+# v0.23.0 digest (container-image-mirror PR #64).
 - key: sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator
   catalog_id: virtualization/sriov-network-operator
   version: ${SRIOV_VERSION}
@@ -427,8 +429,9 @@ images:
   dest: offline-files/sriov
   tar: ghcr.io_k8snetworkplumbingwg_sriov-network-metrics-exporter_${SRIOV_METRICS_EXPORTER_VERSION}.tar
 - key: sriov:quay.io/brancz/kube-rbac-proxy
-  catalog_id: observability/kube-rbac-proxy
+  source_ref: harbor.isuanova.com/mirrors/quay.io/brancz/kube-rbac-proxy
   version: ${SRIOV_KUBE_RBAC_PROXY_VERSION}
+  digest: sha256:a6075902738eaf1780390561ea998a53a056ef1d2b312bcbf0e2e81fec084b3c
   dest: offline-files/sriov
   tar: quay.io_brancz_kube-rbac-proxy_${SRIOV_KUBE_RBAC_PROXY_VERSION}.tar
 - key: rdma:ghcr.io/mellanox/k8s-rdma-shared-dev-plugin

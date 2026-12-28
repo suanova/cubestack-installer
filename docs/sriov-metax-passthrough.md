@@ -8,7 +8,7 @@
 
 ## 1. 产物与顺序
 
-模块 `32_sriov_passthrough.sh`（`--steps sriov_passthrough`）按顺序执行：
+模块 `55_sriov_passthrough.sh`（排在 `54_platform_modules.sh` 之后，`--steps sriov_passthrough`）按顺序执行：
 
 1. 从 `offline-files/sriov/` 把 SR-IOV v1.7.0 镜像 tar 推到集群内置 registry 的 `sriov/` 命名空间；
 2. `helm upgrade --install sriov-network-operator`（**恒用仓库内 vendored 原版 chart tgz**：
@@ -21,7 +21,8 @@
 5. patch MetaX `ClusterOperator`：`spec.vendor.virtDriver=vfio-pci` +
    `spec.driver.cmInit.vfio.vfio`（生成 `metax-vfio-config` ConfigMap）；
 6. patch KubeVirt `permittedHostDevices.pciHostDevices`：资源
-   `<resourcePrefix>/<resourceName>`、`externalResourceProvider: true`、厂商选择器 `9999:<device>`。
+   `<resourcePrefix>/<resourceName>`、`externalResourceProvider: true`、厂商选择器 `9999:<device>`
+   （平台模块存在时先等待 KubeVirt CR 出现，最长 `KUBEVIRT_CR_WAIT_TIMEOUT` 秒）。
 
 调度位置：默认 `SRIOV_MASTER_PLACEMENT=true`，非 DaemonSet 的 SR-IOV operator Pod
 （`sriov-network-operator` Deployment）通过 helm values 强制调度到 master（`node-role.kubernetes.io/control-plane`
@@ -31,7 +32,7 @@ DaemonSet 不受约束。chart 默认 `admissionControllers.enabled=false`，不
 组件；Helm pre-delete hook Job 为 chart 内硬编码 preferred 亲和（仅卸载时短暂运行）。
 显式 `SRIOV_MASTER_PLACEMENT=false` 可恢复 chart 默认调度。
 
-verify 模块 `33_verify_sriov_passthrough.sh`（`--steps verify_sriov_passthrough`）以同一总开关为门禁，
+verify 模块 `56_verify_sriov_passthrough.sh`（`--steps verify_sriov_passthrough`）以同一总开关为门禁，
 断言 operator/config-daemon、非 DaemonSet Pod 位于 master（受 `SRIOV_MASTER_PLACEMENT` 门控）、
 policy 字段、NodeState、allocatable、MetaX CR/ConfigMap 与 KubeVirt CR；
 IOMMU/`vfio-pci` 只做告警。
@@ -43,7 +44,9 @@ IOMMU/`vfio-pci` 只做告警。
 - `METAX_GPU_ENABLED=true`：MetaX GPU Operator 已安装（`metax-tech.com/gpu`）。
 - 节点 OS（由 OS 团队/手动包负责）：BIOS/内核开启 IOMMU、`vfio-pci` 可用、GPU 的 PF 未被
   宿主驱动/其他插件独占；无 libvirt/qemu 包。
-- KubeVirt（由 `cubestack-operator` 安装）建议先就绪；未安装时本模块会跳过 KubeVirt patch 并告警。
+- KubeVirt（由 `cubestack-operator` 安装）由平台模块异步创建；本模块排在
+  `54_platform_modules` 之后，平台模块存在时会等待 KubeVirt CR 出现（默认 120s，
+  `KUBEVIRT_CR_WAIT_TIMEOUT` 可调）。仍未出现时跳过 KubeVirt patch 并告警。
   模块声明 `REPEAT: 1`（幂等可重复执行）：KubeVirt 安装后**重跑** `--steps sriov_passthrough`
   （或再次全量部署）即可补齐 `permittedHostDevices`；重试无需 `--fresh`
   （`--fresh` 会清空全部断点状态并触发覆盖安装/平台数据保护门禁，影响范围远大于本补丁）。
@@ -87,6 +90,7 @@ SRIOV_PF_NAMES="eth0"
 #   （任一节点采集失败会中止并提示显式设置，不会写入 partial selector）
 # KUBEVIRT_PCI_VENDOR_SELECTOR="9999:xxxx"
 # KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=true
+# KUBEVIRT_CR_WAIT_TIMEOUT=120
 ```
 
 其余默认值（命名空间、release 名、linkType、configurationMode、超时等）见
@@ -121,9 +125,10 @@ sudo ./deploy-cluster.sh --steps verify_sriov_passthrough
 | `.../sriov-network-metrics-exporter` | v1.2.0 |
 | `quay.io/brancz/kube-rbac-proxy` | v0.23.0 |
 
-`versions/base.yaml` 的 `sriov` 组按 `catalog_id`（`virtualization/*`、`observability/kube-rbac-proxy`）
-钉版本；release 物化后 tar 落在版本树 `offline-files/sriov/`，模块逐镜像 `skopeo copy` 到内置 registry。
-任何缺失会 fail-fast 并点名 tar。
+`versions/base.yaml` 的 `sriov` 组：`virtualization/*` 按 `catalog_id` 钉版本；
+`kube-rbac-proxy` 因当前 mirror pin 的 index 缺 v0.23.0 digest，按 Harbor mirror
+`source_ref` + `sha256` digest 直钉（与 t-head exporter 同口径）。release 物化后 tar 落在版本树
+`offline-files/sriov/`，模块逐镜像 `skopeo copy` 到内置 registry。任何缺失会 fail-fast 并点名 tar。
 
 ## 5. 验证（含 VMI 冒烟）
 
@@ -173,7 +178,7 @@ kubectl get vmi vfio-gpu-smoke -w   # 期望 Running / virt-launcher 拿到 VF
 还会把该开关导出为 `true` 并走安装/幂等收敛）：
 
 ```bash
-sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/32_sriov_passthrough.sh
+sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/55_sriov_passthrough.sh
 ```
 
 > ⚠ **卸载范围与保护要求**：本模块卸载会删除全部 7 个 SR-IOV CRD（`*.sriovnetwork.openshift.io`）

@@ -17,9 +17,10 @@
 #     逐节点 SriovNetworkNodePolicy(vfio-pci, pfNames/rootDevices) → 等 NodeState Succeeded →
 #     allocatable 出现 <resourcePrefix>/<resourceName> → patch MetaX ClusterOperator
 #     (virtDriver=vfio-pci + metax-vfio-config) → patch KubeVirt permittedHostDevices。
-#   · 幂等可重复执行(REPEAT: 1): KubeVirt CR 可能由 cubestack-operator 晚于本模块就绪;
-#     未就绪时跳过 permittedHostDevices 并告警, KubeVirt 就绪后重跑 --steps sriov_passthrough
-#     (或再次全量部署)自动补齐, 无需 --fresh。
+#   · 幂等可重复执行(REPEAT: 1): 模块排在平台层(54_platform_modules)之后; 平台模块
+#     存在时等待 KubeVirt CR 出现(KUBEVIRT_CR_WAIT_TIMEOUT, 默认 120s)再 patch;
+#     KubeVirt 仍未就绪时跳过 permittedHostDevices 并告警, 就绪后重跑
+#     --steps sriov_passthrough (或再次全量部署)自动补齐, 无需 --fresh。
 #   · master placement(SRIOV_MASTER_PLACEMENT, 默认 true): 非 DaemonSet 的 operator Deployment
 #     通过 values 强制调度到 master(control-plane nodeSelector + required 亲和 +
 #     master/control-plane/unschedulable toleration); DaemonSet(config-daemon/device-plugin/
@@ -563,6 +564,21 @@ ok "  ClusterOperator virtDriver=${METAX_VIRT_DRIVER:-vfio-pci}, vfio 节点: ${
 say "[5/5] patch KubeVirt permittedHostDevices(${RESOURCE}) ..."
 _KV_DEFERRED=0
 if [ "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}" = "true" ]; then
+    if ! SSH "${K}" -n "${KUBEVIRT_NS}" get kubevirt kubevirt >/dev/null 2>&1; then
+        # 平台 operator 通过 CubeStackCluster CR 异步创建 KubeVirt CR; 平台模块存在时
+        # 短暂等待其出现, 让全量离线安装一步到位(KUBEVIRT_CR_WAIT_TIMEOUT=0 可关闭)。
+        _kv_wait="${KUBEVIRT_CR_WAIT_TIMEOUT:-120}"
+        case "${_kv_wait}" in ''|*[!0-9]*) _kv_wait=120 ;; esac
+        _platform_deploy="${CUBESTACK_PLATFORM_MODULES_DIR:-${REPO_ROOT}/deployments/modules}/deploy.sh"
+        if [ -f "${_platform_deploy}" ] && [ "${_kv_wait}" -gt 0 ]; then
+            say "  等待 KubeVirt CR(${KUBEVIRT_NS}/kubevirt) 由平台 operator 创建(最长 ${_kv_wait}s)..."
+            _kv_deadline=$(( $(date +%s) + _kv_wait ))
+            while ! SSH "${K}" -n "${KUBEVIRT_NS}" get kubevirt kubevirt >/dev/null 2>&1; do
+                [ "$(date +%s)" -lt "${_kv_deadline}" ] || break
+                sleep 5
+            done
+        fi
+    fi
     if ! SSH "${K}" -n "${KUBEVIRT_NS}" get kubevirt kubevirt >/dev/null 2>&1; then
         _KV_DEFERRED=1
         warn "KubeVirt CR(${KUBEVIRT_NS}/kubevirt)不存在, 跳过 permittedHostDevices"

@@ -18,8 +18,8 @@
 #     (404 / tags 列表无此 tag)才补推; 401/403/5xx/传输/响应解析异常 = 无法确认 →
 #     只告警不补推(避免瞬时读失败误把健康 tag 当缺失覆盖);
 #   · 缺失镜像在 OFFLINE_FILES_ROOT 离线树中按 RepoTag/文件名约定匹配源 tar
-#     (metax 去架构后缀 / mirrors/<上游> / 去注册域前缀 / AMD 文件名约定), 匹配到则
-#     skopeo copy docker-archive → docker://${REGISTRY_DIRECT}/<repo>:<tag>; digest 引用推
+#     (metax/sriov 模块命名空间按末段镜像名 / mirrors/<上游> / 去注册域前缀 / AMD 文件名约定),
+#     匹配到则 skopeo copy docker-archive → docker://${REGISTRY_DIRECT}/<repo>:<tag>; digest 引用推
 #     隔离恢复 tag(cubestack-recovery-<algo>-<hex>)后再校验 digest, 绝不占用/覆盖 workload tag;
 #   · 推前复查(避免扫描后发布者补回); 无离线 tar 只告警(不伪造版本); 推送失败/无法确认返回 1。
 # 退出码: 0=无缺失或全部补齐(含无离线 tar 的告警项/registry 不可达跳过); 1=取数/校验/推送失败
@@ -433,6 +433,16 @@ def find_match(repo_path, kind_ref, val):
                     if kind_ref == "digest":
                         score = max(score, 2)
                     elif src_tag == val or src_tag == val + "-" + arch:
+                        score = max(score, 3)
+            # sriov 模块把 chart 镜像统一推到内置 registry 的 sriov/ 命名空间,
+            # 离线 tar 的 RepoTag 则是上游 mirrors 路径(如 ghcr.io/k8snetworkplumbingwg/
+            # sriov-network-operator、quay.io/brancz/kube-rbac-proxy) —— 按末段镜像名匹配。
+            if repo_path.startswith("sriov/"):
+                comp = repo_path.split("/", 1)[1]
+                if src_repo.rsplit("/", 1)[-1] == comp:
+                    if kind_ref == "digest":
+                        score = max(score, 2)
+                    elif src_tag == val:
                         score = max(score, 3)
             if score:
                 cand = (score, t["path"], src_tag)

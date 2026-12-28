@@ -8,7 +8,7 @@
 - Chart layer / tarball sha256: `sha256:7e5e841809226a80766677e0d297bad2f216992f7f2d1d1a9855bb5a398de529`
 
 The repository keeps the **original chart tarball** only. At deploy time
-`32_sriov_passthrough.sh` unpacks it into a temporary directory to pre-apply the
+`55_sriov_passthrough.sh` unpacks it into a temporary directory to pre-apply the
 CRDs and writes the image/operator overrides into a temporary `values.yaml`
 then runs `helm upgrade --install` against the tarball. No extracted chart YAML
 is committed.

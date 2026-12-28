@@ -3,8 +3,8 @@
 set -uo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 DEPLOY="${REPO_ROOT}/deployments/scripts/deploy-cluster.sh"
-MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/32_sriov_passthrough.sh"
-VMOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/33_verify_sriov_passthrough.sh"
+MOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/55_sriov_passthrough.sh"
+VMOD="${REPO_ROOT}/deployments/scripts/modules/03_addon/56_verify_sriov_passthrough.sh"
 METAX="${REPO_ROOT}/deployments/scripts/modules/03_addon/06_metax_gpu.sh"
 CHART_DIR="${REPO_ROOT}/deployments/cubestack-addon/sriov"
 CHART_TGZ="${CHART_DIR}/sriov-network-operator-chart-1.7.0.tgz"
@@ -52,6 +52,11 @@ echo "== ② 打开开关后的调度 =="
 CONF_ON="${TMP}/on.conf"; mk_conf "${CONF_ON}" "SRIOV_PASSTHROUGH_ENABLED=true" "SRIOV_PF_NAMES=\"eth0\""
 out="$(plan "${CONF_ON}" --list)"
 if plan_has sriov_passthrough "$out"; then echo "  ok  计划含 sriov_passthrough"; else echo "  FAIL 计划缺 sriov_passthrough"; fail=1; fi
+_plan_seq="$(printf '%s\n' "${out}" | sed -n 's/^.*本次执行模块: //p' | tr ' ' '\n')"
+_pm_line="$(printf '%s\n' "${_plan_seq}" | grep -nx 'platform_modules' | head -1 | cut -d: -f1)"
+_sv_line="$(printf '%s\n' "${_plan_seq}" | grep -nx 'sriov_passthrough' | head -1 | cut -d: -f1)"
+chk "sriov 排在 platform_modules 之后" "yes" \
+    "$([ -n "${_pm_line}" ] && [ -n "${_sv_line}" ] && [ "${_pm_line}" -lt "${_sv_line}" ] && echo yes || echo no)"
 chk_contains "verbose 显示开关" "SRIOV_PASSTHROUGH_ENABLED=true" "$(plan "${CONF_ON}" --list-steps --verbose)"
 
 echo "== ③ 模块元数据 / 开关门禁 / 卸载分支顺序 =="
@@ -63,7 +68,7 @@ done
 chk_contains "KubeVirt 缺失给出可重试指引" "重跑 --steps sriov_passthrough 即可补齐" "$(cat "${MOD}")"
 chk_contains "重试指引不依赖 --fresh" "重试无需 --fresh" "$(cat "${MOD}")"
 chk_contains "文档重试指引与模块一致" '重跑** `--steps sriov_passthrough`' "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
-chk_contains "文档单组件卸载走模块卸载分支" "CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/32_sriov_passthrough.sh" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+chk_contains "文档单组件卸载走模块卸载分支" "CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/55_sriov_passthrough.sh" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
 chk_contains "文档说明关开关/--steps 不会卸载" "都不会清理" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
 chk_contains "文档指向 cluster-teardown 正确路径" "deployments/scripts/tools/k8s/cluster-teardown.sh --uninstall" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
 chk_contains "verify 模块头" "MODULE: verify_sriov_passthrough" "$(cat "${VMOD}" 2>/dev/null)"
@@ -335,10 +340,13 @@ chk "groups 新增 sriov" "$(awk '/^  sriov:$/{n++} END{print n+0}' "${GROUPFILE
 chk_contains "base 有 sriov 镜像" "sriov:ghcr.io/k8snetworkplumbingwg/sriov-network-operator" "$(cat "${BASE}")"
 chk_contains "base 用 catalog_id" "catalog_id: virtualization/sriov-network-operator" "$(cat "${BASE}")"
 chk_contains "base offline 目录" "dest: offline-files/sriov" "$(cat "${BASE}")"
-chk_contains "kube-rbac-proxy catalog" "catalog_id: observability/kube-rbac-proxy" "$(cat "${BASE}")"
+chk_contains "kube-rbac-proxy 直钉 Harbor mirror" "source_ref: harbor.isuanova.com/mirrors/quay.io/brancz/kube-rbac-proxy" "$(cat "${BASE}")"
+chk_contains "kube-rbac-proxy 直钉 digest" "digest: sha256:a6075902738eaf1780390561ea998a53a056ef1d2b312bcbf0e2e81fec084b3c" "$(cat "${BASE}")"
+chk_contains "dockerignore 排除 offline-files/sriov" $'\ndeployments/offline-files/sriov\n' "$(cat "${REPO_ROOT}/.dockerignore")"
 [ -f "${REPO_ROOT}/deployments/offline-files/sriov/README.md" ] \
     && echo "  ok  offline-files/sriov README" || { echo "  FAIL offline-files/sriov README 缺失"; fail=1; }
 chk_contains "lib-common release 重定向" 'SRIOV_OFFLINE_DIR="${OFFLINE_FILES_ROOT}/sriov"' "$(cat "${REPO_ROOT}/deployments/scripts/lib-common.sh")"
+chk_contains "模块等待 KubeVirt CR" "KUBEVIRT_CR_WAIT_TIMEOUT" "$(cat "${MOD}")"
 
 echo "== ⑥ 配置声明(唯一处 / 默认关) =="
 chk_contains "example 声明总开关" 'SRIOV_PASSTHROUGH_ENABLED="${SRIOV_PASSTHROUGH_ENABLED:-false}"' "$(cat "${EXAMPLE}")"
@@ -346,7 +354,7 @@ chk_absent "defaults 不重复总开关" 'SRIOV_PASSTHROUGH_ENABLED=' "$(cat "${
 for v in SRIOV_NAMESPACE SRIOV_RESOURCE_PREFIX SRIOV_RESOURCE_NAME SRIOV_PF_NAMES \
          SRIOV_ROOT_DEVICES SRIOV_POLICY_NODES SRIOV_NUM_VFS METAX_VIRT_DRIVER \
          METAX_VFIO_NODES KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED KUBEVIRT_PCI_VENDOR_SELECTOR \
-         SRIOV_MASTER_PLACEMENT; do
+         KUBEVIRT_CR_WAIT_TIMEOUT SRIOV_MASTER_PLACEMENT; do
     chk_contains "defaults 声明 ${v}" "${v}=" "$(cat "${DEFAULTS}")"
 done
 _dups="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "${DEFAULTS}" | sort | uniq -d)"
