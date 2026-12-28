@@ -174,7 +174,7 @@ print(",".join(((d.get("spec",{}).get("configuration",{}) or {}).get("developerC
             warn "  KubeVirt CR 未显式列 HostDevices; 由 cubestack-operator kubevirt chart 默认开启, 若 VMI 调度失败请检查" ;; esac
     else
         warn "KubeVirt(${KUBEVIRT_NS}/kubevirt)未安装, 跳过 permittedHostDevices 检查"
-        warn "  cubestack-operator 安装 KubeVirt 后重跑 --steps sriov_passthrough 并复验"
+        warn "  cubestack-operator 安装 KubeVirt 后重跑 --steps sriov_passthrough 补齐(幂等, 无需 --fresh), 再 --steps verify_sriov_passthrough 复验"
     fi
 else
     say "  KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=false, 跳过"

@@ -34,8 +34,10 @@ IOMMU/`vfio-pci` 只做告警。
 - `METAX_GPU_ENABLED=true`：MetaX GPU Operator 已安装（`metax-tech.com/gpu`）。
 - 节点 OS（由 OS 团队/手动包负责）：BIOS/内核开启 IOMMU、`vfio-pci` 可用、GPU 的 PF 未被
   宿主驱动/其他插件独占；无 libvirt/qemu 包。
-- KubeVirt（由 `cubestack-operator` 安装）建议先就绪；未安装时本模块会跳过 KubeVirt patch 并告警，
-  KubeVirt 安装后**重跑** `--steps sriov_passthrough` 即可补上。
+- KubeVirt（由 `cubestack-operator` 安装）建议先就绪；未安装时本模块会跳过 KubeVirt patch 并告警。
+  模块声明 `REPEAT: 1`（幂等可重复执行）：KubeVirt 安装后**重跑** `--steps sriov_passthrough`
+  （或再次全量部署）即可补齐 `permittedHostDevices`；重试无需 `--fresh`
+  （`--fresh` 会清空全部断点状态并触发覆盖安装/平台数据保护门禁，影响范围远大于本补丁）。
 
 ## 3. 配置
 
@@ -70,6 +72,7 @@ SRIOV_PF_NAMES="eth0"
 # METAX_VFIO_GPUS=""
 
 # KubeVirt permittedHostDevices：selectors 空=在直通节点用 lspci 自动采集 9999:<device>
+#   （任一节点采集失败会中止并提示显式设置，不会写入 partial selector）
 # KUBEVIRT_PCI_VENDOR_SELECTOR="9999:xxxx"
 # KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=true
 ```
@@ -153,9 +156,17 @@ kubectl get vmi vfio-gpu-smoke -w   # 期望 Running / virt-launcher 拿到 VF
 
 ## 7. 卸载 / 回滚
 
+单组件卸载需显式调用模块的卸载分支；仅修改 `SRIOV_PASSTHROUGH_ENABLED` 或运行
+`--steps sriov_passthrough` 都不会清理（开关只影响全量部署是否调度本模块，显式 `--steps`
+还会把该开关导出为 `true` 并走安装/幂等收敛）：
+
 ```bash
-sudo ./deploy-cluster.sh --steps sriov_passthrough   # 先把开关置 false，再按模块卸载
+sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/32_sriov_passthrough.sh
 ```
+
+同时把 `cluster.conf` 中 `SRIOV_PASSTHROUGH_ENABLED` 改为 `false`，避免后续全量部署重新安装。
+全集群覆盖安装/拆除时，`deployments/scripts/tools/k8s/cluster-teardown.sh --uninstall`
+也会按安装登记反序调用同一卸载分支。
 
 卸载分支（`CUBESTACK_MODULE_ACTION=uninstall`，优雅覆盖反序调用）会：
 

@@ -4,7 +4,7 @@
 # DESC: 可选 SR-IOV Network Operator + MetaX GPU vfio-passthrough(metax-tech.com/vfio-gpu)
 # PHASE: addon
 # DEFAULT: 0
-# REPEAT: 0
+# REPEAT: 1
 # TOGGLE: SRIOV_PASSTHROUGH_ENABLED
 # UNINSTALL: 1
 # REQUIRES: metax_gpu vm_support k8s_deploy k8s_registry
@@ -17,6 +17,9 @@
 #     逐节点 SriovNetworkNodePolicy(vfio-pci, pfNames/rootDevices) → 等 NodeState Succeeded →
 #     allocatable 出现 <resourcePrefix>/<resourceName> → patch MetaX ClusterOperator
 #     (virtDriver=vfio-pci + metax-vfio-config) → patch KubeVirt permittedHostDevices。
+#   · 幂等可重复执行(REPEAT: 1): KubeVirt CR 可能由 cubestack-operator 晚于本模块就绪;
+#     未就绪时跳过 permittedHostDevices 并告警, KubeVirt 就绪后重跑 --steps sriov_passthrough
+#     (或再次全量部署)自动补齐, 无需 --fresh。
 #   · 镜像: offline-files/sriov/*.tar → 内置 registry <registry>/sriov; 版本钉见 versions/base.yaml。
 #   · chart: vendored 原版 tgz 在 deployments/cubestack-addon/sriov/; 安装时临时解压
 #     crds/ 预应用(SSA)并生成临时 values.yaml, helm 直接用 tgz 安装(仓库不存解压 YAML)。
@@ -433,29 +436,35 @@ ok "  ClusterOperator virtDriver=${METAX_VIRT_DRIVER:-vfio-pci}, vfio 节点: ${
 
 # ---------------- KubeVirt permittedHostDevices ----------------
 say "[5/5] patch KubeVirt permittedHostDevices(${RESOURCE}) ..."
+_KV_DEFERRED=0
 if [ "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}" = "true" ]; then
     if ! SSH "${K}" -n "${KUBEVIRT_NS}" get kubevirt kubevirt >/dev/null 2>&1; then
+        _KV_DEFERRED=1
         warn "KubeVirt CR(${KUBEVIRT_NS}/kubevirt)不存在, 跳过 permittedHostDevices"
-        warn "  KubeVirt 由 cubestack-operator 安装后, 重跑 --steps sriov_passthrough 完成直通配置"
+        warn "  KubeVirt 由 cubestack-operator 安装后, 重跑 --steps sriov_passthrough 即可补齐"
+        warn "  (本模块幂等可重复执行, 重试无需 --fresh; --fresh 会清空全部断点状态并触发覆盖/数据保护门禁)"
     else
         _selectors_csv="${KUBEVIRT_PCI_VENDOR_SELECTOR:-}"
         if [ -z "${_selectors_csv}" ]; then
+            _selector_detect_err() {  # <reason>: 自动采集不可信时 fail-fast, 绝不写入 partial selector
+                err "无法自动采集 MetaX PCI selector($1)"
+                err "  请显式设置 KUBEVIRT_PCI_VENDOR_SELECTOR=9999:<device>, 或在直通节点执行: lspci -Dn | awk '\$3 ~ /^9999:/ {print \$3}'"
+                exit 1
+            }
             _detect=""
             for _n in "${NODE_NAMES[@]}"; do
                 _ip="$(SSH "${K}" get node "${_n}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
-                [ -n "${_ip}" ] || continue
+                [ -n "${_ip}" ] || _selector_detect_err "${_n}: 无法获取 InternalIP"
                 _u="$(ssh_user_for_ip "${_ip}")"
-                _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" \
-                    "sudo lspci -Dn 2>/dev/null | awk 'tolower(\$3) ~ /^9999:/ {print tolower(\$3)}'" </dev/null 2>/dev/null || true)"
+                if ! _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" \
+                    "out=\$(sudo lspci -Dn 2>/dev/null) || exit 1; printf '%s\\n' \"\$out\" | awk 'tolower(\$3) ~ /^9999:/ {print tolower(\$3)}'" </dev/null 2>/dev/null)"; then
+                    _selector_detect_err "${_n}: SSH/lspci 采集失败"
+                fi
                 [ -n "${_out}" ] && _detect="${_detect}${_out}
 "
             done
             _detect="$(printf '%s' "${_detect}" | awk 'NF' | sort -u)"
-            [ -n "${_detect}" ] || {
-                err "无法自动采集 MetaX PCI selector; 请显式设置 KUBEVIRT_PCI_VENDOR_SELECTOR=9999:<device>"
-                err "  在直通节点执行: lspci -Dn | awk '\$3 ~ /^9999:/ {print \$3}'"
-                exit 1
-            }
+            [ -n "${_detect}" ] || _selector_detect_err "直通节点未发现 9999:* PCI 设备"
             _selectors_csv="$(printf '%s\n' "${_detect}" | paste -sd, -)"
         fi
         _sriov_csv_array _selectors "${_selectors_csv}" "KUBEVIRT_PCI_VENDOR_SELECTOR" '^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$'
@@ -481,4 +490,8 @@ else
 fi
 
 record_installed_component sriov_passthrough
-ok "SR-IOV 直通配置完成: ${RESOURCE} 可分配而节点 ${NODE_NAMES[*]}; MetaX virtDriver=vfio-pci"
+if [ "${_KV_DEFERRED}" = "1" ]; then
+    ok "SR-IOV 直通主体完成(operator/policy/vfio); KubeVirt permittedHostDevices 待就绪后重跑 --steps sriov_passthrough 补齐"
+else
+    ok "SR-IOV 直通配置完成: ${RESOURCE} 可分配而节点 ${NODE_NAMES[*]}; MetaX virtDriver=vfio-pci"
+fi

@@ -55,11 +55,17 @@ if plan_has sriov_passthrough "$out"; then echo "  ok  计划含 sriov_passthrou
 chk_contains "verbose 显示开关" "SRIOV_PASSTHROUGH_ENABLED=true" "$(plan "${CONF_ON}" --list-steps --verbose)"
 
 echo "== ③ 模块元数据 / 开关门禁 / 卸载分支顺序 =="
-for k in "MODULE: sriov_passthrough" "PHASE: addon" "DEFAULT: 0" "REPEAT: 0" \
+for k in "MODULE: sriov_passthrough" "PHASE: addon" "DEFAULT: 0" "REPEAT: 1" \
          "TOGGLE: SRIOV_PASSTHROUGH_ENABLED" "UNINSTALL: 1" \
          "REQUIRES: metax_gpu vm_support k8s_deploy k8s_registry"; do
     chk_contains "模块头 ${k}" "${k}" "$(cat "${MOD}" 2>/dev/null)"
 done
+chk_contains "KubeVirt 缺失给出可重试指引" "重跑 --steps sriov_passthrough 即可补齐" "$(cat "${MOD}")"
+chk_contains "重试指引不依赖 --fresh" "重试无需 --fresh" "$(cat "${MOD}")"
+chk_contains "文档重试指引与模块一致" '重跑** `--steps sriov_passthrough`' "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+chk_contains "文档单组件卸载走模块卸载分支" "CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon/32_sriov_passthrough.sh" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+chk_contains "文档说明关开关/--steps 不会卸载" "都不会清理" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
+chk_contains "文档指向 cluster-teardown 正确路径" "deployments/scripts/tools/k8s/cluster-teardown.sh --uninstall" "$(cat "${REPO_ROOT}/docs/sriov-metax-passthrough.md")"
 chk_contains "verify 模块头" "MODULE: verify_sriov_passthrough" "$(cat "${VMOD}" 2>/dev/null)"
 chk_contains "verify 以总开关为门禁" 'SRIOV_PASSTHROUGH_ENABLED:-false}" in' "$(cat "${VMOD}" 2>/dev/null)"
 uninstall_line="$(grep -n 'CUBESTACK_MODULE_ACTION.*uninstall' "${MOD}" | head -1 | cut -d: -f1)"
@@ -86,6 +92,9 @@ chk_contains "等 NodeState Succeeded" 'sriovnetworknodestate' "$(cat "${MOD}")"
 chk_contains "MetaX virtDriver" '"virtDriver": driver' "$(cat "${MOD}")"
 chk_contains "MetaX vfio cmInit" '"vfio": {"vfio": text}' "$(cat "${MOD}")"
 chk_contains "KubeVirt permittedHostDevices" 'permittedHostDevices' "$(cat "${MOD}")"
+chk_contains "selector 自动采集失败 fail-fast" '_selector_detect_err()' "$(cat "${MOD}")"
+chk_contains "selector 采集保留 lspci 失败状态" 'out=\$(sudo lspci -Dn 2>/dev/null) || exit 1' "$(cat "${MOD}")"
+chk_absent "selector 采集不静默跳过失败" '|| continue' "$(sed -n '/_selectors_csv=/,/paste -sd, -/p' "${MOD}")"
 chk_contains "externalResourceProvider" 'externalResourceProvider' "$(cat "${MOD}")"
 chk_contains "MetaX patch 走 stdin" '--patch-file=/dev/stdin' "$(cat "${MOD}")"
 chk_absent "MetaX patch 不内联含空格 JSON" '-p "${_vfio_patch}"' "$(cat "${MOD}")"
