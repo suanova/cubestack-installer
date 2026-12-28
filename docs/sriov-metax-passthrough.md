@@ -16,8 +16,8 @@
    - `spec.vendor.vendorID=0x9999`、`domain=metax-tech.com`、`charDev=mxcd`、`driver=metax`、
      `virtDriver=vfio-pci`（缺 vendor 字段会让 labelgen 把 `gpu.installed` 置 false，
      MetaX 全部 DaemonSet 缩到 0，`metax-tech.com/gpu` 与 `metax-tech.com/vfio-gpu` 都不出现）；
-   - `driver.vfioConfig`：逐目标节点写 `nodeName` 与 `gpus`（`METAX_VFIO_GPUS` 默认 `all`，
-     也可写显式编号 `0,1,2`；空值/非法格式 fail-fast；目标节点先解析为 K8s node name 并校验
+   - `driver.vfioConfig`：逐目标节点写 `nodeName` 与 `gpus`（`METAX_VFIO_GPUS` 未设置时默认 `all`，
+     也可写显式编号 `0,1,2`；**显式空值**/非法格式 fail-fast；目标节点先解析为 K8s node name 并校验
      存在、含 MetaX PCI 设备 vendor `0x9999`）。
    关闭开关时只清空 chart 自带的 `vfioConfig` 样例，保持默认安装不变。
 
@@ -75,7 +75,7 @@ SRIOV_PASSTHROUGH_ENABLED=true
 # METAX_VFIO_NODES="worker01,worker02"
 # 兼容旧名: SRIOV_POLICY_NODES="worker01,worker02"
 
-# 每节点 gpus: all(默认) 或逗号分隔编号(如 0,1,2)；空/非法会 fail-fast
+# 每节点 gpus: 未设置默认 all；显式空值/非法会 fail-fast；也可写逗号分隔编号(如 0,1,2)
 # METAX_VFIO_GPUS=all
 
 # 资源名固定为 metax-tech.com/vfio-gpu（MetaX vendor stack 契约，不可覆盖）

@@ -40,7 +40,7 @@ METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 METAX_CO="cluster-operator"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
 METAX_VIRT_DRIVER="${METAX_VIRT_DRIVER:-vfio-pci}"
-METAX_VFIO_GPUS_EFF="$(printf '%s' "${METAX_VFIO_GPUS:-all}" | tr -d '[:space:]')"
+METAX_VFIO_GPUS_EFF="$(metax_vfio_gpus_resolve)" || exit 1
 
 init_remote_kubectl || exit 1
 
@@ -301,7 +301,7 @@ fi
 
 say "④ 节点 IOMMU/vfio-pci 前置(只检查/告警, 不配置) ..."
 for _n in "${NODE_NAMES[@]}"; do
-    _ip="$(SSH "${K}" get node "${_n}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+    _ip="$(SSH "${K} get node ${_n} -o jsonpath='{.status.addresses[?(@.type==\"InternalIP\")].address}' 2>/dev/null" || true)"
     [ -n "${_ip}" ] || continue
     _u="$(ssh_user_for_ip "${_ip}")"
     _out="$(ssh -i "${SSH_KEY}" -o BatchMode=yes ${SSH_OPTS} -o ConnectTimeout=8 "${_u}@${_ip}" \

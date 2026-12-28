@@ -778,23 +778,14 @@ if [ "${_SRIOV_PT}" = "1" ]; then
         vfio-pci) ;;
         *) err "METAX_VIRT_DRIVER=${_METAX_VIRT_DRIVER} 非法; MetaX vendor stack 直通只支持 vfio-pci"; exit 1 ;;
     esac
-    _vfio_gpus="${METAX_VFIO_GPUS:-all}"
-    _vfio_gpus="$(printf '%s' "${_vfio_gpus}" | tr -d '[:space:]')"
-    case "${_vfio_gpus}" in
-        all) ;;
-        *)
-            printf '%s' "${_vfio_gpus}" | grep -Eq '^[0-9]+(,[0-9]+)*$' \
-                || { err "METAX_VFIO_GPUS=${METAX_VFIO_GPUS:-} 非法(需 all 或逗号分隔 GPU 编号, 如 0,1,2)"; exit 1; }
-            ;;
-    esac
-    _METAX_VFIO_GPUS_EFF="${_vfio_gpus}"
+    _METAX_VFIO_GPUS_EFF="$(metax_vfio_gpus_resolve)" || exit 1
     _vfio_resolved="$(metax_vfio_targets_resolve)" \
         || { err "无法解析 MetaX vfio 直通目标节点(检查 METAX_VFIO_NODES/SRIOV_POLICY_NODES/VM_HOSTS)"; exit 1; }
     mapfile -t _METAX_VFIO_NODE_NAMES <<< "${_vfio_resolved}"
     [ "${#_METAX_VFIO_NODE_NAMES[@]}" -gt 0 ] || { err "MetaX vfio 直通目标节点为空"; exit 1; }
     for _n in "${_METAX_VFIO_NODE_NAMES[@]}"; do
         [ -n "${_n}" ] || continue
-        _ip_node="$(SSH "${K}" get node "${_n}" -o jsonpath='{.status.addresses[?(@.type=="InternalIP")].address}' 2>/dev/null || true)"
+        _ip_node="$(SSH "${K} get node ${_n} -o jsonpath='{.status.addresses[?(@.type==\"InternalIP\")].address}' 2>/dev/null" || true)"
         [ -n "${_ip_node}" ] || { err "  ${_n}: 无法读取节点 InternalIP"; exit 1; }
         _pci_n="$(_node_metax_pci_count "${_ip_node}" "$(ssh_user_for_ip "${_ip_node}")")"
         case "${_pci_n}" in

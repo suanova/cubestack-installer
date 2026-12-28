@@ -90,6 +90,9 @@ chk_contains "56 断言设备插件归属函数" '_verify_metax_device_plugin_ow
 chk_contains "56 断言 devicePlugin.deploy" 'spec.devicePlugin.deploy' "$(cat "${VMOD}")"
 chk_contains "56 校验 daemonsets(pods) 归属" 'get daemonsets -o json' "$(cat "${VMOD}")"
 chk_contains "56 校验目标节点设备插件 Pod Ready" '目标节点缺少 MetaX 设备插件' "$(cat "${VMOD}")"
+_jsonpath_remote="jsonpath='{.status.addresses[?(@.type==\\\"InternalIP\\\")].address}'"
+chk_contains "06 InternalIP jsonpath 保留远端引号" "${_jsonpath_remote}" "$(cat "${METAX}")"
+chk_contains "56 InternalIP jsonpath 保留远端引号" "${_jsonpath_remote}" "$(cat "${VMOD}")"
 
 echo "== ⑤ MetaX vendor stack 单 writer(06_metax_gpu.sh) =="
 chk_contains "MetaX 模块支持显式 vfio vendor 字段" '--set "vendor.vendorID=0x9999"' "$(cat "${METAX}")"
@@ -98,8 +101,11 @@ chk_contains "MetaX 模块写 charDev" '--set "vendor.charDev=mxcd"' "$(cat "${M
 chk_contains "MetaX 模块写 driver" '--set "vendor.driver=metax"' "$(cat "${METAX}")"
 chk_contains "MetaX 模块写 virtDriver" '--set "vendor.virtDriver=${_METAX_VIRT_DRIVER}"' "$(cat "${METAX}")"
 chk_contains "MetaX 模块解析 K8s node name" 'metax_vfio_targets_resolve' "$(cat "${METAX}")"
-chk_contains "MetaX 模块 gpus 默认 all" 'METAX_VFIO_GPUS:-all' "$(cat "${METAX}")"
-chk_contains "MetaX 模块校验 gpus 非空/格式" 'METAX_VFIO_GPUS=${METAX_VFIO_GPUS:-} 非法' "$(cat "${METAX}")"
+chk_contains "MetaX 模块用共享 gpus 解析" 'metax_vfio_gpus_resolve' "$(cat "${METAX}")"
+chk_contains "MetaX 模块校验 gpus 非空/格式" 'METAX_VFIO_GPUS=${_raw} 非法' "$(cat "${LIB}")"
+chk_contains "lib-common 共享 gpus 解析" 'metax_vfio_gpus_resolve()' "$(cat "${LIB}")"
+chk_contains "defaults gpus 未设置才默认 all" 'METAX_VFIO_GPUS="${METAX_VFIO_GPUS-all}"' "$(cat "${DEFAULTS}")"
+chk_absent "defaults gpus 不吞显式空值" 'METAX_VFIO_GPUS="${METAX_VFIO_GPUS:-all}"' "$(cat "${DEFAULTS}")"
 chk_contains "MetaX 模块写 vfioConfig" 'driver:\n  vfioConfig:\n' "$(cat "${METAX}")"
 chk_contains "MetaX 模块默认清空 vfio 样例" 'vfioConfig: []' "$(cat "${METAX}")"
 chk_absent "MetaX 模块无旧 32 模块提示" "由 32 模块稍后 patch" "$(cat "${METAX}")"
@@ -271,6 +277,66 @@ if bash "${_BV}/harness.sh" >/dev/null 2>&1; then
     echo "  ok  MetaX 设备插件归属: 正常通过 / 非 MetaX 镜像 / 缺 Ready Pod / deploy=false 均失败"
 else
     echo "  FAIL MetaX 设备插件归属行为回归"; fail=1
+fi
+
+echo "== ⑧d 行为回归: metax_vfio_gpus_resolve =="
+{
+    printf 'set -euo pipefail\nerr(){ echo "ERR:$*" >&2; }\n'
+    awk '/^metax_vfio_gpus_resolve\(\)/,/^}/' "${LIB}"
+    cat <<'TALLY'
+unset METAX_VFIO_GPUS
+[ "$(metax_vfio_gpus_resolve)" = "all" ]
+METAX_VFIO_GPUS=""
+if metax_vfio_gpus_resolve >/dev/null 2>&1; then exit 1; fi
+METAX_VFIO_GPUS="   "
+if metax_vfio_gpus_resolve >/dev/null 2>&1; then exit 1; fi
+METAX_VFIO_GPUS=" all "
+[ "$(metax_vfio_gpus_resolve)" = "all" ]
+METAX_VFIO_GPUS="0, 1,2"
+[ "$(metax_vfio_gpus_resolve)" = "0,1,2" ]
+METAX_VFIO_GPUS="0,,1"
+if metax_vfio_gpus_resolve >/dev/null 2>&1; then exit 1; fi
+TALLY
+} > "${TMP}/gpus-harness.sh"
+if bash "${TMP}/gpus-harness.sh" >/dev/null 2>&1; then
+    echo "  ok  gpus: 未设置=all / 显式空与非法失败 / 空白归一化"
+else
+    echo "  FAIL gpus 解析行为回归"; fail=1
+fi
+
+echo "== ⑧e 行为回归: 节点解析循环不被 SSH 吞 stdin =="
+{
+    cat <<'HARNESS'
+set -euo pipefail
+err(){ echo "ERR:$*" >&2; }
+K="kubectl"
+node_ip_by_hostname(){ return 1; }
+vm_hosts_resolve(){ return 1; }
+SSH(){
+    cat >/dev/null 2>&1 || true   # 模拟未关闭 stdin 的 ssh 吞掉调用方 stdin
+    case " $* " in
+        *" get node "*)
+            case "${!#}" in node1|node2) return 0 ;; *) return 1 ;; esac ;;
+        *) return 1 ;;
+    esac
+}
+HARNESS
+    awk '/^k8s_node_name_for_host\(\)/,/^}/' "${LIB}"
+    awk '/^metax_vfio_targets_resolve\(\)/,/^}/' "${LIB}"
+    cat <<'TALLY'
+METAX_VFIO_NODES="node1,node2"
+out="$(metax_vfio_targets_resolve)"
+[ "${out}" = $'node1\nnode2' ] || { echo "expected both nodes, got: ${out}" >&2; exit 1; }
+METAX_VFIO_NODES="node1,missing"
+if out="$(metax_vfio_targets_resolve 2>/dev/null)"; then
+    echo "missing node was not rejected: ${out}" >&2; exit 1
+fi
+TALLY
+} > "${TMP}/stdin-harness.sh"
+if bash "${TMP}/stdin-harness.sh" >/dev/null 2>&1; then
+    echo "  ok  节点解析循环: 两个目标均解析 / 缺失节点被拒绝"
+else
+    echo "  FAIL 节点解析循环 stdin 行为回归"; fail=1
 fi
 
 echo "== ⑨ 版本基线自检 =="

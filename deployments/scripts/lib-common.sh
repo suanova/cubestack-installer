@@ -3136,7 +3136,8 @@ metax_vfio_targets_resolve() {
     [ -n "${_csv}" ] || return 1
     while IFS= read -r _h; do
         [ -n "${_h}" ] || continue
-        _n="$(k8s_node_name_for_host "${_h}")" || {
+        # 独立 stdin: 防止 SSH 读取并吞掉本循环的后续目标节点
+        _n="$(k8s_node_name_for_host "${_h}" </dev/null)" || {
             err "无法把 '${_h}' 解析为 K8s node(检查 METAX_VFIO_NODES/SRIOV_POLICY_NODES/VM_HOSTS)"
             return 1
         }
@@ -3146,6 +3147,27 @@ metax_vfio_targets_resolve() {
     done <<< "${_csv}"
     [ -n "${_out}" ] || return 1
     printf '%s' "${_out}"
+    return 0
+}
+
+# 解析 MetaX VFIO GPU 选择: 仅未设置时默认 all; 显式空值/非法格式 fail-fast。
+# 输出归一化后的值(all 或逗号分隔 GPU 编号)。
+metax_vfio_gpus_resolve() {
+    local _raw _v
+    if [ "${METAX_VFIO_GPUS+x}" = "x" ]; then
+        _raw="${METAX_VFIO_GPUS}"
+    else
+        _raw="all"
+    fi
+    _v="$(printf '%s' "${_raw}" | tr -d '[:space:]')"
+    case "${_v}" in
+        all) ;;
+        *)
+            printf '%s' "${_v}" | grep -Eq '^[0-9]+(,[0-9]+)*$' \
+                || { err "METAX_VFIO_GPUS=${_raw} 非法(需 all 或逗号分隔 GPU 编号, 如 0,1,2; 不允许空)"; return 1; }
+            ;;
+    esac
+    printf '%s\n' "${_v}"
     return 0
 }
 

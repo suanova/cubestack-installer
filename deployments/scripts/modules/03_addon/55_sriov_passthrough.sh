@@ -40,7 +40,7 @@ METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 METAX_CO="cluster-operator"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
 METAX_VIRT_DRIVER="${METAX_VIRT_DRIVER:-vfio-pci}"
-METAX_VFIO_GPUS_EFF="$(printf '%s' "${METAX_VFIO_GPUS:-all}" | tr -d '[:space:]')"
+METAX_VFIO_GPUS_EFF=""
 
 _sriov_csv_to_list() {  # <csv> [validate-regex] → 每行一项(trim/去空); 失败返回 1
     local csv="${1:-}" re="${2:-}" _x
@@ -228,6 +228,8 @@ _vm_on="$(bool_normalize "${VM_SUPPORT_ENABLED:-false}" 2>/dev/null || true)"
 _metax_on="$(bool_normalize "${METAX_GPU_ENABLED:-false}" 2>/dev/null || true)"
 [ "${_metax_on}" = "true" ] \
     || { err "SRIOV_PASSTHROUGH_ENABLED=true 需要 METAX_GPU_ENABLED=true(MetaX GPU Operator 前置)"; exit 1; }
+
+METAX_VFIO_GPUS_EFF="$(metax_vfio_gpus_resolve)" || exit 1
 
 if ! _KV_PHD_ENABLED="$(bool_normalize "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}")"; then
     err "KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-} 非法"
