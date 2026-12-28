@@ -23,9 +23,9 @@
 #     KUBEVIRT_CR_WAIT_TIMEOUT(默认 120s); 仍缺失则跳过且不写安装登记(就绪后重跑自动补齐)。
 #   · 所有权: patch KubeVirt 前先写 installing 登记并校验可读回(中断后可卸载清理);
 #     uninstall 只移除 KubeVirt permittedHostDevices 中 resourceName 为本模块资源名的条目,
-#     不改 MetaX ClusterOperator(MetaX 配置归 metax_gpu 所有)。
+#     不受 KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED 影响, 不改 MetaX ClusterOperator(MetaX 配置归 metax_gpu 所有)。
 #   · 节点 IOMMU/ACS/vfio-pci 内核前置不在模块范围(节点 OS 配置; verify 只告警)。
-# 数据源: cluster.conf (SRIOV_RESOURCE_* / METAX_VFIO_* / KUBEVIRT_* / VM_HOSTS)
+# 数据源: cluster.conf (METAX_VFIO_* / KUBEVIRT_* / VM_HOSTS)
 # 用法:   sudo ./deploy-cluster.sh --steps sriov_passthrough
 # ============================================================
 set -euo pipefail
@@ -34,9 +34,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-RES_PREFIX="${SRIOV_RESOURCE_PREFIX:-metax-tech.com}"
-RES_NAME="${SRIOV_RESOURCE_NAME:-vfio-gpu}"
-RESOURCE="${RES_PREFIX}/${RES_NAME}"
+# MetaX vendor stack 固定暴露 metax-tech.com/vfio-gpu, 不提供资源名覆盖。
+RESOURCE="metax-tech.com/vfio-gpu"
 METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 METAX_CO="cluster-operator"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
@@ -207,14 +206,6 @@ if [ "${CUBESTACK_MODULE_ACTION:-install}" = "uninstall" ]; then
         *)
             err "  sriov_passthrough: 读取安装登记失败 → 无法确认归属, 中止卸载(未做任何修改)"; exit 1 ;;
     esac
-    if ! _kv_phd="$(bool_normalize "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}")"; then
-        err "KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-} 非法"
-        exit 1
-    fi
-    if [ "${_kv_phd}" != "true" ]; then
-        say "  KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED=false, 跳过 KubeVirt permittedHostDevices 清理"
-        exit 0
-    fi
     if ! _kubevirt_cr_present; then
         say "  KubeVirt CR(${KUBEVIRT_NS}/kubevirt)不存在, 无需清理"
         exit 0

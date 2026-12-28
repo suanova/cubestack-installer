@@ -104,14 +104,18 @@ chk_contains "MetaX 模块写 vfioConfig" 'driver:\n  vfioConfig:\n' "$(cat "${M
 chk_contains "MetaX 模块默认清空 vfio 样例" 'vfioConfig: []' "$(cat "${METAX}")"
 chk_absent "MetaX 模块无旧 32 模块提示" "由 32 模块稍后 patch" "$(cat "${METAX}")"
 chk_contains "MetaX 模块校验目标节点有沐曦 PCI" '未发现 MetaX PCI 设备(vendor 0x9999)' "$(cat "${METAX}")"
-chk_contains "MetaX 模块按开关切换期望资源" '_METAX_EXPECTED_RESOURCE="${SRIOV_RESOURCE_PREFIX:-metax-tech.com}/${SRIOV_RESOURCE_NAME:-vfio-gpu}"' "$(cat "${METAX}")"
+chk_contains "MetaX 模块按开关切换期望资源" '_METAX_EXPECTED_RESOURCE="metax-tech.com/vfio-gpu"' "$(cat "${METAX}")"
 chk_contains "lib-common 共享节点解析" 'metax_vfio_targets_resolve()' "$(cat "${LIB}")"
 
 echo "== ⑥ KubeVirt 白名单: 显式 selector / 开关归一化 / 所有权 =="
 chk_contains "55 要求显式 selector" '需要显式设置 KUBEVIRT_PCI_VENDOR_SELECTOR' "$(cat "${MOD}")"
 chk_contains "55 校验 selector 格式" '^[0-9A-Fa-f]{4}:[0-9A-Fa-f]{4}$' "$(cat "${MOD}")"
-chk_contains "55 归一化 KubeVirt 开关(安装/卸载)" 'bool_normalize "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}"' "$(cat "${MOD}")"
+chk_contains "55 归一化 KubeVirt 开关(安装)" 'bool_normalize "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}"' "$(cat "${MOD}")"
 chk_contains "verify 归一化 KubeVirt 开关" 'bool_normalize "${KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED:-true}"' "$(cat "${VMOD}")"
+_uninst_l="$(grep -n 'CUBESTACK_MODULE_ACTION.*uninstall' "${MOD}" | head -1 | cut -d: -f1)"
+_install_l="$(grep -n '总开关 / 前置校验' "${MOD}" | head -1 | cut -d: -f1)"
+chk "55 卸载不按 KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED 跳过清理" "no" \
+    "$(sed -n "${_uninst_l},$((_install_l-1))p" "${MOD}" | grep -q 'KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED' && echo yes || echo no)"
 chk_contains "55 支持 externalResourceProvider 开关" 'KUBEVIRT_HOST_DEVICE_EXTERNAL_PROVIDER' "$(cat "${MOD}")"
 chk_contains "55 等 MetaX stack 就绪" '_metax_stack_ready' "$(cat "${MOD}")"
 chk_contains "55 等 vfio-gpu allocatable" 'allocatable %s=%s(期望 >0)' "$(cat "${MOD}")"
@@ -144,7 +148,7 @@ chk_absent "defaults 不重复总开关" 'SRIOV_PASSTHROUGH_ENABLED=' "$(cat "${
 chk_absent "defaults 无 SR-IOV operator 版本" 'SRIOV_VERSION=' "$(cat "${DEFAULTS}")"
 chk_absent "defaults 无网卡 PF 变量" 'SRIOV_PF_NAMES=' "$(cat "${DEFAULTS}")"
 chk_absent "defaults 无 master placement 变量" 'SRIOV_MASTER_PLACEMENT=' "$(cat "${DEFAULTS}")"
-for v in SRIOV_RESOURCE_PREFIX SRIOV_RESOURCE_NAME METAX_VIRT_DRIVER METAX_VFIO_NODES \
+for v in METAX_VIRT_DRIVER METAX_VFIO_NODES \
          SRIOV_POLICY_NODES METAX_VFIO_GPUS METAX_VFIO_READY_TIMEOUT \
          KUBEVIRT_NAMESPACE KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED \
          KUBEVIRT_PCI_VENDOR_SELECTOR KUBEVIRT_HOST_DEVICE_EXTERNAL_PROVIDER \
@@ -153,6 +157,10 @@ for v in SRIOV_RESOURCE_PREFIX SRIOV_RESOURCE_NAME METAX_VIRT_DRIVER METAX_VFIO_
 done
 _dups="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "${DEFAULTS}" | sort | uniq -d)"
 chk "defaults 单文件无重复赋值" "${_dups:-none}" "none"
+for _f in "${MOD}" "${VMOD}" "${METAX}" "${DEFAULTS}" "${REPO_ROOT}/docs/sriov-metax-passthrough.md"; do
+    chk_absent "$(basename "$_f"): 无 SRIOV_RESOURCE_PREFIX 覆盖" "SRIOV_RESOURCE_PREFIX" "$(cat "$_f")"
+    chk_absent "$(basename "$_f"): 无 SRIOV_RESOURCE_NAME 覆盖" "SRIOV_RESOURCE_NAME" "$(cat "$_f")"
+done
 _dups2="$(grep -oE '^[A-Za-z_][A-Za-z0-9_]*=' "${EXAMPLE}" | sort | uniq -d)"
 chk "example 单文件无重复赋值" "${_dups2:-none}" "none"
 
@@ -163,7 +171,7 @@ _BH="${TMP}/behav"; mkdir -p "${_BH}"
 set -euo pipefail
 err(){ echo "ERR:$*" >&2; }
 warn(){ :; }
-RES_PREFIX="metax-tech.com"; RES_NAME="vfio-gpu"; RESOURCE="$RES_PREFIX/$RES_NAME"
+RESOURCE="metax-tech.com/vfio-gpu"
 METAX_NS="metax-operator"; METAX_CO="cluster-operator"; KUBEVIRT_NS="kubevirt"
 METAX_VIRT_DRIVER="vfio-pci"; METAX_VFIO_GPUS_EFF="all"; _KV_EXT_PROVIDER="true"
 K="kubectl"

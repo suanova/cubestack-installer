@@ -30,7 +30,7 @@
    - 在修改 KubeVirt 前先写入并读回校验 `sriov_passthrough` 的 `installing` 安装登记（中断后
      可由支持的单组件卸载清理）；随后 patch KubeVirt
      `spec.configuration.permittedHostDevices.pciHostDevices`：
-     - 资源名 = `${SRIOV_RESOURCE_PREFIX}/${SRIOV_RESOURCE_NAME}`（默认 `metax-tech.com/vfio-gpu`）；
+     - 资源名固定为 MetaX vendor stack 暴露的 `metax-tech.com/vfio-gpu`（不提供覆盖变量）；
      - selector 必须显式配置 `KUBEVIRT_PCI_VENDOR_SELECTOR`（逗号分隔 `VVVV:DDDD`；MetaX
        MXC500 为 `9999:4001`，其他型号/厂商按 `lspci -nn` 填写；**不做 9999:* 自动扫描**）；
      - `KUBEVIRT_HOST_DEVICE_EXTERNAL_PROVIDER`（默认 `true`）控制条目是否带
@@ -78,9 +78,7 @@ SRIOV_PASSTHROUGH_ENABLED=true
 # 每节点 gpus: all(默认) 或逗号分隔编号(如 0,1,2)；空/非法会 fail-fast
 # METAX_VFIO_GPUS=all
 
-# 资源名（默认 metax-tech.com/vfio-gpu，需与 MetaX vendor stack 一致）
-# SRIOV_RESOURCE_PREFIX="metax-tech.com"
-# SRIOV_RESOURCE_NAME="vfio-gpu"
+# 资源名固定为 metax-tech.com/vfio-gpu（MetaX vendor stack 契约，不可覆盖）
 
 # KubeVirt permittedHostDevices: selector 必须显式配置（不做 lspci 自动扫描）
 # MetaX MXC500: 9999:4001；多型号可逗号分隔
@@ -186,7 +184,9 @@ sudo CUBESTACK_MODULE_ACTION=uninstall bash deployments/scripts/modules/03_addon
 ```
 
 > **卸载范围与所有权**：本模块只移除 KubeVirt `permittedHostDevices` 中
-> `resourceName = ${SRIOV_RESOURCE_PREFIX}/${SRIOV_RESOURCE_NAME}` 的条目；**不会**修改
+> `resourceName = metax-tech.com/vfio-gpu` 的条目；卸载清理**不受**
+> `KUBEVIRT_PERMITTED_HOST_DEVICES_ENABLED` 影响（该子开关只控制安装期是否写入白名单，
+> 已有安装登记的条目始终会清理）；**不会**修改
 > MetaX `ClusterOperator`（MetaX 配置由 `metax_gpu` 模块唯一管理/卸载），也**不会**删除任何
 > SR-IOV CRD/外部资源。卸载前必须存在本安装器的安装登记
 > `kube-system/cubestack-install-record` 中的 `sriov_passthrough`（否则跳过并保留）；登记读取

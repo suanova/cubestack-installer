@@ -802,7 +802,7 @@ if [ "${_SRIOV_PT}" = "1" ]; then
             0) err "  ${_n}: 未发现 MetaX PCI 设备(vendor 0x9999), 不能作为 MetaX vfio 直通目标"; exit 1 ;;
         esac
     done
-    _METAX_EXPECTED_RESOURCE="${SRIOV_RESOURCE_PREFIX:-metax-tech.com}/${SRIOV_RESOURCE_NAME:-vfio-gpu}"
+    _METAX_EXPECTED_RESOURCE="metax-tech.com/vfio-gpu"
     python3 - "${_METAX_VFIO_VALUES}" "${_METAX_VFIO_GPUS_EFF}" "${_METAX_VFIO_NODE_NAMES[@]}" <<'PY' || { err "生成 MetaX vfioConfig overlay 失败"; exit 1; }
 import json, sys
 out, gpus, nodes = sys.argv[1], sys.argv[2], sys.argv[3:]

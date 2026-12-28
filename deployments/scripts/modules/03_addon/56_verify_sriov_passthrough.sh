@@ -35,9 +35,7 @@ if ! _KV_EXT_PROVIDER="$(bool_normalize "${KUBEVIRT_HOST_DEVICE_EXTERNAL_PROVIDE
     exit 1
 fi
 
-RES_PREFIX="${SRIOV_RESOURCE_PREFIX:-metax-tech.com}"
-RES_NAME="${SRIOV_RESOURCE_NAME:-vfio-gpu}"
-RESOURCE="${RES_PREFIX}/${RES_NAME}"
+RESOURCE="metax-tech.com/vfio-gpu"
 METAX_NS="${METAX_NAMESPACE:-metax-operator}"
 METAX_CO="cluster-operator"
 KUBEVIRT_NS="${KUBEVIRT_NAMESPACE:-kubevirt}"
