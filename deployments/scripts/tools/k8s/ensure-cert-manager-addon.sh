@@ -104,6 +104,8 @@ for _c in controller cainjector webhook; do
     [ -n "${_mirror_ref_base}" ] && _mirror_ref="${_mirror_ref_base}/quay.io/jetstack/cert-manager-${_c}:${CM_TAG}"
     # addon 渲染的镜像仓库(cert_manager_*_image_repo)由 quay_image_repo 派生:
     # mirror 命名 → mirror 名; 上游命名 → 上游名。
+    # 接受上游/mirror 任一 RepoTag(两者会转成配置仓库名别名): 升级路径由 addon playbook
+    # 首 play 补 tag, 全新安装/扩容由 cluster.yml/scale.yml 挂载的 cubestack-preload play 补。
     _want_ref="${_up_ref}"
     [ -n "${_mirror_base}" ] && _want_ref="${_mirror_ref}"
     _accept_refs=("${_want_ref}" "${_up_ref}")

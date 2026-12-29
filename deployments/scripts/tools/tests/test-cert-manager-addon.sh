@@ -24,6 +24,7 @@ BASE_YAML="${REPO_ROOT}/versions/base.yaml"
 DEFAULTS="${REPO_ROOT}/deployments/config/cluster.defaults.conf"
 ADDONS_REAL="${REPO_ROOT}/deployments/kubespray/inventory/cubestack-cluster/group_vars/k8s_cluster/addons.yml"
 PLAYBOOK="${REPO_ROOT}/deployments/kubespray/kubespray/patch-playbooks/cubestack-cert-manager.yml"
+PRELOAD_PLAYBOOK="${REPO_ROOT}/deployments/kubespray/kubespray/patch-playbooks/cubestack-preload.yml"
 TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
@@ -45,6 +46,13 @@ chk_contains "patch-playbook 引用 cert_manager role" "kubernetes-apps/ingress_
 chk_contains "patch-playbook 全节点补镜像别名" "hosts: k8s_cluster" "$(cat "${PLAYBOOK}")"
 chk_contains "patch-playbook 按配置 repo 补 tag" "cert_manager_controller_image_repo" "$(cat "${PLAYBOOK}")"
 chk_contains "patch-playbook 使用 ctr images tag" "ctr -n k8s.io images tag" "$(cat "${PLAYBOOK}")"
+# 全新安装/扩容路径(cluster.yml 挂载的 preload play)也必须补配置仓库名 tag:
+# 否则仅带上游 RepoTag 的离线 tar 在新装时不会生成 mirror tag → cert-manager Pods PullBackOff。
+chk_contains "preload play 补 cert-manager 镜像别名" "Preload | Align cert-manager image tag" "$(cat "${PRELOAD_PLAYBOOK}")"
+chk_contains "preload play 按配置 repo 补 tag" "cert_manager_controller_image_repo" "$(cat "${PRELOAD_PLAYBOOK}")"
+chk_contains "preload play 使用 ctr images tag" "ctr -n k8s.io images tag" "$(cat "${PRELOAD_PLAYBOOK}")"
+chk_contains "cubestack-offline 内嵌 preload play 含别名任务" "Preload | Align cert-manager image tag" \
+    "$(cat "${REPO_ROOT}/deployments/kubespray/cubestack-offline.sh")"
 chk_contains "inventory 版本变量含 cert_manager_version" 'cert_manager_version: "1.15.3"' \
     "$(cat "${REPO_ROOT}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml")"
 if python3 "${REPO_ROOT}/deployments/scripts/tools/validate-base-baseline.py" --root "${REPO_ROOT}" >/dev/null 2>&1; then

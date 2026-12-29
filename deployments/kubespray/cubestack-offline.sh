@@ -1125,6 +1125,41 @@ _gen_preload_play() {
         executable: /bin/bash
       changed_when: false
       when: preload_image_files | length > 0
+
+    - name: Preload | Align cert-manager image tag with configured repo
+      # fresh/scale 路径不跑 addon-cert-manager 的别名 play: download role 与 preload 只按
+      # tar 内 RepoTag 导入; 若归档仅带上游 quay.io/jetstack/... tag 而 mirror 命名把 Pod
+      # 引用渲染成 harbor.isuanova.com/mirrors/..., 必须在此补配置仓库名 tag, 否则
+      # cert-manager Pods 会 ImagePullBackOff(mirror 命名下 Pod 不等上游名)。
+      shell: |
+        set -euo pipefail
+        want='{{ item.repo }}:{{ item.tag }}'
+        upstream='quay.io/jetstack/cert-manager-{{ item.name }}:{{ item.tag }}'
+        known=$'\n'"$(ctr -n k8s.io images list -q)"$'\n'
+        case "${known}" in
+          *$'\n'"${want}"$'\n'*) exit 0 ;;
+        esac
+        case "${known}" in
+          *$'\n'"${upstream}"$'\n'*)
+            if ctr -n k8s.io images tag "${upstream}" "${want}" >/dev/null 2>&1; then
+              echo "  ✓ tagged ${upstream} -> ${want}"
+              exit 0
+            fi
+            echo "  ✗ cert-manager tag 失败: ${upstream} -> ${want}" >&2
+            exit 1
+            ;;
+        esac
+        echo "  ⚠ 节点未预加载 cert-manager 镜像 ${want}(上游 ${upstream} 也不存在), 跳过" >&2
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: cert_manager_enabled | default(false) | bool
+      loop:
+        - { name: controller, repo: "{{ cert_manager_controller_image_repo }}", tag: "{{ cert_manager_controller_image_tag }}" }
+        - { name: cainjector, repo: "{{ cert_manager_cainjector_image_repo }}", tag: "{{ cert_manager_cainjector_image_tag }}" }
+        - { name: webhook, repo: "{{ cert_manager_webhook_image_repo }}", tag: "{{ cert_manager_webhook_image_tag }}" }
+      loop_control:
+        label: "{{ item.name }}"
 PRELOAD_EOF
 }
 
