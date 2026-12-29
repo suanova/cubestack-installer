@@ -5,9 +5,10 @@
 # 2.2 起 Gateway HTTPS/TLS 依赖 cert-manager(由 kubespray addon 安装, 默认开启)。
 # 全新安装由 k8s_deploy 的 cluster.yml 一并安装; 升级 --upgrade-operator 不重跑基座,
 # 因此升级前由本工具确保:
-#   1. 离线树含 cert-manager v{controller,cainjector,webhook} 三个镜像 tar;
+#   1. 离线树含 cert-manager v{controller,cainjector,webhook} 三个镜像 tar(按 RepoTag 校验);
 #   2. kubespray inventory 的 addons.yml 打开 cert_manager_enabled 并写入 placement;
-#   3. cert-manager 镜像预加载到节点, 再以 kubespray cert_manager role 应用清单;
+#   3. 按当前 NODES 生成并校验 hosts.yml(升级路径不跑 k8s_inventory), cert-manager 镜像
+#      预加载到节点并由 addon playbook 按配置仓库名创建别名, 再以 kubespray cert_manager role 应用清单;
 #   4. 等待 CRD(issuers/certificates.cert-manager.io)与三个 Deployment 就绪,
 #      之后才允许 release 的 operator 升级 / Gateway TLS bootstrap。
 #
@@ -68,27 +69,60 @@ if [ -n "${_cm_tree_ver}" ] && [ "${_cm_tree_ver#v}" != "${CM_VERSION_BARE}" ]; 
 fi
 
 # ---- 离线镜像三件套校验(离线树/升级 preflight) ----
+# 不能只看文件名: 归档 RepoTag 可能是上游名(在线物化/部分离线打包)或 mirror 名(离线树),
+# 需要确认 RepoTag 是本组件可用的 tag(目标仓库名, 或将被 addon playbook 转成目标 tag 的
+# 上游/mirror 别名来源)。仅文件名匹配的坏归档会在 containerd 导入后无法生成 Pod 所需 tag。
 _images_dir="${LOCAL_REPO_DIR:-${OFFLINE_FILES_DIR:-${OFFLINE_FILES_ROOT}/kubespray/${KUBESPRAY_VERSION}}}/images"
 _mirror_base="$(harbor_mirror_base)"
+_mirror_ref_base=""
+if bool_is_true "${HARBOR_MIRROR_ENABLED:-true}"; then
+    _mreg="${HARBOR_MIRROR_REGISTRY:-harbor.isuanova.com}"
+    _mproj="${HARBOR_MIRROR_PROJECT:-mirrors}"
+    [ -n "${_mreg}" ] && [ -n "${_mproj}" ] && _mirror_ref_base="${_mreg}/${_mproj}"
+fi
+_cm_tar_repo_tags() {   # <tar> → 每行一个 RepoTag(缺 manifest/坏归档输出空)
+    python3 - "$1" <<'PY'
+import json, sys, tarfile
+try:
+    with tarfile.open(sys.argv[1], "r:*") as t:
+        data = json.load(t.extractfile("manifest.json")) or []
+except Exception:
+    sys.exit(0)
+seen = set()
+for item in data:
+    for tag in (item.get("RepoTags") or []):
+        if tag and ":" in tag and "@sha256" not in tag and tag not in seen:
+            seen.add(tag)
+            print(tag)
+PY
+}
 _cm_missing=()
 _cm_found=()
 for _c in controller cainjector webhook; do
-    _found=""
-    _mirror_ref="${_mirror_base}/quay.io/jetstack/cert-manager-${_c}:${CM_TAG}"
     _up_ref="quay.io/jetstack/cert-manager-${_c}:${CM_TAG}"
-    for _ref in "${_mirror_ref}" "${_up_ref}"; do
-        [ -n "${_mirror_base}" ] || [ "${_ref}" = "${_up_ref}" ] || continue
-        _name="$(printf '%s' "${_ref}" | tr '/:' '__').tar"
-        if [ -f "${_images_dir}/${_name}" ]; then
-            _found="${_images_dir}/${_name}"
+    _mirror_ref=""
+    [ -n "${_mirror_ref_base}" ] && _mirror_ref="${_mirror_ref_base}/quay.io/jetstack/cert-manager-${_c}:${CM_TAG}"
+    # addon 渲染的镜像仓库(cert_manager_*_image_repo)由 quay_image_repo 派生:
+    # mirror 命名 → mirror 名; 上游命名 → 上游名。
+    _want_ref="${_up_ref}"
+    [ -n "${_mirror_base}" ] && _want_ref="${_mirror_ref}"
+    _accept_refs=("${_want_ref}" "${_up_ref}")
+    [ -n "${_mirror_ref}" ] && _accept_refs+=("${_mirror_ref}")
+    _found=""
+    for _f in "${_images_dir}"/*cert-manager-"${_c}"*.tar; do
+        [ -f "${_f}" ] || continue
+        _tags="$(_cm_tar_repo_tags "${_f}")"
+        _ok=0
+        for _ref in "${_accept_refs[@]}"; do
+            case $'\n'"${_tags}"$'\n' in
+                *$'\n'"${_ref}"$'\n'*) _ok=1; break ;;
+            esac
+        done
+        if [ "${_ok}" = "1" ]; then
+            _found="${_f}"
             break
         fi
     done
-    if [ -z "${_found}" ]; then
-        for _g in "${_images_dir}"/*jetstack_cert-manager-"${_c}"_"${CM_TAG}".tar; do
-            [ -f "${_g}" ] && { _found="${_g}"; break; }
-        done
-    fi
     if [ -n "${_found}" ]; then
         _cm_found+=("$(basename "${_found}")")
     else
@@ -96,7 +130,8 @@ for _c in controller cainjector webhook; do
     fi
 done
 if [ "${#_cm_missing[@]}" -gt 0 ]; then
-    err "离线树缺少 cert-manager 镜像 tar(${_images_dir}): ${_cm_missing[*]}"
+    err "离线树缺少可用 cert-manager 镜像 tar(${_images_dir}): ${_cm_missing[*]}"
+    err "  → 需含 RepoTag 为 ${_mirror_ref_base:+${_mirror_ref_base}/}quay.io/jetstack/cert-manager-*:${CM_TAG}(或上游/mirror 可转别名来源)"
     err "  → 2.2 版本树需含 cert-manager v1.15.3 三镜像(versions/base.yaml 已登记)"
     err "  → 请重新物化/同步版本树, 或在 cluster.conf 显式 CERT_MANAGER_ENABLED=false 关闭"
     exit 2
@@ -167,6 +202,28 @@ fi
 
 _offline_script="${CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT:-${REPO_ROOT}/deployments/kubespray/cubestack-offline.sh}"
 [ -f "${_offline_script}" ] || { err "未找到 cubestack-offline.sh: ${_offline_script}"; exit 2; }
+
+# 升级 --upgrade-operator 不执行 k8s_inventory / 06_k8s_deploy.sh, 新 CLI 容器里默认没有
+# hosts.yml(或旧文件可能指向过期节点); preload_images/run_ansible_playbook 都要求它存在。
+# 每次按当前 cluster.conf 的 NODES 重新生成并校验, 防止缺失或误用陈旧 inventory。
+say "生成/刷新 kubespray inventory(依据当前 ${CLUSTER_CONF} 的 NODES)..."
+INV_ROLES= INV_EXCLUDE= bash "${SCRIPT_DIR}/tools/k8s/gen-inventory.sh" \
+    || { err "生成 kubespray inventory 失败(hosts.yml)"; exit 2; }
+_hosts_yml="${_inv}/hosts.yml"
+if [ ! -s "${_hosts_yml}" ]; then
+    err "kubespray inventory 缺少 hosts.yml: ${_hosts_yml}(gen-inventory.sh 未产出)"
+    exit 2
+fi
+for _line in "${NODES[@]:-}"; do
+    [ -n "${_line}" ] || continue
+    node_parse "${_line}"
+    if ! grep -qF "    ${NODE_HOSTNAME}:" "${_hosts_yml}"; then
+        err "hosts.yml 缺少当前配置节点 ${NODE_HOSTNAME}(NODES 与 inventory 不一致: ${_hosts_yml})"
+        exit 2
+    fi
+done
+ok "kubespray inventory 已生成并校验: ${_hosts_yml}"
+
 say "预加载 cert-manager 镜像并应用 kubespray cert-manager addon..."
 env \
     "CUBESTACK_KUBESPRAY_DIR=${KUBESPRAY_DIR}" \
@@ -176,6 +233,7 @@ env \
     "CUBESTACK_LOCAL_REPO_DIR=${LOCAL_REPO_DIR}" \
     "CUBESTACK_REMOTE_USER=${SSH_USER:-ubuntu}" \
     "CUBESTACK_PRELOAD_IMAGE_PATTERNS=cert-manager" \
+    "CUBESTACK_CERT_MANAGER_MIRROR_BASE=${_mirror_ref_base}" \
     "CUBESTACK_ASSUME_YES=1" \
     bash "${_offline_script}" addon-cert-manager \
     || { err "cert-manager addon 应用失败(cubestack-offline.sh addon-cert-manager)"; exit 5; }

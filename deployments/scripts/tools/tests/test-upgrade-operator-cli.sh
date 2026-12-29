@@ -262,8 +262,20 @@ chk_not_contains "不得出现 load_config 的 release 校验退出" "未找到�
 
 echo "== ⑰ 2.2 升级前置: dry-run 只读校验 cert-manager 离线三镜像 =="
 imgdir="${OFFLINE}/kubespray/v2.32.0/images"; mkdir -p "${imgdir}"
+make_cm_tar() {   # <tar路径> <RepoTag...>
+    python3 - "$@" <<'PY'
+import io, json, sys, tarfile
+path, tags = sys.argv[1], sys.argv[2:]
+data = json.dumps([{"Config": "config.json", "RepoTags": tags, "Layers": []}]).encode()
+with tarfile.open(path, "w") as tar:
+    info = tarfile.TarInfo("manifest.json")
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+PY
+}
 for c in controller cainjector webhook; do
-    : > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-${c}_v1.15.3.tar"
+    make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-${c}_v1.15.3.tar" \
+        "quay.io/jetstack/cert-manager-${c}:v1.15.3"
 done
 : > "${TMP}/dump.txt"
 out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
@@ -273,11 +285,13 @@ rm -f "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webho
 out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
 chk "dry-run 缺镜像 rc=2" "2" "${rc}"
 chk_contains "dry-run 报 cert-manager 缺失" "cert-manager" "${out}"
-: > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar" \
+    "quay.io/jetstack/cert-manager-webhook:v1.15.3"
 
 echo "== ⑱ 2.2 正式升级: cert-manager addon 先于 release operator 升级 =="
 mkdir -p "${TMP}/inv/group_vars/k8s_cluster" "${TMP}/inv/group_vars/all"
-printf 'cert_manager_enabled: false\n' > "${TMP}/inv/group_vars/k8s_cluster/addons.yml"
+# Kube VIP 锚点: ensure-cert-manager-addon 会跑 gen-inventory → sync-kubespray-config
+printf 'cert_manager_enabled: false\n# Kube VIP\n' > "${TMP}/inv/group_vars/k8s_cluster/addons.yml"
 printf 'loadbalancer_apiserver_localhost: true\n' > "${TMP}/inv/group_vars/all/all.yml"
 cat > "${TMP}/cluster.conf" <<'EOF'
 NODES=("master,m1,10.0.0.1,root,-")

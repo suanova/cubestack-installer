@@ -2134,7 +2134,8 @@ cmd_addon_cert_manager() {
     local offline_vars="${INVENTORY_DIR}/group_vars/all/offline.yml"
     write_offline_vars "${offline_vars}"
 
-    # 只预加载 cert-manager 三个镜像(离线 tar 的 RepoTag 为 mirror 名, Pod 直接命中 containerd)
+    # 只预加载 cert-manager 三个镜像(离线 tar 的 RepoTag 可能是上游名或 mirror 名;
+    # addon playbook 首 play 会在每个目标节点按配置的镜像仓库名补 tag 别名)
     local saved_patterns="${PRELOAD_IMAGE_PATTERNS:-}"
     local cm_patterns="cert-manager"
     PRELOAD_IMAGE_PATTERNS="${cm_patterns}"
@@ -2150,6 +2151,7 @@ cmd_addon_cert_manager() {
         -i "${INVENTORY_DIR}/hosts.yml" \
         --become --become-user=root \
         --skip-tags system-packages,kube-proxy \
+        -e "cubestack_cert_manager_mirror_base=${CUBESTACK_CERT_MANAGER_MIRROR_BASE:-}" \
         -vv \
         || err "cert-manager addon 应用失败(ansible-playbook; 日志: ${cm_log})"
     log "✅ cert-manager addon 已应用(kubespray role)"

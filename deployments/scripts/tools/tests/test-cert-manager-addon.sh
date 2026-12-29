@@ -6,11 +6,13 @@
 #   ① 基线/默认配置: versions/base.yaml 含 cert-manager v1.15.3 三镜像与版本变量、
 #      cluster.defaults.conf 默认 CERT_MANAGER_ENABLED=true + PRELOAD 含 cert-manager、
 #      addons.yml 默认启用 + placement、kubespray patch-playbook/role 在位;
-#   ② sync-addons-config.sh: 默认开启、placement 跟随 NODE_POOL_*、显式关闭、幂等;
-#   ③ ensure-cert-manager-addon.sh --check: 三镜像 tar(镜像名/上游名)存在性与缺失报错;
+#   ② sync-addons-config.sh: 默认开启、placement 跟随 NODE_POOL_*、显式关闭、幂等、
+#      无缩进 YAML 序列整块替换后仍为合法 YAML;
+#   ③ ensure-cert-manager-addon.sh --check: 三镜像 tar 文件名/RepoTag(上游/mirror 别名)
+#      存在性与缺失报错(仅文件名匹配但 RepoTag 不符要拒绝);
 #   ④ ensure-cert-manager-addon.sh 正式流程(桩 ssh + 桩 offline 脚本):
-#      同步配置 → 调用 addon-cert-manager → 等待 CRD/三 Deployment 就绪;
-#      以及等待超时 rc=5。
+#      按 NODES 重新生成并校验 hosts.yml(清除陈旧节点) → 同步配置 → 调用 addon-cert-manager →
+#      等待 CRD/三 Deployment 就绪; 以及等待超时 rc=5。
 # 隔离: 临时 inventory/离线树/假 ssh/假 cubestack-offline.sh, 不碰真库存/集群。
 # 用法: bash deployments/scripts/tools/tests/test-cert-manager-addon.sh
 # ============================================================
@@ -26,6 +28,7 @@ TMP="$(mktemp -d)"; trap 'rm -rf "${TMP}"' EXIT
 fail=0
 chk() { if [ "$2" = "$3" ]; then echo "  ok  $1"; else echo "  FAIL $1: 期望[$2] 实际[$3]"; fail=1; fi; }
 chk_contains() { if [[ "$3" == *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 未包含 [$2](输出: $3)"; fail=1; fi; }
+chk_not_contains() { if [[ "$3" != *"$2"* ]]; then echo "  ok  $1"; else echo "  FAIL $1: 不应包含 [$2]"; fail=1; fi; }
 cnt() { grep -c "$1" "$2" 2>/dev/null || true; }
 
 echo "== ① 基线/默认配置静态检查 =="
@@ -39,6 +42,9 @@ chk_contains "addons.yml 默认 cert_manager_enabled: true" "cert_manager_enable
 chk_contains "addons.yml 含 tolerations" "cert_manager_tolerations:" "$(cat "${ADDONS_REAL}")"
 chk_contains "addons.yml 含 nodeselector" "cert_manager_nodeselector:" "$(cat "${ADDONS_REAL}")"
 chk_contains "patch-playbook 引用 cert_manager role" "kubernetes-apps/ingress_controller/cert_manager" "$(cat "${PLAYBOOK}")"
+chk_contains "patch-playbook 全节点补镜像别名" "hosts: k8s_cluster" "$(cat "${PLAYBOOK}")"
+chk_contains "patch-playbook 按配置 repo 补 tag" "cert_manager_controller_image_repo" "$(cat "${PLAYBOOK}")"
+chk_contains "patch-playbook 使用 ctr images tag" "ctr -n k8s.io images tag" "$(cat "${PLAYBOOK}")"
 chk_contains "inventory 版本变量含 cert_manager_version" 'cert_manager_version: "1.15.3"' \
     "$(cat "${REPO_ROOT}/deployments/kubespray/inventory/cubestack-cluster/group_vars/all/k8s-versions.yml")"
 if python3 "${REPO_ROOT}/deployments/scripts/tools/validate-base-baseline.py" --root "${REPO_ROOT}" >/dev/null 2>&1; then
@@ -52,6 +58,7 @@ mkdir -p "${TMP}/inv/group_vars/k8s_cluster" "${TMP}/inv/group_vars/all"
 cat > "${TMP}/inv/group_vars/k8s_cluster/addons.yml" <<'EOF'
 # sample
 cert_manager_enabled: false
+# Kube VIP
 # cert_manager_tolerations:
 #   - key: node-role.kubernetes.io/control-plane
 #     effect: NoSchedule
@@ -94,12 +101,55 @@ SSH_USER="root"
 KUBESPRAY_PROFILE="none"
 EOF
 
-echo "== ③ --check: 离线三镜像存在/命名兼容/缺失报错/显式关闭 =="
+echo "== ②-b 无缩进 YAML 序列: 整块删除后仍为合法 YAML =="
+cat > "${addons}" <<'EOF'
+# sample
+cert_manager_enabled: false
+# Kube VIP
+cert_manager_tolerations:
+- key: node-role.kubernetes.io/master
+  operator: Exists
+  effect: NoSchedule
+cert_manager_nodeselector:
+- node-role.kubernetes.io/master: ""
+EOF
+run_sync_addons; chk "无缩进序列同步 rc=0" "0" "$?"
+chk "无残留顶层裸序列项" "0" "$(cnt '^- ' "${addons}")"
+if python3 - "${addons}" <<'PY'
+import sys, yaml
+data = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+tol = data.get("cert_manager_tolerations")
+assert isinstance(tol, list) and len(tol) == 3, tol
+assert {t.get("key") for t in tol} == {
+    "node-role.kubernetes.io/control-plane",
+    "node-role.kubernetes.io/master",
+    "node.kubernetes.io/unschedulable",
+}, tol
+ns = data.get("cert_manager_nodeselector")
+assert ns == {"node-role.kubernetes.io/control-plane": ""}, ns
+PY
+then echo "  ok  无缩进 YAML 替换后解析通过(3 tolerations + nodeselector)"; else echo "  FAIL 无缩进 YAML 替换后解析失败"; fail=1; fi
+
+echo "== ③ --check: 离线三镜像 RepoTag 校验/命名兼容/缺失报错/显式关闭 =="
 mkdir -p "${TMP}/offline/kubespray/v2.32.0/images" "${TMP}/bin" "${TMP}/keys"
 : > "${TMP}/keys/fake_key"
 imgdir="${TMP}/offline/kubespray/v2.32.0/images"
+make_cm_tar() {   # <tar路径> <RepoTag...>
+    python3 - "$@" <<'PY'
+import io, json, sys, tarfile
+path, tags = sys.argv[1], sys.argv[2:]
+data = json.dumps([{"Config": "config.json", "RepoTags": tags, "Layers": []}]).encode()
+with tarfile.open(path, "w") as tar:
+    info = tarfile.TarInfo("manifest.json")
+    info.size = len(data)
+    tar.addfile(info, io.BytesIO(data))
+PY
+}
 for c in controller cainjector webhook; do
-    : > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-${c}_v1.15.3.tar"
+    # 文件名是 mirror 形态, 归档内 RepoTag 是上游名(在线物化/部分离线打包形态):
+    # 安装时 playbook 会转出 mirror 别名, 预检应接受。
+    make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-${c}_v1.15.3.tar" \
+        "quay.io/jetstack/cert-manager-${c}:v1.15.3"
 done
 cat > "${TMP}/inv/group_vars/all/all.yml" <<'EOF'
 loadbalancer_apiserver_localhost: true
@@ -124,15 +174,24 @@ rm -f "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webho
 out="$(ensure_env --check 2>&1)"; rc=$?
 chk "--check 缺镜像 rc=2" "2" "${rc}"
 chk_contains "--check 点名缺失镜像" "cert-manager-webhook:v1.15.3" "${out}"
-: > "${imgdir}/quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+# 上游文件名 + mirror RepoTag 也兼容(安装时可反向补上游 tag)
+make_cm_tar "${imgdir}/quay.io_jetstack_cert-manager-webhook_v1.15.3.tar" \
+    "harbor.isuanova.com/mirrors/quay.io/jetstack/cert-manager-webhook:v1.15.3"
 out="$(ensure_env --check 2>&1)"; rc=$?
 chk "--check 接受上游名 tar" "0" "${rc}"
+# 仅文件名匹配但归档 RepoTag 不符 → 必须拒绝(否则 ctr import 后 Pod 无可用 tag)
+rm -f "${imgdir}/quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar" \
+    "quay.io/jetstack/cert-manager-webhook:v1.15.4"
+out="$(ensure_env --check 2>&1)"; rc=$?
+chk "--check RepoTag 不符 rc=2" "2" "${rc}"
+chk_contains "--check 点名缺失 RepoTag 镜像" "cert-manager-webhook:v1.15.3" "${out}"
 out="$(CERT_MANAGER_ENABLED=false ensure_env --check 2>&1)"; rc=$?
 chk "CERT_MANAGER_ENABLED=false 跳过" "0" "${rc}"
 chk_contains "跳过提示" "跳过 cert-manager addon" "${out}"
-# 恢复镜像名供正式流程使用
-rm -f "${imgdir}/quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
-: > "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
+# 恢复有效镜像供正式流程使用
+make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar" \
+    "quay.io/jetstack/cert-manager-webhook:v1.15.3"
 
 echo "== ④ 正式流程: 配置同步 → 预加载/apply → 等待就绪 =="
 cat > "${TMP}/bin/ssh" <<'FAKE'
@@ -160,14 +219,17 @@ cat > "${TMP}/fake-offline.sh" <<'FAKE'
     printf 'args=%s\n' "$*"
     printf 'PRELOAD=%s\n' "${CUBESTACK_PRELOAD_IMAGE_PATTERNS:-}"
     printf 'OFFLINE_FILES_DIR=%s\n' "${OFFLINE_FILES_DIR:-}"
+    printf 'MIRROR_BASE=%s\n' "${CUBESTACK_CERT_MANAGER_MIRROR_BASE:-}"
 } > "${FAKE_OFFLINE_DUMP:?}"
 if [ "${FAKE_OFFLINE_MAKE_READY:-1}" = "1" ]; then : > "${FAKE_CM_READY_FILE:?}"; fi
 exit "${FAKE_OFFLINE_RC:-0}"
 FAKE
 chmod +x "${TMP}/fake-offline.sh"
 rm -f "${TMP}/ready"
-# 重置 addons.yml 为初始状态
-printf 'cert_manager_enabled: false\n' > "${addons}"
+# 预置陈旧 hosts.yml: ensure 必须按当前 NODES 重新生成, 不得沿用旧节点
+printf 'kube_control_plane:\n  hosts:\n    stale-node:\n' > "${TMP}/inv/hosts.yml"
+# 重置 addons.yml 为初始状态(保留 sync-kubespray-config 需要的 kube-vip 锚点)
+printf 'cert_manager_enabled: false\n# Kube VIP\n' > "${addons}"
 dump="${TMP}/offline-dump.txt"
 out="$(CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT="${TMP}/fake-offline.sh" \
     FAKE_OFFLINE_DUMP="${dump}" FAKE_OFFLINE_MAKE_READY=1 \
@@ -175,6 +237,10 @@ out="$(CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT="${TMP}/fake-offline.sh" \
 chk "正式流程 rc=0" "0" "${rc}"
 chk "调用 addon-cert-manager" "args=addon-cert-manager" "$(sed -n '1p' "${dump}" 2>/dev/null)"
 chk "透传预加载模式 cert-manager" "PRELOAD=cert-manager" "$(sed -n '2p' "${dump}" 2>/dev/null)"
+chk "透传 MIRROR_BASE 给 addon 流程" "MIRROR_BASE=harbor.isuanova.com/mirrors" "$(sed -n '4p' "${dump}" 2>/dev/null)"
+chk_contains "hosts.yml 重新生成且含测试节点 m1" "    m1:" "$(cat "${TMP}/inv/hosts.yml" 2>/dev/null)"
+chk_contains "hosts.yml 含节点地址" "ansible_host: 10.0.0.1" "$(cat "${TMP}/inv/hosts.yml" 2>/dev/null)"
+chk_not_contains "hosts.yml 清除陈旧节点" "stale-node" "$(cat "${TMP}/inv/hosts.yml" 2>/dev/null)"
 chk_contains "同步后 cert_manager_enabled=true" "cert_manager_enabled: true" "$(cat "${addons}")"
 chk_contains "同步后含 placement 块" ">>> cubestack: cert-manager placement" "$(cat "${addons}")"
 chk_contains "all.yml 写入 mirror 前缀" 'quay_image_repo: "harbor.isuanova.com/mirrors/quay.io"' "$(cat "${TMP}/inv/group_vars/all/all.yml")"

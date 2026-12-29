@@ -104,8 +104,9 @@ sudo ./deploy-cluster.sh --upgrade-operator --release <目标版本> --yes
 > **2.1 → 2.2 cert-manager 前置**：2.2 默认启用 kubespray cert-manager addon(Gateway
 > HTTPS/TLS 证书签发依赖)。`--upgrade-dry-run` 会先只读校验离线树含 cert-manager
 > v1.15.3 三镜像及 kubespray 树版本一致(`ensure-cert-manager-addon.sh --check`)；正式
-> 升级在调用 release 的 operator 升级前自动同步 addons.yml/placement、预加载镜像、
-> 应用 kubespray `cert_manager` role 并等待 CRD 与 `cert-manager`/`cert-manager-cainjector`/
+> 升级在调用 release 的 operator 升级前自动按当前 NODES 生成并校验 inventory `hosts.yml`、
+> 同步 addons.yml/placement、预加载镜像并按配置仓库名补镜像 tag 别名、应用 kubespray
+> `cert_manager` role 并等待 CRD 与 `cert-manager`/`cert-manager-cainjector`/
 > `cert-manager-webhook` 三个 Deployment 就绪，确保 operator TLS bootstrap 时 cert-manager
 > 已可用(缺离线镜像/未就绪时升级直接失败，退出码 2/5)。显式 `CERT_MANAGER_ENABLED=false`
 > 可跳过该步骤(同时 Gateway TLS 引导会跳过)。
@@ -180,7 +181,7 @@ CUBESTACK_OFFLINE_ROOT=<版本树 offline-files>
 | 位置 | 职责 |
 |---|---|
 | `deployments/scripts/deploy-cluster.sh` | `--upgrade-operator` / `--check-upgrade` / `--upgrade-dry-run` 参数与计划门禁；版本树解析；契约 v2 握手；env 导出；Ceph 确认/数据闸/重装门禁提示；升级前置 cert-manager addon 编排与 dry-run 预检 |
-| `deployments/scripts/tools/k8s/ensure-cert-manager-addon.sh` | 升级前置：离线三镜像/kubespray 树版本检查(`--check` 只读)、同步 addons.yml placement、预加载并应用 cert-manager addon、等待 CRD + 三 Deployment 就绪 |
+| `deployments/scripts/tools/k8s/ensure-cert-manager-addon.sh` | 升级前置：离线三镜像 RepoTag/kubespray 树版本检查(`--check` 只读)、同步 addons.yml placement、按 NODES 生成并校验 hosts.yml、预加载并应用 cert-manager addon(含配置仓库名 tag 别名)、等待 CRD + 三 Deployment 就绪 |
 | `modules/03_addon/54_platform_modules.sh` | 适配层：NODES 5→10 字段规范化；升级动作转交 `--upgrade`；导出契约变量；退出码 2–5 透传 |
 | `deployments/scripts/lib-common.sh` | `platform_release_modules_dir` 版本树定位；`platform_data_guard` 通用数据闸（优先调 release `--check-platform-data`） |
 | `deployments/scripts/lib-module.sh` | 模块退出码传播；优雅覆盖/teardown 数据保护 rc=3 致命 |

@@ -24,6 +24,7 @@ cat > "${TMP}/bin/kubectl" <<'FAKE'
 #!/bin/bash
 set -uo pipefail
 case "$*" in
+    *"get namespaces"*)                       cat "${FAKE_NS:-/dev/null}" ;;
     *"get ns"*)                               exit 0 ;;
     *"gateways.gateway.networking.k8s.io"*)   cat "${FAKE_GW:?}" ;;
     *"httproutes.gateway.networking.k8s.io"*) cat "${FAKE_RT:?}" ;;
@@ -58,26 +59,31 @@ _svc_pair='{"items":[
 ]}'
 _rt_pair='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},{"name":"cubestack-gateway-private","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
 
-_run() {   # <gw> <rt> <svc> <mode> -> json
+_ns_none='{"items":[]}'
+_run() {   # <gw> <rt> <svc> <mode> [ns] -> json
     printf '%s' "$1" > "${TMP}/gw.json"
     printf '%s' "$2" > "${TMP}/rt.json"
     printf '%s' "$3" > "${TMP}/svc.json"
+    printf '%s' "${5:-${_ns_none}}" > "${TMP}/ns.json"
     printf '%s' "$_nodes" > "${TMP}/nodes.json"
     SERVICE_EXPOSE_MODE="$4" KUBECTL="${TMP}/bin/kubectl" \
         FAKE_GW="${TMP}/gw.json" FAKE_RT="${TMP}/rt.json" \
         FAKE_SVC="${TMP}/svc.json" FAKE_NODES="${TMP}/nodes.json" \
+        FAKE_NS="${TMP}/ns.json" \
         bash "${TOOL}" --json
 }
 _urls() { python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("urls"), ensure_ascii=False))'; }
 _entries() { python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin).get("entries"), ensure_ascii=False))'; }
-_run_human() {   # <gw> <rt> <svc> <mode> -> human output
+_run_human() {   # <gw> <rt> <svc> <mode> [ns] -> human output
     printf '%s' "$1" > "${TMP}/gw.json"
     printf '%s' "$2" > "${TMP}/rt.json"
     printf '%s' "$3" > "${TMP}/svc.json"
+    printf '%s' "${5:-${_ns_none}}" > "${TMP}/ns.json"
     printf '%s' "$_nodes" > "${TMP}/nodes.json"
     SERVICE_EXPOSE_MODE="$4" KUBECTL="${TMP}/bin/kubectl" \
         FAKE_GW="${TMP}/gw.json" FAKE_RT="${TMP}/rt.json" \
         FAKE_SVC="${TMP}/svc.json" FAKE_NODES="${TMP}/nodes.json" \
+        FAKE_NS="${TMP}/ns.json" \
         bash "${TOOL}"
 }
 
@@ -178,6 +184,58 @@ chk "sectionName=http(redirect off)只输出 http" '["http://10.0.0.100/"]' \
     "$(_run "$_gw_tls_direct" "$_rt_tls_sec_http" "$_svc_lb_tls" metallb | _urls)"
 chk "NodePort sectionName=http 只输出 http nodePort" '["http://10.0.0.10:30080/"]' \
     "$(_run "$_gw_tls_direct" "$_rt_tls_sec_http" "$_svc_np_tls" nodeport | _urls)"
+
+echo "== ⑬ Selector allowedRoutes 按 namespace labels 求值 =="
+_gw_selector='{"items":[{"metadata":{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},"spec":{"listeners":[
+ {"name":"http","protocol":"HTTP","port":80,"allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchLabels":{"team":"ui"}}}}}
+]},"status":{"addresses":[]}}]}'
+_gw_selector_expr='{"items":[{"metadata":{"name":"cubestack-gateway","namespace":"envoy-gateway-system"},"spec":{"listeners":[
+ {"name":"http","protocol":"HTTP","port":80,"allowedRoutes":{"namespaces":{"from":"Selector","selector":{"matchExpressions":[{"key":"team","operator":"In","values":["ui","portal"]}]}}}}
+]},"status":{"addresses":[]}}]}'
+_rt_ui_console='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"ui-ns"},"spec":{"hostnames":["ui.example.com"],"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/console"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_ns_ui_match='{"items":[{"metadata":{"name":"ui-ns","labels":{"team":"ui"}}},{"metadata":{"name":"envoy-gateway-system","labels":{}}}]}'
+_ns_ui_other='{"items":[{"metadata":{"name":"ui-ns","labels":{"team":"other"}}},{"metadata":{"name":"envoy-gateway-system","labels":{}}}]}'
+chk "Selector matchLabels 命中 → 跨 ns UI 路由保留 /console" '["http://10.0.0.100/console"]' \
+    "$(_run "$_gw_selector" "$_rt_ui_console" "$_svc_lb_tls" metallb "$_ns_ui_match" | _urls)"
+chk "Selector 命中保留 hostname hint" '["ui.example.com"]' \
+    "$(_run "$_gw_selector" "$_rt_ui_console" "$_svc_lb_tls" metallb "$_ns_ui_match" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["entries"][0]["hostnames"]))')"
+chk "Selector matchLabels 未命中 → 不输出 /console(回退 Gateway base)" '["http://10.0.0.100/"]' \
+    "$(_run "$_gw_selector" "$_rt_ui_console" "$_svc_lb_tls" metallb "$_ns_ui_other" | _urls)"
+chk "Selector matchExpressions In 命中" '["http://10.0.0.100/console"]' \
+    "$(_run "$_gw_selector_expr" "$_rt_ui_console" "$_svc_lb_tls" metallb "$_ns_ui_match" | _urls)"
+
+echo "== ⑭ Gateway 查询失败/缺失时保留 NodePort 回退 =="
+# _get 查询失败时 gateways 为空; 合成 listener 为 http/80, 与 Service port=8080/name=web
+# 不匹配; 仍应按 Service nodePort 直出(旧行为), 不能丢地址。
+_gw_missing='{"items":[]}'
+_rt_console_cs='{"items":[{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"cubestack-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/console"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}]}'
+_svc_np_web='{"items":[{"metadata":{"name":"web","namespace":"cubestack-system","labels":{"gateway.envoyproxy.io/owning-gateway-name":"cubestack-gateway","gateway.envoyproxy.io/owning-gateway-namespace":"cubestack-system"}},"spec":{"type":"NodePort","ports":[{"name":"web","port":8080,"nodePort":30080}]},"status":{"loadBalancer":{}}}]}'
+chk "Gateway 缺失时按 Service nodePort 输出 /console" '["http://10.0.0.10:30080/console"]' \
+    "$(_run "$_gw_missing" "$_rt_console_cs" "$_svc_np_web" nodeport | _urls)"
+
+echo "== ⑮ 跨 ns redirect 显式 sectionName 仍须通过 attachment 校验 =="
+_rt_ui_same_sec_http_obj='{"metadata":{"name":"cubestack-ui","namespace":"envoy-gateway-system"},"spec":{"hostnames":["ui.example.com"],"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"http"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/console"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}'
+_rt_ui_same_sec_http='{"items":['"${_rt_ui_same_sec_http_obj}"']}'
+_rt_redir_cross_ns='{"metadata":{"name":"cubestack-gateway-http-redirect","namespace":"other-ns"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"http"}],"rules":[{"filters":[{"type":"RequestRedirect","requestRedirect":{"scheme":"https","port":30443,"statusCode":302}}],"matches":[{"path":{"type":"PathPrefix","value":"/"}}]}]}}'
+_rt_same_sec_cross_redir='{"items":['"${_rt_ui_same_sec_http_obj}"','"${_rt_redir_cross_ns}"']}'
+chk "跨 ns redirect 不应把 Same listener 标成 redirect-only" '["http://10.0.0.100/console"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_same_sec_cross_redir" "$_svc_lb_tls" metallb | _urls)"
+
+echo "== ⑯ redirect 仅覆盖其它路径时不抑制 UI listener =="
+_rt_ui_cs_console='{"metadata":{"name":"cubestack-ui","namespace":"cubestack-system"},"spec":{"hostnames":["ui.example.com"],"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system"}],"rules":[{"matches":[{"path":{"type":"PathPrefix","value":"/console"}}],"backendRefs":[{"name":"cubestack-ui","port":80}]}]}}'
+_rt_redir_old='{"metadata":{"name":"cubestack-gateway-http-redirect","namespace":"envoy-gateway-system"},"spec":{"parentRefs":[{"name":"cubestack-gateway","namespace":"envoy-gateway-system","sectionName":"http"}],"rules":[{"filters":[{"type":"RequestRedirect","requestRedirect":{"scheme":"https","port":30443,"statusCode":302}}],"matches":[{"path":{"type":"PathPrefix","value":"/old"}}]}]}}'
+_rt_redir_old_combo='{"items":['"${_rt_ui_cs_console}"','"${_rt_redir_old}"']}'
+chk "redirect /old 不影响 /console: http + https 都保留" '["http://10.0.0.100/console", "https://10.0.0.100/console"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_redir_old_combo" "$_svc_lb_tls" metallb | _urls)"
+_rt_redir_root_combo='{"items":['"${_rt_ui_cs_console}"','"${_rt_tls_redirect}"']}'
+chk "redirect / 覆盖 /console: 仍只输出 https" '["https://10.0.0.100/console"]' \
+    "$(_run "$_gw_tls_direct" "$_rt_redir_root_combo" "$_svc_lb_tls" metallb | _urls)"
+
+echo "== ⑰ 显式 sectionName=http 的同 ns UI 路由(无 redirect)保留 http =="
+chk "同 ns 显式绑定 http 输出 /console 而非回退 base" '["http://10.0.0.100/console"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_ui_same_sec_http" "$_svc_lb_tls" metallb | _urls)"
+chk "显式 http 保留 hostname hint" '["ui.example.com"]' \
+    "$(_run "$_gw_tls_redir" "$_rt_ui_same_sec_http" "$_svc_lb_tls" metallb | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["entries"][0]["hostnames"]))')"
 
 echo "---------------------------------------------"
 [ "${fail}" = "0" ] && { echo "✅ cubestack UI URL 发现回归通过"; exit 0; } || { echo "❌ cubestack UI URL 发现回归失败"; exit 1; }

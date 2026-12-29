@@ -141,8 +141,23 @@ while i < len(lines):
         continue
     if re.match(r"^(cert_manager_tolerations|cert_manager_nodeselector):", lines[i]):
         i += 1
-        while i < len(lines) and lines[i].startswith((" ", "\t")):
-            i += 1
+        # 删除整个块值: 除缩进行外还要吃掉合法的无缩进序列项(`- key: ...` 顶格),
+        # 以及块内空行/顶层注释(仅当后面紧跟值行时归属本块)。否则会残留裸 `- key`
+        # 序列项 → 非法 YAML, inventory 加载失败。
+        while i < len(lines):
+            cur = lines[i]
+            if cur.startswith((" ", "\t")) or re.match(r"^-(?:\s|$)", cur):
+                i += 1
+                continue
+            if cur.strip() == "" or cur.startswith("#"):
+                j = i + 1
+                while j < len(lines) and (lines[j].strip() == "" or lines[j].startswith("#")):
+                    j += 1
+                if j < len(lines) and (lines[j].startswith((" ", "\t"))
+                                       or re.match(r"^-(?:\s|$)", lines[j])):
+                    i = j
+                    continue
+            break
         continue
     out.append(lines[i]); i += 1
 while out and out[-1].strip() == "":
