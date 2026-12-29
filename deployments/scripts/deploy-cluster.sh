@@ -494,6 +494,12 @@ if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${UPGRADE_DRY_RUN}" = "1" ] \
         exit 2
     fi
     say "只读预检: 调用版本树 ${_up_dir}/deploy.sh --upgrade-dry-run(installer 不做预检/备份)"
+    # 2.2 默认启用 kubespray cert-manager addon(Gateway TLS 依赖): 只读校验离线树三镜像/
+    # kubespray 树版本(与正式升级前置同一工具), 缺失时在 release 预检前阻塞(rc=2)。
+    if bool_is_true "${CERT_MANAGER_ENABLED:-true}"; then
+        bash "${SCRIPT_DIR}/tools/k8s/ensure-cert-manager-addon.sh" --check \
+            || { err "升级预检失败: cert-manager 离线镜像/配置检查未通过(修复后重试, 或显式 CERT_MANAGER_ENABLED=false)"; exit 2; }
+    fi
     (
         cd "${_up_dir}" || exit 1
         # release deploy.sh 会截断 LOG_FILE; 不把 installer 的日志路径传下去。
@@ -1394,6 +1400,25 @@ if [ "$(get_state k8s_deploy)" != "done" ]; then
     unset _OVERWRITE_PENDING
 fi
 
+
+# ---------------- 升级前置: cert-manager addon(2.2 Gateway TLS) ----------------
+# 2.1 → 2.2 升级必须先在集群里完成 cert-manager addon 安装并等待 CRD + 三个
+# Deployment 就绪, 再执行 operator 升级/TLS bootstrap; 否则 operator envoy-gateway
+# preflight 会持续 Degraded, 且 TLS bootstrap 只能跳过。只读 --list/--upgrade-dry-run
+# 不执行(后者已在上面做 --check 只读预检)。
+if [ "${UPGRADE_OPERATOR:-0}" = "1" ] && [ "${UPGRADE_DRY_RUN:-0}" != "1" ] \
+   && [ "${LIST_STEPS:-0}" != "1" ] && [ "${LIST:-0}" != "1" ] \
+   && bool_is_true "${CERT_MANAGER_ENABLED:-true}"; then
+    say "升级前置: 确保 cert-manager addon 已安装并就绪(Gateway TLS 依赖)..."
+    _cm_rc=0
+    bash "${SCRIPT_DIR}/tools/k8s/ensure-cert-manager-addon.sh" || _cm_rc=$?
+    if [ "${_cm_rc}" -ne 0 ]; then
+        err "cert-manager addon 准备失败(rc=${_cm_rc}); 中止升级(避免 operator TLS 持续 Degraded)"
+        [ "${_cm_rc}" -ge 2 ] && [ "${_cm_rc}" -le 5 ] || _cm_rc=1
+        exit "${_cm_rc}"
+    fi
+    unset _cm_rc
+fi
 
 # ---------------- 调度: 按模块文件顺序执行选中的模块 ----------------
 say "==== 开始一键部署(共 ${#RUN_STEPS[@]} 个模块) ===="

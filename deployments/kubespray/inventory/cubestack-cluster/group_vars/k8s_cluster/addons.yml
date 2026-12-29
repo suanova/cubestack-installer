@@ -122,11 +122,21 @@ ingress_alb_enabled: false
 # alb_ingress_aws_debug: "false"
 
 # Cert manager deployment
-cert_manager_enabled: false
+# 2.2 起默认启用(kubespray addon; Gateway HTTPS/TLS 证书签发)。
+# 调度适配由 tools/k8s/sync-addons-config.sh 按 NODE_POOL_* 配置自动维护(默认钉 control-plane
+# + 容忍 control-plane/master/unschedulable taint); 显式关闭: cluster.conf CERT_MANAGER_ENABLED=false
+cert_manager_enabled: true
 # cert_manager_namespace: "cert-manager"
-# cert_manager_tolerations:
-#   - key: node-role.kubernetes.io/control-plane
-#     effect: NoSchedule
+cert_manager_tolerations:
+  - key: node-role.kubernetes.io/control-plane
+    operator: Exists
+    effect: NoSchedule
+  - key: node-role.kubernetes.io/master
+    operator: Exists
+    effect: NoSchedule
+  - key: node.kubernetes.io/unschedulable
+    operator: Exists
+    effect: NoSchedule
 # cert_manager_affinity:
 #  nodeAffinity:
 #    preferredDuringSchedulingIgnoredDuringExecution:
@@ -137,8 +147,8 @@ cert_manager_enabled: false
 #          operator: In
 #          values:
 #          - ""
-# cert_manager_nodeselector:
-#   kubernetes.io/os: "linux"
+cert_manager_nodeselector:
+  node-role.kubernetes.io/control-plane: ""
 
 # cert_manager_trusted_internal_ca: |
 #   -----BEGIN CERTIFICATE-----

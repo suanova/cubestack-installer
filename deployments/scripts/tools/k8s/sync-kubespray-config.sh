@@ -675,36 +675,7 @@ fi
 # 在线安装(镜像用上游名)或 HARBOR_MIRROR_ENABLED=false 时不写本块,kubespray 保持默认。
 _mirror_repos="$(harbor_mirror_base)"
 if [ -f "${ALL_YML}" ]; then
-    python3 - "${ALL_YML}" "${_mirror_repos}" <<'PYEOF'
-import sys
-path, base = sys.argv[1:3]
-B = '# >>> cubestack: kubespray image repositories (managed by sync-kubespray-config.sh) >>>'
-E = '# <<< cubestack: kubespray image repositories <<<'
-lines = open(path).read().split('\n')
-out, i = [], 0
-while i < len(lines):
-    if lines[i].strip() == B:
-        i += 1
-        while i < len(lines) and lines[i].strip() != E:
-            i += 1
-        i += 1
-        continue
-    out.append(lines[i]); i += 1
-if base:
-    while out and out[-1].strip() == '':
-        out.pop()
-    out += ['', B,
-            f'docker_image_repo: "{base}/docker.io"',
-            f'quay_image_repo: "{base}/quay.io"',
-            f'kube_image_repo: "{base}/registry.k8s.io"',
-            f'github_image_repo: "{base}/ghcr.io"',
-            f'gcr_image_repo: "{base}/gcr.io"',
-            E]
-result = '\n'.join(out)
-if not result.endswith('\n'):
-    result += '\n'
-open(path, 'w').write(result)
-PYEOF
+    update_kubespray_image_repos_yml "${ALL_YML}" || { err "写入 ${ALL_YML} 镜像仓库前缀失败"; exit 1; }
     if [ -n "${_mirror_repos}" ]; then
         ok "已写入 kubespray 镜像仓库前缀 → ${_mirror_repos}/{docker.io,quay.io,registry.k8s.io,ghcr.io,gcr.io}"
     else

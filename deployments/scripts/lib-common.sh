@@ -462,6 +462,47 @@ harbor_mirror_base() {
     [ -n "${reg}" ] && [ -n "${proj}" ] && printf '%s/%s' "${reg}" "${proj}"
 }
 
+# 写入/清理 kubespray 镜像仓库前缀块(group_vars/all/all.yml)。
+# kubespray 的 Pod 清单、kubeadm imageRepository 和 download 缓存文件名都由
+# docker/quay/kube/github/gcr_image_repo 派生; 镜像以 mirror 名提供时整体切到 mirror 前缀。
+# 在线安装(上游名)或 HARBOR_MIRROR_ENABLED=false 时不写块(并清掉旧块), kubespray 保持默认。
+# 用法: update_kubespray_image_repos_yml <all.yml>
+update_kubespray_image_repos_yml() {
+    local path="${1:-}" base
+    [ -n "${path}" ] && [ -f "${path}" ] || return 1
+    base="$(harbor_mirror_base)"
+    python3 - "${path}" "${base}" <<'PYEOF'
+import sys
+path, base = sys.argv[1:3]
+B = '# >>> cubestack: kubespray image repositories (managed by sync-kubespray-config.sh) >>>'
+E = '# <<< cubestack: kubespray image repositories <<<'
+lines = open(path).read().split('\n')
+out, i = [], 0
+while i < len(lines):
+    if lines[i].strip() == B:
+        i += 1
+        while i < len(lines) and lines[i].strip() != E:
+            i += 1
+        i += 1
+        continue
+    out.append(lines[i]); i += 1
+if base:
+    while out and out[-1].strip() == '':
+        out.pop()
+    out += ['', B,
+            f'docker_image_repo: "{base}/docker.io"',
+            f'quay_image_repo: "{base}/quay.io"',
+            f'kube_image_repo: "{base}/registry.k8s.io"',
+            f'github_image_repo: "{base}/ghcr.io"',
+            f'gcr_image_repo: "{base}/gcr.io"',
+            E]
+result = '\n'.join(out)
+if not result.endswith('\n'):
+    result += '\n'
+open(path, 'w').write(result)
+PYEOF
+}
+
 # 用法: mirror_image_ref <上游全名[:tag]>  → <mirror base>/<上游全名[:tag]>
 #   已是 mirror 形态 / 非已知上游注册域 / mirror 关闭 → 原样输出(幂等, 可重复调用)
 mirror_image_ref() {

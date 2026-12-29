@@ -203,6 +203,7 @@ usage() {
     echo "  download   [名称]           下载离线资源（使用 download-hosts.yml，本地 root）"
     echo "  download-files [名称]       仅下载 k8s 二进制/文件（不拉镜像；在线安装用）"
     echo "  install    [名称] [选项]    执行集群安装（使用 hosts.yml，各节点用户按 ansible_user）"
+    echo "  addon-cert-manager [名称]  安装/收敛 cert-manager addon（2.2 升级前置; 仅 kubespray addon role）"
     echo "  reset      [名称] --yes     清除目标节点上的旧集群状态（覆盖安装的前置步骤; 见下）"
     echo "  scale      [名称] [选项]    扩容集群 — 添加新节点到已有集群"
     echo "  check      [名称]           预检资源与连通性"
@@ -1124,6 +1125,41 @@ _gen_preload_play() {
         executable: /bin/bash
       changed_when: false
       when: preload_image_files | length > 0
+
+    - name: Preload | Align cert-manager image tag with configured repo
+      # fresh/scale 路径不跑 addon-cert-manager 的别名 play: download role 与 preload 只按
+      # tar 内 RepoTag 导入; 若归档仅带上游 quay.io/jetstack/... tag 而 mirror 命名把 Pod
+      # 引用渲染成 harbor.isuanova.com/mirrors/..., 必须在此补配置仓库名 tag, 否则
+      # cert-manager Pods 会 ImagePullBackOff(mirror 命名下 Pod 不等上游名)。
+      shell: |
+        set -euo pipefail
+        want='{{ item.repo }}:{{ item.tag }}'
+        upstream='quay.io/jetstack/cert-manager-{{ item.name }}:{{ item.tag }}'
+        known=$'\n'"$(ctr -n k8s.io images list -q)"$'\n'
+        case "${known}" in
+          *$'\n'"${want}"$'\n'*) exit 0 ;;
+        esac
+        case "${known}" in
+          *$'\n'"${upstream}"$'\n'*)
+            if ctr -n k8s.io images tag "${upstream}" "${want}" >/dev/null 2>&1; then
+              echo "  ✓ tagged ${upstream} -> ${want}"
+              exit 0
+            fi
+            echo "  ✗ cert-manager tag 失败: ${upstream} -> ${want}" >&2
+            exit 1
+            ;;
+        esac
+        echo "  ⚠ 节点未预加载 cert-manager 镜像 ${want}(上游 ${upstream} 也不存在), 跳过" >&2
+      args:
+        executable: /bin/bash
+      changed_when: false
+      when: cert_manager_enabled | default(false) | bool
+      loop:
+        - { name: controller, repo: "{{ cert_manager_controller_image_repo }}", tag: "{{ cert_manager_controller_image_tag }}" }
+        - { name: cainjector, repo: "{{ cert_manager_cainjector_image_repo }}", tag: "{{ cert_manager_cainjector_image_tag }}" }
+        - { name: webhook, repo: "{{ cert_manager_webhook_image_repo }}", tag: "{{ cert_manager_webhook_image_tag }}" }
+      loop_control:
+        label: "{{ item.name }}"
 PRELOAD_EOF
 }
 
@@ -2124,6 +2160,38 @@ write_offline_vars() {
     } > "${out}"
 }
 
+cmd_addon_cert_manager() {
+    highlight "安装/收敛 cert-manager addon [${CLUSTER_NAME}]..."
+    ensure_kubespray
+    ensure_venv
+
+    # 刷新离线变量(与 install/scale 共用同一生成器; download_cache_dir/local_release_dir 指向当前版本树)
+    local offline_vars="${INVENTORY_DIR}/group_vars/all/offline.yml"
+    write_offline_vars "${offline_vars}"
+
+    # 只预加载 cert-manager 三个镜像(离线 tar 的 RepoTag 可能是上游名或 mirror 名;
+    # addon playbook 首 play 会在每个目标节点按配置的镜像仓库名补 tag 别名)
+    local saved_patterns="${PRELOAD_IMAGE_PATTERNS:-}"
+    local cm_patterns="cert-manager"
+    PRELOAD_IMAGE_PATTERNS="${cm_patterns}"
+    preload_images "all"
+    PRELOAD_IMAGE_PATTERNS="${saved_patterns}"
+
+    local playbook="${KUBESPRAY_DIR}/patch-playbooks/cubestack-cert-manager.yml"
+    [ -f "${playbook}" ] || err "缺少 cert-manager addon playbook: ${playbook}(请更新 installer/CLI 镜像)"
+    cd "${KUBESPRAY_DIR}"
+    local cm_log="/tmp/${CLUSTER_NAME}-cert-manager.log"
+    run_ansible_playbook "${cm_log}" \
+        patch-playbooks/cubestack-cert-manager.yml \
+        -i "${INVENTORY_DIR}/hosts.yml" \
+        --become --become-user=root \
+        --skip-tags system-packages,kube-proxy \
+        -e "cubestack_cert_manager_mirror_base=${CUBESTACK_CERT_MANAGER_MIRROR_BASE:-}" \
+        -vv \
+        || err "cert-manager addon 应用失败(ansible-playbook; 日志: ${cm_log})"
+    log "✅ cert-manager addon 已应用(kubespray role)"
+}
+
 cmd_install() {
     highlight "安装集群 [${CLUSTER_NAME}]..."
     ensure_kubespray
@@ -2562,7 +2630,7 @@ elif [ -z "${PRELOAD_IMAGE_PATTERNS:-}" ]; then
     #   断言脚本会跳过上面那条 ${CUBESTACK_PRELOAD_IMAGE_PATTERNS} 透传行, 取到本行);
     #   本份漂移会让"备料保留 / 节点预加载"两边不一致
     #   (典型症状: 装了却没有镜像)。新增镜像 token 时四处都要加。
-    PRELOAD_IMAGE_PATTERNS="calico_cni calico_kube-controllers calico_node etcd kube-apiserver kube-controller-manager kube-proxy kube-scheduler coredns cluster-proportional-autoscaler k8s-dns-node-cache metrics-server pause local-volume-provisioner node-feature-discovery metallb kube-vip library_registry local-path-provisioner busybox library_nginx"
+    PRELOAD_IMAGE_PATTERNS="calico_cni calico_kube-controllers calico_node etcd kube-apiserver kube-controller-manager kube-proxy kube-scheduler coredns cluster-proportional-autoscaler k8s-dns-node-cache metrics-server pause local-volume-provisioner node-feature-discovery metallb kube-vip library_registry local-path-provisioner busybox library_nginx cert-manager"
     log "预加载镜像集合(内置默认最小集合): ${PRELOAD_IMAGE_PATTERNS}"
 fi
 export PRELOAD_IMAGE_PATTERNS
@@ -2720,6 +2788,7 @@ case "${COMMAND}" in
         cmd_scale
         ;;
     check)    cmd_check ;;
+    addon-cert-manager) cmd_addon_cert_manager ;;
     preload)  preload_images "${LIMIT_GROUP:-all}" ;;   # 单独预加载镜像(补镜像/修复)
     *)        usage ;;
 esac

@@ -53,6 +53,7 @@ INVENTORY = [
     ("etcd_version", "ETCD_VERSION", True),
     ("calico_version", "CALICO_VERSION", True),
     ("metallb_version", "METALLB_VERSION", True),
+    ("cert_manager_version", "CERT_MANAGER_VERSION", True),
     ("kube_vip_version", "KUBE_VIP_VERSION", True),
     ("registry_version", "REGISTRY_IMAGE_TAG", False),
     ("local_path_provisioner_version", "LOCAL_PATH_VERSION", True),

@@ -111,6 +111,15 @@ unset _EXPOSE_MODE
 # ⚠ Ceph 部署前确认已由 deploy-cluster.sh 在调度前统一执行(红底列出 节点+裸盘 并询问 [Y/n]
 #   CEPH_CONFIRM_SLEEP)——这里不再重复, 避免同一确认出现两次; 02_ceph 模块 apply CR 前仍保留最终确认。
 
+# cert-manager addon 离线预检(2.2 默认启用; Gateway TLS 证书签发依赖):
+# 在跑 kubespray 前先确认离线树含三个镜像 tar 且版本与 vendored kubespray 一致,
+# 缺件立即失败(否则要等 kubespray download 阶段才暴露, 且仅 control-plane 集群可能漏拉)。
+if bool_is_true "${CERT_MANAGER_ENABLED:-true}"; then
+    say "校验 cert-manager addon 离线镜像(含三镜像 tar 与 kubespray 树版本)..."
+    bash "${SCRIPT_DIR}/tools/k8s/ensure-cert-manager-addon.sh" --check \
+        || { err "cert-manager 离线镜像/树校验失败(可补全版本树, 或显式 CERT_MANAGER_ENABLED=false 关闭)"; exit 1; }
+fi
+
 # 部署前强制重新生成 inventory(hosts.yml + group_vars 均由当前 cluster.conf 派生):
 # 即使本次未执行 inventory 模块(--skip inventory / --steps k8s), 也保证 kubespray
 # 始终按当前 cluster.conf 的节点部署, 不因断点续跑跳过而使用过期的 hosts.yml

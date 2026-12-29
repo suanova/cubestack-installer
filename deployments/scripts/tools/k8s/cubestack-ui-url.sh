@@ -60,16 +60,21 @@ fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
 _get() {   # <resource> <outfile>
+    if [ "$1" = "namespaces" ]; then
+        "${KUBECTL}" get namespaces -o json > "$2" 2>/dev/null || echo '{"items":[]}' > "$2"
+        return 0
+    fi
     "${KUBECTL}" get "$1" -A -o json > "$2" 2>/dev/null || echo '{"items":[]}' > "$2"
 }
 _get 'gateways.gateway.networking.k8s.io' "${TMP}/gateways.json"
 _get 'httproutes.gateway.networking.k8s.io' "${TMP}/httproutes.json"
 _get 'services' "${TMP}/services.json"
+_get 'namespaces' "${TMP}/namespaces.json"
 "${KUBECTL}" get nodes -o json > "${TMP}/nodes.json" 2>/dev/null || echo '{"items":[]}' > "${TMP}/nodes.json"
 
 _discover() {
-    python3 - "${TMP}/gateways.json" "${TMP}/httproutes.json" "${TMP}/services.json" "${TMP}/nodes.json" "${JSON_OUT}" "${MODE_ARG}" <<'PY'
-import json, sys
+    python3 - "${TMP}/gateways.json" "${TMP}/httproutes.json" "${TMP}/services.json" "${TMP}/nodes.json" "${TMP}/namespaces.json" "${JSON_OUT}" "${MODE_ARG}" <<'PY'
+import json, re, sys
 
 def load(p):
     try:
@@ -78,13 +83,21 @@ def load(p):
     except Exception:
         return {"items": []}
 
-gw_doc, rt_doc, svc_doc, node_doc = (load(sys.argv[i]) for i in range(1, 5))
-json_out = sys.argv[5] == "1"
-mode_arg = (sys.argv[6] if len(sys.argv) > 6 else "").strip().lower()
+gw_doc, rt_doc, svc_doc, node_doc, ns_doc = (load(sys.argv[i]) for i in range(1, 6))
+json_out = sys.argv[6] == "1"
+mode_arg = (sys.argv[7] if len(sys.argv) > 7 else "").strip().lower()
 gateways = gw_doc.get("items", []) or []
 routes = rt_doc.get("items", []) or []
 services = svc_doc.get("items", []) or []
 nodes = node_doc.get("items", []) or []
+namespaces = ns_doc.get("items", []) or []
+
+ns_labels = {}
+for n in namespaces:
+    md = n.get("metadata", {}) or {}
+    name = md.get("name")
+    if name:
+        ns_labels[name] = md.get("labels", {}) or {}
 
 node_ips = []
 for n in nodes:
@@ -128,52 +141,135 @@ def listener_info(listener):
     scheme = "https" if proto in ("HTTPS", "TLS") else "http"
     return scheme, int(port)
 
-def gateway_endpoints(ns, name):
-    g = gw_by_key.get((ns, name))
+def gateway_listeners(g):
     listeners = (g.get("spec", {}) or {}).get("listeners", []) if g else []
     if not listeners:
         listeners = [{"name": "http", "protocol": "HTTP", "port": 80}]
-    addrs = []
+    return listeners
+
+def listener_name(listener, idx=0):
+    name = listener.get("name")
+    if name:
+        return name
+    proto = (listener.get("protocol") or "HTTP").lower()
+    port = listener.get("port") or (443 if proto in ("https", "tls") else 80)
+    return f"{proto}-{port}"
+
+def label_selector_matches(selector, labels):
+    if not selector:
+        return True
+    for _k, _v in (selector.get("matchLabels") or {}).items():
+        if labels.get(_k) != _v:
+            return False
+    for expr in selector.get("matchExpressions") or []:
+        key = expr.get("key")
+        op = expr.get("operator")
+        vals = expr.get("values") or []
+        if op == "In":
+            if key is None or labels.get(key) not in vals:
+                return False
+        elif op == "NotIn":
+            if key is not None and key in labels and labels.get(key) in vals:
+                return False
+        elif op == "Exists":
+            if key not in labels:
+                return False
+        elif op == "DoesNotExist":
+            if key in labels:
+                return False
+        else:
+            return False
+    return True
+
+def listener_allows_route(listener, route_ns, gw_ns):
+    # Gateway API allowedRoutes.namespaces.from:
+    #   Same → 仅同 namespace; Selector → 按 namespace labels 求值(需 namespaces 查询结果);
+    #   缺省/All 放行(兼容旧 Gateway 夹具/未显式声明)。
+    cfg = (listener.get("allowedRoutes") or {}).get("namespaces") or {}
+    allowed = cfg.get("from")
+    if allowed == "Same":
+        return route_ns == gw_ns
+    if allowed == "Selector":
+        # 无 namespace 标签(查询失败/旧夹具) → 保守退回同 namespace
+        if not ns_labels:
+            return route_ns == gw_ns
+        if route_ns not in ns_labels:
+            return False
+        return label_selector_matches(cfg.get("selector") or {}, ns_labels.get(route_ns) or {})
+    return True
+
+def gateway_endpoints(ns, name, listeners=None, redirect_port=None):
+    g = gw_by_key.get((ns, name))
+    gw_known = bool(g and ((g.get("spec", {}) or {}).get("listeners") or []))
+    all_listeners = gateway_listeners(g)
+    if listeners is None:
+        listeners = all_listeners
     svc = owning_service(ns, name)
     svc_type = ""
+    svc_ports = []
+    service_lbs = []
     if svc:
         st = svc.get("spec", {}) or {}
         svc_type = (st.get("type") or "ClusterIP")
-        lb_addrs = []
+        svc_ports = st.get("ports", []) or []
         for i in (svc.get("status", {}) or {}).get("loadBalancer", {}).get("ingress", []) or []:
             v = i.get("ip") or i.get("hostname")
             if v:
-                lb_addrs.append(v)
-        for v in lb_addrs:
-            addrs.append(("lb", v))
-        # NodePort 回退: 显式 NodePort; 或 LoadBalancer 尚未分配 ingress(如 MetalLB 未就绪 /
-        # Service 仍在 Pending)但已分配 nodePort —— 供 pick_endpoints 从 metallb 回退到 NodePort
-        # (2026-10-23 CodeRabbit: 旧逻辑只认 type==NodePort, Pending LB 会得不到任何端点)。
-        if node_ip and (svc_type == "NodePort" or (svc_type == "LoadBalancer" and not lb_addrs)):
-            for p in st.get("ports", []) or []:
-                np = p.get("nodePort")
-                if np:
-                    addrs.append(("nodeport", int(np)))
+                service_lbs.append(v)
     # Gateway status address: only externally meaningful for a LoadBalancer Service.
     # When Service ownership is unavailable (svc_type == "", e.g. the Service query
     # failed or the owning Service is temporarily absent), accept it only for
     # non-private gateways: the paired private gateway's status address is a ClusterIP
     # and must never be advertised as MetalLB (2026-10-23 CodeRabbit). NodePort is
-    # served through node IP + spec.ports[].nodePort above.
+    # served through node IP + spec.ports[].nodePort below.
     _private_gw = "private" in (name or "").lower()
+    lb_addrs = list(service_lbs)
     if g and (svc_type == "LoadBalancer" or (svc_type == "" and not _private_gw)):
         for a in (g.get("status", {}) or {}).get("addresses", []) or []:
-            if a.get("value"):
-                addrs.append(("lb", a["value"]))
+            if a.get("value") and a["value"] not in lb_addrs:
+                lb_addrs.append(a["value"])
     out = []
-    for kind, val in addrs:
-        if kind == "nodeport":
-            scheme, _ = listener_info(listeners[0])
-            out.append({"kind": "nodeport", "host": node_ip, "port": val, "scheme": scheme})
+    for v in lb_addrs:
+        for l in listeners:
+            scheme, port = listener_info(l)
+            out.append({"kind": "lb", "host": v, "port": port, "scheme": scheme})
+    # NodePort 回退: 显式 NodePort; 或 LoadBalancer 尚未分配 ingress(如 MetalLB 未就绪 /
+    # Service 仍在 Pending)但已分配 nodePort —— 供 pick_endpoints 从 metallb 回退到 NodePort
+    # (2026-10-23 CodeRabbit: 旧逻辑只认 type==NodePort, Pending LB 会得不到任何端点)。
+    # 按 Service port → nodePort 对应到 Gateway listener(port / name) 决定 scheme:
+    # HTTPS listener 输出 https://(修复旧版 NodePort 硬编码 listeners[0] 一律 http://)。
+    want_nodeport = bool(node_ip and (svc_type == "NodePort"
+                                      or (svc_type == "LoadBalancer" and not service_lbs)))
+    if want_nodeport:
+        if not gw_known:
+            # Gateway 对象缺失/无 listener 声明(查询失败或尚未创建): 没有真实 listener
+            # 可与 Service port/name 对应, 保留按 Service nodePort 直出的回退(不再因
+            # 合成 listener 的 http/80 与 Service port/name 不一致而丢失 NodePort URL)。
+            fallback_scheme = listener_info(listeners[0])[0] if listeners else "http"
+            for p in svc_ports:
+                np = p.get("nodePort")
+                if np:
+                    out.append({"kind": "nodeport", "host": node_ip, "port": int(np), "scheme": fallback_scheme})
         else:
-            for l in listeners:
-                scheme, port = listener_info(l)
-                out.append({"kind": "lb", "host": val, "port": port, "scheme": scheme})
+            for li, l in enumerate(listeners):
+                scheme, lport = listener_info(l)
+                lname = listener_name(l, li)
+                matched = []
+                for p in svc_ports:
+                    np = p.get("nodePort")
+                    if not np:
+                        continue
+                    pport = p.get("port")
+                    pname = p.get("name")
+                    if (pport is not None and str(pport) == str(lport)) \
+                            or (lname and pname and str(pname) == lname):
+                        matched.append(int(np))
+                # NodePort TLS 且 Service 未显式列出 https nodePort 时, 使用显式的
+                # TLS redirectPort(operator 文档要求 NodePort 模式填 HTTPS NodePort)。
+                if not matched and scheme == "https" and redirect_port:
+                    matched.append(int(redirect_port))
+                for np in matched:
+                    out.append({"kind": "nodeport", "host": node_ip, "port": np, "scheme": scheme})
     # 去重
     seen, uniq = set(), []
     for e in out:
@@ -223,6 +319,144 @@ if not ui_routes:
     # 兜底: 任一路由的 backend 含 ui/portal/web
     ui_routes = [r for r in routes if any(("ui" in n.lower() or "portal" in n.lower() or "web" in n.lower()) for n in backend_names(r))]
 
+def redirect_rule_paths(rule):
+    matches = rule.get("matches") or []
+    if not matches:
+        return [("PathPrefix", "/")]
+    paths = []
+    for m in matches:
+        p = m.get("path") or {}
+        val = (p.get("value") or "").strip()
+        if val:
+            paths.append((p.get("type") or "PathPrefix", val))
+        else:
+            paths.append(("PathPrefix", "/"))
+    return paths
+
+def hostnames_overlap(redir_hosts, ui_hosts):
+    if not redir_hosts:
+        return True
+    if not ui_hosts:
+        return False
+    def match(pattern, host):
+        pattern, host = pattern.lower(), host.lower()
+        if pattern.startswith("*."):
+            return host.endswith(pattern[1:]) and len(host) > len(pattern) - 1
+        return pattern == host
+    return any(match(r, u) for r in redir_hosts for u in ui_hosts)
+
+def path_matches(mtype, value, path):
+    p = path or "/"
+    v = value or "/"
+    mt = mtype or "PathPrefix"
+    if mt == "PathExact":
+        return p == v
+    if mt == "RegularExpression":
+        try:
+            return re.search(v, p) is not None
+        except re.error:
+            return False
+    if v == "/":
+        return True
+    if p == v:
+        return True
+    if v.endswith("/"):
+        return p.startswith(v)
+    return p.startswith(v + "/")
+
+def listener_redirected(ent, name, path, ui_hosts):
+    for scope in ent.get("scopes", []):
+        if name not in scope.get("listeners", set()):
+            continue
+        if not hostnames_overlap(scope.get("hostnames") or [], ui_hosts):
+            continue
+        if any(path_matches(mt, v, path) for mt, v in scope.get("paths") or []):
+            return True
+    return False
+
+def build_redirect_info():
+    # 收集 HTTP→HTTPS redirect HTTPRoute: 记录挂载到的 listener、重定向 match 范围
+    # (路径/hostname)及显式 redirectPort(供 NodePort HTTPS 地址回退)。只有实际被
+    # Gateway 接收(attachment 校验通过)且覆盖 UI 路径时才排除该 listener。
+    info = {}
+    for r in routes:
+        if is_ui(r):
+            continue
+        spec = r.get("spec", {}) or {}
+        rns = ((r.get("metadata", {}) or {}).get("namespace") or "default")
+        redir_paths = []
+        redir_port = None
+        for rule in spec.get("rules", []) or []:
+            has_redir = False
+            for flt in rule.get("filters", []) or []:
+                if (flt.get("type") or "") == "RequestRedirect":
+                    rr = flt.get("requestRedirect") or {}
+                    if (rr.get("scheme") or "").lower() == "https":
+                        has_redir = True
+                        p = rr.get("port")
+                        if isinstance(p, int) and p > 0 and redir_port is None:
+                            redir_port = p
+            if has_redir:
+                redir_paths.extend(redirect_rule_paths(rule))
+        if not redir_paths:
+            continue
+        hostnames = [h for h in (spec.get("hostnames") or []) if h]
+        for pref in spec.get("parentRefs") or []:
+            pns = pref.get("namespace") or rns
+            pname = pref.get("name")
+            if not pname:
+                continue
+            gw = gw_by_key.get((pns, pname))
+            if not gw:
+                continue
+            listeners = gateway_listeners(gw)
+            sec = pref.get("sectionName")
+            attached = []
+            for li, l in enumerate(listeners):
+                name = listener_name(l, li)
+                if sec and name != sec:
+                    continue
+                # 显式 sectionName 也要做 attachment 校验: 跨 namespace 的路由即便点名
+                # listener 也不会被 Gateway 接收, 不能据此把 listener 标成 redirect-only。
+                if not listener_allows_route(l, rns, pns):
+                    continue
+                attached.append(name)
+            if not attached:
+                continue
+            ent = info.setdefault((pns, pname), {"port": None, "scopes": []})
+            if redir_port and not ent["port"]:
+                ent["port"] = redir_port
+            ent["scopes"].append({
+                "listeners": set(attached),
+                "paths": list(redir_paths),
+                "hostnames": hostnames,
+            })
+    return info
+
+redirect_info = build_redirect_info()
+
+def candidate_listeners_for_route(g, rns, pref):
+    gw_md = (g.get("metadata", {}) or {}) if g else {}
+    gw_ns = gw_md.get("namespace") or pref.get("namespace") or rns
+    listeners = gateway_listeners(g)
+    has_tls = any(listener_info(l)[0] == "https" for l in listeners)
+    sec = pref.get("sectionName")
+    out = []
+    for li, l in enumerate(listeners):
+        name = listener_name(l, li)
+        if sec and name != sec:
+            continue
+        if not listener_allows_route(l, rns, gw_ns):
+            continue
+        # TLS 开启时 operator 把 http listener 收紧为 allowedRoutes Same(只挂同
+        # namespace 的 redirect 路由); 未显式指定 sectionName 时即使路由恰在同
+        # namespace 也不把 http 当 UI 入口; 显式 sectionName 绑定则尊重路由选择。
+        allowed_from = (((l.get("allowedRoutes") or {}).get("namespaces") or {}).get("from"))
+        if not sec and has_tls and (l.get("protocol") or "HTTP").upper() == "HTTP" and allowed_from == "Same":
+            continue
+        out.append((name, l))
+    return out
+
 def pick_endpoints(endpoints):
     lb = [e for e in endpoints if e["kind"] == "lb"]
     np = [e for e in endpoints if e["kind"] == "nodeport"]
@@ -243,22 +477,44 @@ entries = []
 def add_entry(label, url, hosts):
     entries.append({"label": label, "url": url, "hostnames": hosts})
 
-def emit_for_parent(r, rns, pref, hostnames):
-    pns = pref.get("namespace") or rns
-    pname = pref.get("name")
-    if not pname:
-        return
-    endpoints, _ = gateway_endpoints(pns, pname)
-    eps, kind = pick_endpoints(endpoints)
-    paths = ui_paths(r)
-    if not paths:
-        return
+def emit_urls(eps, kind, paths, hostnames):
     for ep in eps:
         for path in paths:
             if not path.startswith("/"):
                 path = "/" + path
             port = "" if ep["port"] in (80, 443) else f":{ep['port']}"
             add_entry(label_for(kind), f"{ep['scheme']}://{ep['host']}{port}{path}", hostnames)
+
+def emit_for_parent(r, rns, pref, hostnames):
+    pns = pref.get("namespace") or rns
+    pname = pref.get("name")
+    if not pname:
+        return
+    paths = ui_paths(r)
+    if not paths:
+        return
+    g = gw_by_key.get((pns, pname))
+    redirect_port = redirect_info.get((pns, pname), {}).get("port")
+    if not g:
+        endpoints, _ = gateway_endpoints(pns, pname, None, redirect_port=redirect_port)
+        eps, kind = pick_endpoints(endpoints)
+        emit_urls(eps, kind, paths, hostnames)
+        return
+    candidates = candidate_listeners_for_route(g, rns, pref)
+    if not candidates:
+        return
+    gw_md = (g.get("metadata", {}) or {})
+    gw_ns = gw_md.get("namespace") or pns
+    gw_name = gw_md.get("name") or pname
+    ent = redirect_info.get((gw_ns, gw_name), {})
+    for path in paths:
+        listeners = [l for name, l in candidates
+                     if not listener_redirected(ent, name, path, hostnames)]
+        if not listeners:
+            continue
+        endpoints, _ = gateway_endpoints(pns, pname, listeners, redirect_port=redirect_port)
+        eps, kind = pick_endpoints(endpoints)
+        emit_urls(eps, kind, [path], hostnames)
 
 for r in ui_routes:
     md = r.get("metadata", {}) or {}
@@ -283,7 +539,16 @@ if not entries:
         cand = gateways[:1]
     for g in cand:
         md = g.get("metadata", {}) or {}
-        endpoints, _ = gateway_endpoints(md.get("namespace", "default"), md.get("name", ""))
+        gns = md.get("namespace", "default")
+        gname = md.get("name", "")
+        all_listeners = gateway_listeners(g)
+        redir = redirect_info.get((gns, gname), {})
+        listeners = [l for li, l in enumerate(all_listeners)
+                     if not listener_redirected(redir, listener_name(l, li), "/", [])]
+        if not listeners:
+            listeners = all_listeners
+        endpoints, _ = gateway_endpoints(gns, gname, listeners,
+                                         redirect_port=redir.get("port"))
         eps, kind = pick_endpoints(endpoints)
         for ep in eps:
             port = "" if ep["port"] in (80, 443) else f":{ep['port']}"
