@@ -1275,6 +1275,18 @@ ceph_auto_pool_profile() {
     return 0
 }
 
+# cert-manager 开关归一化: load_config 和版本树平台配置重载都必须调用, 确保
+# auth 预检、基座 k8s_deploy、升级前置和 addons.yml 同步读到同一个 true/false。
+normalize_cert_manager_enabled() {
+    local _v="${CERT_MANAGER_ENABLED:-true}"
+    _v="${_v//[[:space:]]/}"
+    case "${_v,,}" in
+        true|1|yes|on) CERT_MANAGER_ENABLED="true" ;;
+        *)             CERT_MANAGER_ENABLED="false" ;;
+    esac
+    export CERT_MANAGER_ENABLED
+}
+
 # ---------------- 统一配置加载 ----------------
 # 环境变量优先: 配置文件内使用 ${VAR:-default},已导出的环境变量不会被覆盖
 load_config() {
@@ -1785,6 +1797,8 @@ load_config() {
         SSH_KEY_NAME="${CUBESTACK_SSH_KEY_NAME}"
         export SSH_KEY_NAME
     fi
+
+    normalize_cert_manager_enabled
 }
 
 # ---------------- Ceph 安装条件检测(供回退判定) ----------------
@@ -2708,6 +2722,260 @@ bool_normalize() {
         false|0|no|off) printf 'false' ;;
         *) return 1 ;;
     esac
+}
+
+# Operator-managed CubeStack auth 输入校验(config load 之后调用; 不访问集群)。
+# 通过后导出可直接交给版本树 operator 模块的派生值:
+#   CUBESTACK_AUTH_GATEWAY_PATH  ← Keycloak 外部 URL 的 path
+#   CUBESTACK_AUTH_ISSUER        ← <URL>/realms/<realm>
+# 说明: 实际创建 Secret / 设置 CubeStackCluster CR 属版本树私有平台模块; 本函数只做
+#       installer 侧 fail-fast。CUBESTACK_AUTH_ENABLED=false 时保持空操作。
+# 用法: auth_validate_config || exit 1
+auth_validate_config() {
+    local _enabled _keycloak_enabled _operator_enabled _cert_enabled _meta _url _path _issuer _realm
+    if ! _enabled="$(bool_normalize "${CUBESTACK_AUTH_ENABLED:-false}")"; then
+        err "CUBESTACK_AUTH_ENABLED 取值非法: ${CUBESTACK_AUTH_ENABLED:-<unset>}"
+        err "  允许 true/false/1/0/yes/no/on/off"
+        return 1
+    fi
+    CUBESTACK_AUTH_ENABLED="${_enabled}"
+    export CUBESTACK_AUTH_ENABLED
+
+    if ! bool_is_true "${CUBESTACK_AUTH_ENABLED}"; then
+        return 0
+    fi
+
+    if ! _keycloak_enabled="$(bool_normalize "${KEYCLOAK_ENABLED:-false}")"; then
+        err "KEYCLOAK_ENABLED 取值非法: ${KEYCLOAK_ENABLED:-<unset>}"
+        err "  允许 true/false/1/0/yes/no/on/off"
+        return 1
+    fi
+    if [ "${_keycloak_enabled}" = "true" ]; then
+        err "KEYCLOAK_ENABLED=true 是旧 Keycloak 占位开关, 与 CUBESTACK_AUTH_ENABLED=true 互斥"
+        err "  请关闭 KEYCLOAK_ENABLED; Keycloak 由 Operator-managed auth 组件交付"
+        return 1
+    fi
+
+    if ! _operator_enabled="$(bool_normalize "${CUBESTACK_OPERATOR_ENABLED:-true}")"; then
+        err "CUBESTACK_OPERATOR_ENABLED 取值非法: ${CUBESTACK_OPERATOR_ENABLED:-<unset>}"
+        return 1
+    fi
+    CUBESTACK_OPERATOR_ENABLED="${_operator_enabled}"
+    export CUBESTACK_OPERATOR_ENABLED
+    if ! bool_is_true "${CUBESTACK_OPERATOR_ENABLED}"; then
+        err "CUBESTACK_AUTH_ENABLED=true 需要 Operator (CUBESTACK_OPERATOR_ENABLED=true)"
+        return 1
+    fi
+
+    if ! _cert_enabled="$(bool_normalize "${CERT_MANAGER_ENABLED:-true}")"; then
+        err "CERT_MANAGER_ENABLED 取值非法: ${CERT_MANAGER_ENABLED:-<unset>}"
+        return 1
+    fi
+    CERT_MANAGER_ENABLED="${_cert_enabled}"
+    export CERT_MANAGER_ENABLED
+    if ! bool_is_true "${CERT_MANAGER_ENABLED}"; then
+        err "CUBESTACK_AUTH_ENABLED=true 需要 cert-manager (CERT_MANAGER_ENABLED=true)"
+        err "  Gateway HTTPS 证书由 kubespray cert-manager addon 签发"
+        return 1
+    fi
+
+    if ! _meta="$(python3 "${SCRIPT_DIR}/tools/k8s/validate-auth-config.py" \
+        --url "${CUBESTACK_AUTH_EXTERNAL_URL:-}" \
+        --realm "${CUBESTACK_AUTH_REALM:-cubestack}" \
+        --proxy-trusted-addresses "${CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES:-}")"; then
+        return 1
+    fi
+    IFS=$'\t' read -r _url _path _issuer _realm <<<"${_meta}" || {
+        err "认证配置校验结果异常(无法解析 validator 输出)"
+        return 1
+    }
+    if [ -z "${_url}" ] || [ -z "${_path}" ] || [ -z "${_issuer}" ] || [ -z "${_realm}" ]; then
+        err "认证配置校验结果不完整"
+        return 1
+    fi
+
+    # validator 已把 URL/path/realm 规范化; 用同一份结果覆盖, 避免下游取值漂移。
+    CUBESTACK_AUTH_EXTERNAL_URL="${_url}"
+    CUBESTACK_AUTH_REALM="${_realm}"
+    CUBESTACK_AUTH_GATEWAY_PATH="${_path}"
+    CUBESTACK_AUTH_ISSUER="${_issuer}"
+    export CUBESTACK_AUTH_EXTERNAL_URL CUBESTACK_AUTH_REALM CUBESTACK_AUTH_GATEWAY_PATH CUBESTACK_AUTH_ISSUER \
+           CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES
+    return 0
+}
+
+# 版本树平台层配置加载顺序(与 54_platform_modules 适配层一致): cluster.conf 先, release.env 后,
+# set -a 导出给私有层。本函数会改当前进程环境, 只应由适配器(需要导出给私有层)或
+# platform_auth_preflight(在隔离 subshell 中)调用; 主流程不得直接调用, 以免覆盖已解析的
+# CEPH_MODE 等配置。
+# cluster.conf 可能含字面量 OFFLINE_FILES_ROOT/旧 release 路径; 重载时必须保留
+# installer 已解析/选定的运行参数, 以当前 OFFLINE_FILES_ROOT 的目标版本树加载 release.env。
+platform_layer_load_config() {
+    local _name _rc=0
+    local -a _protected=(
+        OFFLINE_FILES_ROOT CUBESTACK_RELEASE CUBESTACK_RELEASE_ROOT CUBESTACK_OFFLINE_ROOT
+        CUBESTACK_PLATFORM_MODULES_DIR CUBESTACK_EXTRA_MODULES_DIRS
+        METAX_OFFLINE_DIR METAX_PKG_DIR CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR
+        CNAO_SAVE_DIR NMSTATE_SAVE_DIR NVIDIA_GPU_OPERATOR_OFFLINE_DIR AMD_GPU_OPERATOR_OFFLINE_DIR
+        RDMA_SAVE_DIR NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
+    )
+    local -A _protected_set=() _protected_value=()
+    for _name in "${_protected[@]}"; do
+        if [ -n "${!_name+x}" ]; then
+            _protected_set["${_name}"]=1
+            _protected_value["${_name}"]="${!_name}"
+        else
+            _protected_set["${_name}"]=0
+        fi
+    done
+
+    set -a
+    # shellcheck disable=SC1090
+    if [ -f "${CLUSTER_CONF:-}" ]; then
+        if source "${CLUSTER_CONF}"; then
+            :
+        else
+            _rc=$?
+            set +a
+            return "${_rc}"
+        fi
+    fi
+    # 恢复目标 release/离线根等运行参数, 防止 cluster.conf 字面量把 --release 选定的树切回旧版。
+    for _name in "${_protected[@]}"; do
+        if [ "${_protected_set[${_name}]:-0}" = "1" ]; then
+            printf -v "${_name}" '%s' "${_protected_value[${_name}]}"
+            export "${_name}"
+        else
+            unset "${_name}"
+        fi
+    done
+    # release.env 必须来自当前选定的目标根(而不是 cluster.conf 覆盖后的旧路径)。
+    if [ -n "${OFFLINE_FILES_ROOT:-}" ] && [ -f "${OFFLINE_FILES_ROOT}/release.env" ]; then
+        # shellcheck disable=SC1090
+        if source "${OFFLINE_FILES_ROOT}/release.env"; then
+            :
+        else
+            _rc=$?
+            set +a
+            return "${_rc}"
+        fi
+    fi
+    set +a
+    # 配置重载后重新归一 cert-manager; 即使认证关闭也不能被 cluster.conf 里的大写字面量绕过。
+    normalize_cert_manager_enabled
+}
+
+# 主流程认证预检: 在隔离 subshell 里加载目标 release 配置并校验,
+# 只把认证相关结果和选定平台目录带回父 shell, 不覆盖已用于制定安装计划的 CEPH_MODE 等配置。
+# 用法: platform_auth_preflight [modules-dir] || exit 1
+platform_auth_preflight() {
+    local _dir="${1:-}" _assign _name _rc=0
+    local -a _vars=(
+        CUBESTACK_AUTH_ENABLED CUBESTACK_OPERATOR_ENABLED CERT_MANAGER_ENABLED
+        CUBESTACK_AUTH_EXTERNAL_URL CUBESTACK_AUTH_REALM CUBESTACK_AUTH_GATEWAY_PATH
+        CUBESTACK_AUTH_ISSUER CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES
+        CUBESTACK_PLATFORM_MODULES_DIR
+    )
+    _assign="$(
+        platform_layer_load_config >/dev/null || exit $?
+        platform_auth_validate "${_dir}" >/dev/null || exit $?
+        for _name in "${_vars[@]}"; do
+            if [ -n "${!_name+x}" ]; then
+                printf '%s=%q\n' "${_name}" "${!_name}"
+            fi
+        done
+    )" || _rc=$?
+    if [ "${_rc}" -ne 0 ]; then
+        return "${_rc}"
+    fi
+    eval "${_assign}"
+    for _name in "${_vars[@]}"; do
+        if [ -n "${!_name+x}" ]; then
+            export "${_name}"
+        fi
+    done
+    return 0
+}
+
+# 写一份用于 release 子进程的生效 cluster.conf: 原 cluster.conf + installer 已解析/归一后的
+# 认证、release/离线根、平台目录、版本和关键开关。release 加载器会再次 source CLUSTER_CONF;
+# 若不覆盖, 字面量配置会把 URL/realm/issuer、平台目录和 release 目标拆回旧值。
+# 调用方负责临时文件权限(0600)与删除。
+# 用法: platform_write_effective_config <out-file>
+platform_write_effective_config() {
+    local _out="${1:-}" _name
+    local -a _vars=(
+        CUBESTACK_AUTH_ENABLED CUBESTACK_AUTH_EXTERNAL_URL CUBESTACK_AUTH_REALM
+        CUBESTACK_AUTH_GATEWAY_PATH CUBESTACK_AUTH_ISSUER
+        CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES CUBESTACK_OPERATOR_ENABLED
+        CERT_MANAGER_ENABLED CEPH_MODE LOCAL_PATH_ENABLED REGISTRY_STORAGE_CLASS
+        OFFLINE_FILES_ROOT CUBESTACK_RELEASE CUBESTACK_RELEASE_ROOT CUBESTACK_OFFLINE_ROOT
+        CUBESTACK_PLATFORM_MODULES_DIR CUBESTACK_EXTRA_MODULES_DIRS
+        RELEASE_VERSION KUBESPRAY_VERSION
+        METAX_OFFLINE_DIR METAX_PKG_DIR CUBESTACK_OPERATOR_OFFLINE_DIR MULTUS_SAVE_DIR
+        CNAO_SAVE_DIR NMSTATE_SAVE_DIR NVIDIA_GPU_OPERATOR_OFFLINE_DIR AMD_GPU_OPERATOR_OFFLINE_DIR
+        RDMA_SAVE_DIR NETSHOOT_SAVE_DIR NETSHOOT_BASE_TAR MODEL_IMAGES_SAVE_DIR CEPH_IMAGE_DIR
+    )
+    [ -n "${_out}" ] || return 1
+    if [ -n "${CLUSTER_CONF:-}" ] && [ -f "${CLUSTER_CONF}" ]; then
+        cat "${CLUSTER_CONF}" > "${_out}" || return 1
+    else
+        : > "${_out}" || return 1
+    fi
+    printf '\n' >> "${_out}" || return 1
+    for _name in "${_vars[@]}"; do
+        if [ -n "${!_name+x}" ]; then
+            printf '%s=%q\n' "${_name}" "${!_name}" >> "${_out}" || return 1
+        fi
+    done
+    return 0
+}
+
+# 平台模块目录解析: 显式 CUBESTACK_PLATFORM_MODULES_DIR 优先(即使路径无效, 不静默改用别处);
+# 否则按版本树布局从 OFFLINE_FILES_ROOT 的同级 modules/ 等位置查找。
+# 供 auth 预检和 54_platform_modules 适配层共用, 避免预检通过的目录与实际安装目录不一致。
+platform_modules_dir_effective() {
+    local _d="${1:-}"
+    if [ -z "${_d}" ]; then
+        if [ -n "${CUBESTACK_PLATFORM_MODULES_DIR:-}" ]; then
+            _d="${CUBESTACK_PLATFORM_MODULES_DIR}"
+        else
+            _d="$(platform_release_modules_dir 2>/dev/null || true)"
+        fi
+    fi
+    [ -n "${_d}" ] || return 0
+    if [ -d "${_d}" ]; then
+        # 相对路径必须在预检时固化为绝对路径: 后续适配层会 cd 进该目录再执行脚本,
+        # 若继续传相对路径会变成 "<dir>/<dir>/deploy.sh" 而找不到脚本。
+        (cd "${_d}" && pwd) 2>/dev/null || printf '%s\n' "${_d}"
+    else
+        printf '%s\n' "${_d}"
+    fi
+}
+
+# Operator-managed auth 的版本树契约门禁: 只有目标 release 声明 auth-contract v1 时,
+# 才允许开放 CUBESTACK_AUTH_ENABLED。当前 cubestack-release 还没有声明该契约时,
+# 这里 fail-closed, 避免"安装成功但认证组件没人部署"。
+# 用法: platform_auth_validate [modules-dir] || exit 1
+platform_auth_validate() {
+    local _dir="${1:-}" _contract
+    auth_validate_config || return 1
+    bool_is_true "${CUBESTACK_AUTH_ENABLED}" || return 0
+    _dir="$(platform_modules_dir_effective "${_dir}")"
+    if [ -z "${_dir}" ] || [ ! -f "${_dir}/deploy.sh" ]; then
+        err "CUBESTACK_AUTH_ENABLED=true 需要版本树私有平台模块(deploy.sh)"
+        err "  请使用包含 modules/ 的 release 版本树, 或关闭 CUBESTACK_AUTH_ENABLED"
+        return 1
+    fi
+    _contract="${_dir}/auth-contract"
+    if [ ! -f "${_contract}" ] || ! grep -qx 'version=1' "${_contract}" 2>/dev/null; then
+        err "目标版本树未声明认证配置契约 ${_contract} (需要 version=1)"
+        err "  请使用支持 CUBESTACK_AUTH_* 的 release 版本树, 或关闭 CUBESTACK_AUTH_ENABLED"
+        return 1
+    fi
+    # 预检通过的目录必须传给后续 --fresh/安装流程, 否则适配器可能回退到源码树目录。
+    export CUBESTACK_PLATFORM_MODULES_DIR="${_dir}"
+    return 0
 }
 
 # ---------------- API 入口: 模式判定与地址解析(见 docs/api-ha/04-decision.md §2) ----------------

@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # MODULE: keycloak
-# DESC: Keycloak 统一认证(身份认证/权限管控, P2 能力增强)
+# DESC: 旧 Keycloak 占位(已弃用)
 # PHASE: addon
 # DEFAULT: 0
 # REPEAT: 0
@@ -9,8 +9,8 @@
 # REQUIRES: k8s_deploy k8s_registry local_path
 # 说明:
 #   【P2-1 规划模块·伪代码占位】Keycloak:
-#   · 部署 Keycloak, 实现集群统一身份认证、用户权限管控
-#   · 统一登录鉴权(对接方式待定: 平台网关模块落地后, 由它下发 ext_authz 路由)
+#   · 与 Operator-managed auth 互斥; 新安装不要启用本开关。
+#   · 启用前需确认 CUBESTACK_AUTH_ENABLED=false, 否则直接报错。
 #   · 接入方法: 将下方 STEPS 伪代码替换为真实命令, 或 ADDON_STUB_EXEC=1 试执行
 # 数据源: cluster.conf (KEYCLOAK_ENABLED / NODES)
 # ============================================================
@@ -20,10 +20,27 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib-common.sh"
 load_config
 
-if [ "${KEYCLOAK_ENABLED:-false}" != "true" ]; then
+if ! _keycloak_enabled="$(bool_normalize "${KEYCLOAK_ENABLED:-false}")"; then
+    err "KEYCLOAK_ENABLED 取值非法: ${KEYCLOAK_ENABLED:-<unset>}"
+    err "  允许 true/false/1/0/yes/no/on/off"
+    exit 1
+fi
+if [ "${_keycloak_enabled}" != "true" ]; then
     say "跳过 Keycloak(配置 KEYCLOAK_ENABLED=true 可启用)"
     exit 0
 fi
+
+if ! _auth_enabled="$(bool_normalize "${CUBESTACK_AUTH_ENABLED:-false}")"; then
+    err "CUBESTACK_AUTH_ENABLED 取值非法: ${CUBESTACK_AUTH_ENABLED:-<unset>}"
+    err "  允许 true/false/1/0/yes/no/on/off"
+    exit 1
+fi
+if [ "${_auth_enabled}" = "true" ]; then
+    err "KEYCLOAK_ENABLED=true 与 CUBESTACK_AUTH_ENABLED=true 互斥"
+    err "  旧 Keycloak 占位已弃用; 请关闭 KEYCLOAK_ENABLED, 使用 Operator-managed auth"
+    exit 1
+fi
+unset _keycloak_enabled _auth_enabled
 
 init_remote_kubectl || exit 1
 

@@ -105,7 +105,7 @@ deployments/scripts/
 │       ├── 05_k8s_registry.sh #    集群内内置 registry addon(REGISTRY_ENABLED; 后端可用 ceph-block 替代 local-path)
 │       ├── 06_metax_gpu.sh    #    沐曦 GPU Operator(P1-5, METAX_GPU_ENABLED)
 │       ├── 08_nvidia_gpu.sh   #    NVIDIA GPU Operator(NVIDIA_GPU_OPERATOR_ENABLED)
-│       ├── 11_keycloak.sh     #    Keycloak 统一认证(P2-1, KEYCLOAK_ENABLED)
+│       ├── 11_keycloak.sh     #    [DEPRECATED] 旧 Keycloak 占位(Operator-managed auth 见 docs/operator-auth.md)
 │       ├── 12_kueue.sh        #    Kueue 队列治理(P2-2 DEV-29, KUEUE_ENABLED)
 │       ├── 14_lustre_csi.sh   #    Lustre CSI(P3-1 DEV-26, LUSTRE_CSI_ENABLED)
 │       ├── 18_cnao.sh         #    CNAO linuxBridge(cnv-bridge + bridge-marker; CNAO_ENABLED, 缺省跟随 VM_SUPPORT_ENABLED)

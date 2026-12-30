@@ -55,6 +55,12 @@ fi
     printf 'ADAPTER_FIXTURE_VAR=%s\n' "${ADAPTER_FIXTURE_VAR:-}"
     printf 'RELEASE_FIXTURE_VAR=%s\n' "${RELEASE_FIXTURE_VAR:-}"
     printf 'CUBESTACK_OPERATOR_ENABLED=%s\n' "${CUBESTACK_OPERATOR_ENABLED:-}"
+    printf 'CUBESTACK_PLATFORM_MODULES_DIR=%s\n' "${CUBESTACK_PLATFORM_MODULES_DIR:-}"
+    printf 'CUBESTACK_AUTH_ENABLED=%s\n' "${CUBESTACK_AUTH_ENABLED:-}"
+    printf 'CUBESTACK_AUTH_EXTERNAL_URL=%s\n' "${CUBESTACK_AUTH_EXTERNAL_URL:-}"
+    printf 'CUBESTACK_AUTH_GATEWAY_PATH=%s\n' "${CUBESTACK_AUTH_GATEWAY_PATH:-}"
+    printf 'CUBESTACK_AUTH_ISSUER=%s\n' "${CUBESTACK_AUTH_ISSUER:-}"
+    printf 'CUBESTACK_AUTH_REALM=%s\n' "${CUBESTACK_AUTH_REALM:-}"
     printf 'PRIVATE_CONF_VAR=%s\n' "${PRIVATE_CONF_VAR:-}"
     printf 'LOG_FILE=%s\n' "${LOG_FILE:-<unset>}"
     printf 'CUBESTACK_UPGRADE_BACKUP_DIR=%s\n' "${CUBESTACK_UPGRADE_BACKUP_DIR:-}"
@@ -81,6 +87,7 @@ fi
 exit "${ADAPTER_RC:-0}"
 EOF
 chmod +x "${TMP}/platform/deploy.sh"
+printf 'version=1\n' > "${TMP}/platform/auth-contract"
 cat > "${TMP}/cluster.conf" <<'EOF'
 NODES=("master,m1,10.0.0.1,ubuntu,p")
 CUBESTACK_OPERATOR_ENABLED="${CUBESTACK_OPERATOR_ENABLED:-true}"
@@ -89,6 +96,7 @@ EOF
 cat > "${TMP}/offline/release.env" <<'EOF'
 RELEASE_ENV="fixture"
 RELEASE_FIXTURE_VAR="from-release-env"
+CUBESTACK_AUTH_REALM="from-release-env"
 EOF
 
 dumpval_file() { sed -nE "s/^$2=//p" "$1" 2>/dev/null | head -1; }
@@ -239,5 +247,132 @@ run_adapter "${TMP}/dump4.txt" \
     >/dev/null 2>&1
 chk "10字段行原样保留(幂等, 不重排)" "$(dumpval_file "${TMP}/dump4.txt" NORM_RAW1)" \
     "master,m1,10.0.0.1,aa:bb:cc:dd:ee:01,8,4,100,ubuntu,-,bm"
+
+echo "== ⑧ Operator-managed auth: 输入校验与派生值透传 =="
+# 合法配置: 校验必须发生在私有 deploy 之前; 派生 path/issuer 需环境透传给私有 operator 模块。
+: > "${TMP}/dump-auth.txt"
+out="$(run_adapter "${TMP}/dump-auth.txt" \
+    CUBESTACK_AUTH_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=cubestack \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 2>&1)"; rc=$?
+chk "合法 auth 配置 rc=0" "0" "${rc}"
+chk "auth 开关传透" "true" "$(dumpval_file "${TMP}/dump-auth.txt" CUBESTACK_AUTH_ENABLED)"
+chk "auth URL 传透" "https://auth.example.test/auth" "$(dumpval_file "${TMP}/dump-auth.txt" CUBESTACK_AUTH_EXTERNAL_URL)"
+chk "派生 gateway path 传透" "/auth" "$(dumpval_file "${TMP}/dump-auth.txt" CUBESTACK_AUTH_GATEWAY_PATH)"
+chk "派生 issuer 按 release.env 覆盖" "https://auth.example.test/auth/realms/from-release-env" "$(dumpval_file "${TMP}/dump-auth.txt" CUBESTACK_AUTH_ISSUER)"
+chk "auth realm 按 release.env 覆盖" "from-release-env" "$(dumpval_file "${TMP}/dump-auth.txt" CUBESTACK_AUTH_REALM)"
+
+# 非法配置: 必须在私有 deploy 之前失败, 不能产生半部署。
+: > "${TMP}/dump-bad-auth.txt"
+out="$(run_adapter "${TMP}/dump-bad-auth.txt" \
+    CUBESTACK_AUTH_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=http://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=cubestack \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 2>&1)"; rc=$?
+chk "非法 auth 配置 rc=1" "1" "${rc}"
+chk "非法配置不调用私有 deploy" "0" "$(wc -l < "${TMP}/dump-bad-auth.txt" | tr -d ' ')"
+
+# 目标版本树未声明 auth-contract: 合法输入也必须 fail-closed。
+mkdir -p "${TMP}/platform-no-contract"
+cp "${TMP}/platform/deploy.sh" "${TMP}/platform-no-contract/deploy.sh"
+: > "${TMP}/dump-no-contract.txt"
+out="$(run_adapter "${TMP}/dump-no-contract.txt" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/platform-no-contract" \
+    CUBESTACK_AUTH_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=cubestack \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 2>&1)"; rc=$?
+chk "缺 auth-contract 时 rc=1" "1" "${rc}"
+case "${out}" in
+    *"未声明认证配置契约"*) echo "  ok  缺 auth-contract 有明确提示" ;;
+    *) echo "  FAIL 缺 auth-contract 提示缺失: ${out}"; fail=1 ;;
+esac
+chk "缺 auth-contract 时不调用私有 deploy" "0" "$(wc -l < "${TMP}/dump-no-contract.txt" | tr -d ' ')"
+
+# 仅公共发布树(无 modules): 开启 auth 不能静默 no-op。
+out="$( CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/missing" CLUSTER_CONF="${TMP}/cluster.conf" \
+        CUBESTACK_RELEASE_AUTO=false \
+        OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/offline" \
+        CUBESTACK_AUTH_ENABLED=true \
+        CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+        CUBESTACK_AUTH_REALM=cubestack \
+        CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+        bash "${MODULE}" 2>&1 )"; rc=$?
+chk "无私有平台模块时 auth 开关报错" "1" "${rc}"
+case "${out}" in
+    *"需要版本树私有平台模块"*) echo "  ok  提示需要私有版本树" ;;
+    *) echo "  FAIL 无私有平台模块提示缺失: ${out}"; fail=1 ;;
+esac
+
+out="$( CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/missing" CLUSTER_CONF="${TMP}/cluster.conf" \
+        CUBESTACK_RELEASE_AUTO=false \
+        OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/offline" \
+        CUBESTACK_AUTH_ENABLED=TRUE \
+        CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+        CUBESTACK_AUTH_REALM=cubestack \
+        CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+        bash "${MODULE}" 2>&1 )"; rc=$?
+chk "无私有平台模块时大写 TRUE 仍报错" "1" "${rc}"
+
+out="$( CUBESTACK_MODULE_ACTION=uninstall \
+        CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/missing" CLUSTER_CONF="${TMP}/cluster.conf" \
+        CUBESTACK_RELEASE_AUTO=false \
+        OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/offline" \
+        CUBESTACK_AUTH_ENABLED=TRUE \
+        bash "${MODULE}" 2>&1 )"; rc=$?
+chk "卸载路径保留 no-op" "0" "${rc}"
+
+# 直接入口 + release.env 才开启认证 + 缺 deploy.sh: 必须先读完整配置再决定跳过。
+no_modules_offline="${TMP}/no-modules/offline-files"
+mkdir -p "${no_modules_offline}"
+printf 'CUBESTACK_AUTH_ENABLED=true\n' > "${no_modules_offline}/release.env"
+out="$(env -i PATH="${PATH}" HOME="${HOME}" \
+    CLUSTER_CONF="${TMP}/cluster.conf" \
+    OFFLINE_FILES_ROOT="${no_modules_offline}" CUBESTACK_OFFLINE_ROOT="${no_modules_offline}" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TMP}/missing" \
+    CUBESTACK_RELEASE_AUTO=false LOG_FILE="${TMP}/installer.log" \
+    bash "${MODULE}" 2>&1)"; rc=$?
+chk "release.env 设置 auth 且缺 modules 时直接入口报错" "1" "${rc}"
+case "${out}" in
+    *"需要版本树私有平台模块"*) echo "  ok  release.env auth 开关未被提前跳过" ;;
+    *) echo "  FAIL release.env auth 开关被提前跳过: ${out}"; fail=1 ;;
+esac
+
+echo "== ⑨ 无显式 modules 目录时按 release 同级 modules 发现 =="
+# 复现 review 场景: 手动挂载 release 的 offline-files, 设置 CUBESTACK_RELEASE_AUTO=false,
+# 不设置 CUBESTACK_PLATFORM_MODULES_DIR。适配器必须找到 offline-files 同级的 modules/
+# (而不是回退到源码树 deployments/modules), 并在该目录执行私有 deploy.sh。
+tree_modules="${TMP}/tree-layout/modules"
+tree_offline="${TMP}/tree-layout/offline-files"
+mkdir -p "${tree_modules}" "${tree_offline}"
+cp "${TMP}/platform/deploy.sh" "${tree_modules}/deploy.sh"
+: > "${TMP}/dump-tree-layout.txt"
+out="$(env -i PATH="${PATH}" HOME="${HOME}" \
+    CLUSTER_CONF="${TMP}/cluster.conf" \
+    OFFLINE_FILES_ROOT="${tree_offline}" CUBESTACK_OFFLINE_ROOT="${tree_offline}" \
+    CUBESTACK_RELEASE_AUTO=false LOG_FILE="${TMP}/installer.log" \
+    ADAPTER_DUMP="${TMP}/dump-tree-layout.txt" \
+    bash "${MODULE}" 2>&1)"; rc=$?
+chk "无显式 modules 目录 rc=0" "0" "${rc}"
+chk "适配器使用 release 同级 modules" "${tree_modules}" "$(dumpval_file "${TMP}/dump-tree-layout.txt" PWD)"
+
+echo "== ⑩ 相对 modules 路径在预检/适配器中解析为绝对路径 =="
+rel_parent="${TMP}/relative-layout"
+mkdir -p "${rel_parent}/modules"
+cp "${TMP}/platform/deploy.sh" "${rel_parent}/modules/deploy.sh"
+: > "${TMP}/dump-relative.txt"
+out="$(cd "${rel_parent}" && env -i PATH="${PATH}" HOME="${HOME}" \
+    CLUSTER_CONF="${TMP}/cluster.conf" \
+    OFFLINE_FILES_ROOT="${TMP}/offline" CUBESTACK_OFFLINE_ROOT="${TMP}/offline" \
+    CUBESTACK_PLATFORM_MODULES_DIR=./modules \
+    CUBESTACK_RELEASE_AUTO=false LOG_FILE="${TMP}/installer.log" \
+    ADAPTER_DUMP="${TMP}/dump-relative.txt" \
+    bash "${MODULE}" 2>&1)"; rc=$?
+chk "相对 modules 路径 rc=0" "0" "${rc}"
+chk "相对 modules 路径已解析为绝对路径" "${rel_parent}/modules" \
+    "$(dumpval_file "${TMP}/dump-relative.txt" CUBESTACK_PLATFORM_MODULES_DIR)"
+chk "相对 modules 路径实际执行目录" "${rel_parent}/modules" \
+    "$(dumpval_file "${TMP}/dump-relative.txt" PWD)"
 
 exit "${fail}"

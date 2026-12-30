@@ -195,6 +195,7 @@ Makefile                    # 辅助构建目标（netshoot-rdma 等）
 - 部署套件总览：`deployments/README.md`
 - 脚本开发规范：`docs/scripts-development-spec.md`
 - 发布边界：`docs/release-management.md`
+- Operator-managed 认证：`docs/operator-auth.md`
 - 公共 base 基线：`docs/base-baseline.md`
 - 排障：`docs/troubleshooting.md`
 

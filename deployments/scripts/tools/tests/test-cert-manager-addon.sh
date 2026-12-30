@@ -97,6 +97,10 @@ chk "重跑幂等" "${md5_1}" "$(md5sum < "${addons}")"
 printf '\nCERT_MANAGER_ENABLED=false\n' >> "${TMP}/cluster.conf"
 run_sync_addons
 chk "显式 CERT_MANAGER_ENABLED=false" "1" "$(cnt '^cert_manager_enabled: false$' "${addons}")"
+sed -i '/^CERT_MANAGER_ENABLED=/d' "${TMP}/cluster.conf"
+printf '\nCERT_MANAGER_ENABLED=TRUE\n' >> "${TMP}/cluster.conf"
+run_sync_addons
+chk "CERT_MANAGER_ENABLED=TRUE 归一为 true 并写入 addons" "1" "$(cnt '^cert_manager_enabled: true$' "${addons}")"
 sed -i '/^NODE_POOL_PLATFORM_PLACEMENT=/d' "${TMP}/cluster.conf"
 printf '\nNODE_POOL_PLATFORM_PLACEMENT=false\n' >> "${TMP}/cluster.conf"
 run_sync_addons
