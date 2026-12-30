@@ -59,7 +59,7 @@
 | P1-4 | Harbor 镜像仓库(**集群外私有仓库**, 环境准备阶段于宿主机就绪) | `HARBOR_ENABLED` | `01_env/04_harbor.sh` |
 | P1-5 | 沐曦 MetaX GPU Operator | `METAX_GPU_ENABLED` | `03_addon/06_metax_gpu.sh` |
 | P1-6/7 | Ceph 存储集群 + Ceph CSI(RBD/RGW/CephFS) | `CEPH_ENABLED` / `CEPH_CSI_ENABLED` | `03_addon/06_ceph.sh` / `07_ceph_csi.sh` |
-| P2-1 | Keycloak 统一认证 | `KEYCLOAK_ENABLED` | `03_addon/09_keycloak.sh` |
+| P2-1 | Keycloak 统一认证(Operator-managed) | `CUBESTACK_AUTH_ENABLED` | 版本树 operator 模块(见 `docs/operator-auth.md`) |
 | P2-2 | Kueue 队列治理(DEV-29) | `KUEUE_ENABLED` | `03_addon/10_kueue.sh` |
 | P2-3 | KubeVirt 虚拟机能力(DEV-35) | 由 cubestack-operator 组件交付 | — |
 | P2-3b | VM 支持前置(CNAO + nmstate + NNCP) | `VM_SUPPORT_ENABLED` | `03_addon/18_cnao.sh` / `19_nmstate.sh` / `20_vm_support.sh` |
@@ -191,7 +191,7 @@ sudo bash deployments/scripts/modules/03_addon/05_harbor.sh
 sudo ./deployments/scripts/deploy-cluster.sh --with-scale
 ```
 
-**组件开关**(`cluster.conf` 中 `true/false`):`HARBOR_ENABLED` / `CEPH_ENABLED` / `CEPH_CSI_ENABLED` / `METAX_GPU_ENABLED` / `KEYCLOAK_ENABLED` / `KUEUE_ENABLED` / `VM_SUPPORT_ENABLED` / `LUSTRE_CSI_ENABLED` / `LOCAL_PATH_ENABLED`(默认 false) / `REGISTRY_ENABLED`(默认 0) 等(K8s 基座 `k8s_deploy` 恒随全量部署、扩容 `k8s_scale` 仅命令行触发, 均无开关)。
+**组件开关**(`cluster.conf` 中 `true/false`):`HARBOR_ENABLED` / `CEPH_ENABLED` / `CEPH_CSI_ENABLED` / `METAX_GPU_ENABLED` / `CUBESTACK_AUTH_ENABLED` / `KUEUE_ENABLED` / `VM_SUPPORT_ENABLED` / `LUSTRE_CSI_ENABLED` / `LOCAL_PATH_ENABLED`(默认 false) / `REGISTRY_ENABLED`(默认 0) 等(K8s 基座 `k8s_deploy` 恒随全量部署、扩容 `k8s_scale` 仅命令行触发, 均无开关)。旧的 `KEYCLOAK_ENABLED` 是已弃用的占位 addon 开关, 不再用于 Operator-managed 认证。
 
 ---
 

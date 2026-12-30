@@ -24,11 +24,16 @@ printf 'version=2\n' > "${MODULES}/upgrade-contract"
 cat > "${OFFLINE}/release.env" <<'EOF'
 RELEASE_VERSION=9.9.9
 KUBESPRAY_VERSION=v2.32.0
+CUBESTACK_AUTH_REALM=from-release-env
 EOF
 
 # fake release deploy.sh: dump 收到的参数/env, 按 FAKE_DEPLOY_RC 退出。
 cat > "${MODULES}/deploy.sh" <<'EOS'
 #!/bin/bash
+# release 加载器会重新 source installer 传入的 CLUSTER_CONF; 测试替身同样重读后再断言。
+if [ -n "${CLUSTER_CONF:-}" ] && [ -f "${CLUSTER_CONF}" ]; then
+  source "${CLUSTER_CONF}"
+fi
 {
   printf 'args=%s\n' "$*"
   printf 'BACKUP_DIR=%s\n' "${CUBESTACK_UPGRADE_BACKUP_DIR:-}"
@@ -38,6 +43,10 @@ cat > "${MODULES}/deploy.sh" <<'EOS'
   printf 'ACTION=%s\n' "${CUBESTACK_MODULE_ACTION:-}"
   printf 'OFFLINE=%s\n' "${CUBESTACK_OFFLINE_ROOT:-}"
   printf 'LOG_FILE=%s\n' "${LOG_FILE:-<unset>}"
+  printf 'AUTH_URL=%s\n' "${CUBESTACK_AUTH_EXTERNAL_URL:-}"
+  printf 'AUTH_PATH=%s\n' "${CUBESTACK_AUTH_GATEWAY_PATH:-}"
+  printf 'AUTH_ISSUER=%s\n' "${CUBESTACK_AUTH_ISSUER:-}"
+  printf 'AUTH_REALM=%s\n' "${CUBESTACK_AUTH_REALM:-}"
 } > "${FAKE_DEPLOY_DUMP:?FAKE_DEPLOY_DUMP required}"
 [ -n "${FAKE_ORDER_LOG:-}" ] && printf 'deploy\n' >> "${FAKE_ORDER_LOG}"
 case " $* " in
@@ -50,6 +59,12 @@ chmod +x "${MODULES}/deploy.sh"
 cat > "${TMP}/cluster.conf" <<'EOF'
 NODES=()
 SSH_USER="root"
+EOF
+cat > "${TMP}/cluster-auth-literal.conf" <<'EOF'
+NODES=()
+SSH_USER="root"
+CUBESTACK_AUTH_EXTERNAL_URL="https://auth.example.test/auth"
+CUBESTACK_AUTH_REALM="literal-config-realm"
 EOF
 
 # fake id: need_root 看到 uid=0; 其他查询仍走真实 id。
@@ -70,9 +85,9 @@ chmod +x "${TMP}/bin/kubectl"
 dumpval() { sed -nE "s/^$1=//p" "${TMP}/dump.txt" 2>/dev/null | head -1; }
 
 run_env() {  # 额外 env 由调用方通过环境传入; 这里只统一公共配置
-    CLUSTER_CONF="${TMP}/cluster.conf" \
+    CLUSTER_CONF="${TEST_CLUSTER_CONF:-${TMP}/cluster.conf}" \
     CLUSTER_DEFAULTS_CONF="${REPO_ROOT}/deployments/config/cluster.defaults.conf" \
-    CUBESTACK_PLATFORM_MODULES_DIR="${MODULES}" \
+    CUBESTACK_PLATFORM_MODULES_DIR="${TEST_PLATFORM_MODULES_DIR:-${MODULES}}" \
     OFFLINE_FILES_ROOT="${OFFLINE}" CUBESTACK_OFFLINE_ROOT="${OFFLINE}" \
     KUBESPRAY_INV_DIR="${TMP}/inv" \
     CERT_MANAGER_ENABLED="${CERT_MANAGER_ENABLED:-false}" \
@@ -135,6 +150,28 @@ chk "dry-run TO 来自 release.env" "9.9.9" "$(dumpval TO)"
 chk "dry-run action=upgrade" "upgrade" "$(dumpval ACTION)"
 chk "dry-run 不把 installer LOG_FILE 传给 release" "<unset>" "$(dumpval LOG_FILE)"
 chk_contains "dry-run 成功提示" "未做任何修改" "${out}"
+
+echo "== ⑥-b dry-run 共用认证预检: 目标 release 必须声明 auth-contract =="
+: > "${TMP}/dump.txt"
+out="$(CUBESTACK_AUTH_ENABLED=true CERT_MANAGER_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=cubestack \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+    FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "缺 auth-contract 时 dry-run rc=1" "1" "${rc}"
+chk_contains "缺 auth-contract 有提示" "auth-contract" "${out}"
+chk "缺 auth-contract 时不调用 release" "0" "$(wc -l < "${TMP}/dump.txt" | tr -d ' ')"
+
+printf 'version=1\n' > "${MODULES}/auth-contract"
+: > "${TMP}/dump.txt"
+out="$(CUBESTACK_AUTH_ENABLED=true CERT_MANAGER_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=http://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=cubestack \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+    FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run 非法 auth URL rc=1" "1" "${rc}"
+chk_contains "dry-run 报 auth URL 错误" "https://" "${out}"
+chk "dry-run 非法 auth 时不调用 release" "0" "$(wc -l < "${TMP}/dump.txt" | tr -d ' ')"
 
 echo "== ⑦ dry-run 退出码透传(2/3/4/5) =="
 for _rc in 2 3 4 5; do
@@ -281,10 +318,46 @@ done
 out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
 chk "dry-run + 三镜像在位 rc=0" "0" "${rc}"
 chk_contains "dry-run 仍委托 release" "--upgrade-dry-run" "$(dumpval args)"
+: > "${TMP}/dump.txt"
+out="$(TEST_CLUSTER_CONF="${TMP}/cluster-auth-literal.conf" CUBESTACK_RELEASE_AUTO=false \
+    CUBESTACK_AUTH_ENABLED=true CERT_MANAGER_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=from-env-realm \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+    FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run auth + contract + 三镜像在位 rc=0" "0" "${rc}"
+chk_contains "dry-run auth 仍委托 release" "--upgrade-dry-run" "$(dumpval args)"
+chk "dry-run 下游 URL 与正式升级同源" "https://auth.example.test/auth" "$(dumpval AUTH_URL)"
+chk "dry-run 下游 path 与正式升级同源" "/auth" "$(dumpval AUTH_PATH)"
+chk "dry-run 下游 realm 来自 release.env" "from-release-env" "$(dumpval AUTH_REALM)"
+chk "dry-run 下游 issuer 来自 release.env" "https://auth.example.test/auth/realms/from-release-env" "$(dumpval AUTH_ISSUER)"
+
+rel_modules="$(python3 -c 'import os,sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "${MODULES}" "$PWD")"
+: > "${TMP}/dump.txt"
+out="$(TEST_PLATFORM_MODULES_DIR="${rel_modules}" \
+    TEST_CLUSTER_CONF="${TMP}/cluster-auth-literal.conf" \
+    CUBESTACK_RELEASE_AUTO=false CUBESTACK_AUTH_ENABLED=true CERT_MANAGER_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=from-env-realm \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+    FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run relative modules path rc=0" "0" "${rc}"
+chk_contains "dry-run relative modules path delegates release" "--upgrade-dry-run" "$(dumpval args)"
+chk "dry-run relative modules path downstream realm" "from-release-env" "$(dumpval AUTH_REALM)"
 rm -f "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar"
-out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
-chk "dry-run 缺镜像 rc=2" "2" "${rc}"
+# 大写 CERT_MANAGER_ENABLED 必须被 load_config 归一后触发同一 dry-run 预检
+out="$(CERT_MANAGER_ENABLED=TRUE FAKE_DEPLOY_RC=0 run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run 缺镜像 rc=2 (CERT_MANAGER_ENABLED=TRUE)" "2" "${rc}"
 chk_contains "dry-run 报 cert-manager 缺失" "cert-manager" "${out}"
+cat > "${TMP}/cluster-cm-upper.conf" <<'EOF'
+NODES=()
+SSH_USER="root"
+CERT_MANAGER_ENABLED=TRUE
+EOF
+out="$(TEST_CLUSTER_CONF="${TMP}/cluster-cm-upper.conf" FAKE_DEPLOY_RC=0 \
+    run_priv --upgrade-operator --upgrade-dry-run --no-verify-offline 2>&1)"; rc=$?
+chk "dry-run cluster.conf 字面量 TRUE rc=2" "2" "${rc}"
+chk_contains "dry-run cluster.conf 字面量 TRUE 仍做 cert-manager 预检" "cert-manager" "${out}"
 make_cm_tar "${imgdir}/harbor.isuanova.com_mirrors_quay.io_jetstack_cert-manager-webhook_v1.15.3.tar" \
     "quay.io/jetstack/cert-manager-webhook:v1.15.3"
 
@@ -324,8 +397,28 @@ cat > "${TMP}/fake-offline.sh" <<'FAKE'
 exit 0
 FAKE
 chmod +x "${TMP}/fake-offline.sh"
+# 配置字面量(非环境变量)也必须触发 cert-manager; 认证关闭时也不能被重载绕过。
+cat > "${TMP}/cluster-formal-upper.conf" <<'EOF'
+NODES=("master,m1,10.0.0.1,root,-")
+SSH_USER="root"
+KUBESPRAY_PROFILE="none"
+CERT_MANAGER_ENABLED=TRUE
+EOF
 : > "${TMP}/dump.txt"; : > "${TMP}/order.log"; rm -f "${TMP}/cm.ready"
-out="$(CERT_MANAGER_ENABLED=true FAKE_DEPLOY_RC=0 \
+out="$(TEST_CLUSTER_CONF="${TMP}/cluster-formal-upper.conf" FAKE_DEPLOY_RC=0 \
+    CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT="${TMP}/fake-offline.sh" \
+    FAKE_CM_READY_FILE="${TMP}/cm.ready" FAKE_ORDER_LOG="${TMP}/order.log" \
+    run_priv --upgrade-operator --yes --no-verify-offline 2>&1)"; rc=$?
+chk "正式升级 cluster.conf 字面量 TRUE rc=0" "0" "${rc}"
+chk "正式升级 cluster.conf 字面量 TRUE 仍做 cert-manager 前置" "cert-manager-addon deploy" \
+    "$(tr '\n' ' ' < "${TMP}/order.log" | sed 's/ $//')"
+
+: > "${TMP}/dump.txt"; : > "${TMP}/order.log"; rm -f "${TMP}/cm.ready"
+out="$(CERT_MANAGER_ENABLED=true CUBESTACK_AUTH_ENABLED=true \
+    CUBESTACK_AUTH_EXTERNAL_URL=https://auth.example.test/auth \
+    CUBESTACK_AUTH_REALM=from-env-realm \
+    CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES=10.0.0.0/8 \
+    FAKE_DEPLOY_RC=0 \
     CUBESTACK_CERT_MANAGER_OFFLINE_SCRIPT="${TMP}/fake-offline.sh" \
     FAKE_CM_READY_FILE="${TMP}/cm.ready" FAKE_ORDER_LOG="${TMP}/order.log" \
     run_priv --upgrade-operator --yes --no-verify-offline 2>&1)"; rc=$?
@@ -333,5 +426,9 @@ chk "正式升级 rc=0" "0" "${rc}"
 chk_contains "release 升级已执行" "--upgrade" "$(dumpval args)"
 chk "cert-manager addon 先于 release operator 升级" "cert-manager-addon deploy" "$(tr '\n' ' ' < "${TMP}/order.log" | sed 's/ $//')"
 chk_contains "addons.yml 已启用 cert-manager" "cert_manager_enabled: true" "$(cat "${TMP}/inv/group_vars/k8s_cluster/addons.yml")"
+chk "正式升级下游 URL" "https://auth.example.test/auth" "$(dumpval AUTH_URL)"
+chk "正式升级下游 path" "/auth" "$(dumpval AUTH_PATH)"
+chk "正式升级下游 realm 来自 release.env" "from-release-env" "$(dumpval AUTH_REALM)"
+chk "正式升级下游 issuer 来自 release.env" "https://auth.example.test/auth/realms/from-release-env" "$(dumpval AUTH_ISSUER)"
 
 exit "${fail}"

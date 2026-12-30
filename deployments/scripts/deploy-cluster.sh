@@ -488,11 +488,29 @@ if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${UPGRADE_DRY_RUN}" = "1" ] \
    && [ "${LIST:-0}" != "1" ] && [ "${LIST_STEPS:-0}" != "1" ]; then
     # 版本树已在 --upgrade-operator 分支解析并导出; 这里只兜底(理论上不会走到)。
     _up_dir="${CUBESTACK_PLATFORM_MODULES_DIR:-$(platform_release_modules_dir 2>/dev/null || true)}"
+    _up_dir="$(platform_modules_dir_effective "${_up_dir}")"
     if [ -z "${_up_dir}" ] || [ ! -f "${_up_dir}/deploy.sh" ]; then
         err "--upgrade-dry-run 需要完整版本树: modules/deploy.sh 不存在"
         err "  请用 --release <版本> 或挂载版本树(offline-files/ + modules/)后重试"
         exit 2
     fi
+    # 与正式升级/platform_modules 共用同一配置加载顺序和认证校验/契约检查:
+    # 关闭 release 自动激活时 load_config 不会读 release.env, adapter 却会再次 source;
+    # dry-run 先补上同一顺序, 避免两入口派生不同 URL/realm/issuer。必须在直调 release 之前。
+    platform_auth_preflight "${_up_dir}" || exit 1
+    # release 加载器会再次 source CLUSTER_CONF。传入原文件会把 URL/realm 等字面量
+    # 覆盖回旧值, 而 issuer 仍保留 installer 预检结果, 造成同一次预检内部不一致;
+    # 这里生成"原配置 + installer 已解析值"的生效快照传给 release。
+    _up_eff_conf="$(mktemp "${TMPDIR:-/tmp}/cubestack-upgrade-dry-run.XXXXXX")" || {
+        err "无法创建升级 dry-run 临时配置文件"; exit 1;
+    }
+    chmod 600 "${_up_eff_conf}" 2>/dev/null || true
+    if ! platform_write_effective_config "${_up_eff_conf}"; then
+        rm -f "${_up_eff_conf}"
+        err "无法写入升级 dry-run 生效配置文件"
+        exit 1
+    fi
+    trap 'rm -f "${_up_eff_conf}"' EXIT
     say "只读预检: 调用版本树 ${_up_dir}/deploy.sh --upgrade-dry-run(installer 不做预检/备份)"
     # 2.2 默认启用 kubespray cert-manager addon(Gateway TLS 依赖): 只读校验离线树三镜像/
     # kubespray 树版本(与正式升级前置同一工具), 缺失时在 release 预检前阻塞(rc=2)。
@@ -505,7 +523,8 @@ if [ "${UPGRADE_OPERATOR}" = "1" ] && [ "${UPGRADE_DRY_RUN}" = "1" ] \
         # release deploy.sh 会截断 LOG_FILE; 不把 installer 的日志路径传下去。
         unset LOG_FILE
         export CUBESTACK_PLATFORM_MODULES_DIR="${_up_dir}"
-        export CLUSTER_CONF CLUSTER_DEFAULTS_CONF
+        export CLUSTER_CONF="${_up_eff_conf}"
+        export CLUSTER_DEFAULTS_CONF
         export CUBESTACK_OFFLINE_ROOT="${CUBESTACK_OFFLINE_ROOT:-${OFFLINE_FILES_ROOT}}"
         export OFFLINE_FILES_ROOT
         [ -n "${SSH_KEY_DIR:-}" ] && export SSH_KEY_DIR
@@ -775,6 +794,15 @@ fi
 #   就把断点状态清掉(否则"只看一眼计划"会毁掉断点续跑信息)。
 if [ "${LIST_STEPS}" = "1" ]; then print_steps; exit 0; fi
 if [ "${LIST}" = "1" ]; then print_plan; exit 0; fi
+
+# Operator-managed auth 预检: 计划已确定, 在 --fresh 清状态 / need_root / SSH / 优雅卸载,
+# 以及任何破坏性操作之前先 fail-fast; 目标 release 还必须声明 auth-contract v1。
+# 直接执行 platform_modules 时适配层仍会再次校验。
+case " ${RUN_STEPS[*]:-} " in
+    *" platform_modules "*)
+        platform_auth_preflight || exit 1
+        ;;
+esac
 
 [ "${FRESH}" = "1" ] && { clear_state; say "已清除断点续跑状态(--fresh)" ; }
 # --yes: 导出 CUBESTACK_ASSUME_YES=1 → lib-common 的 confirm_yes_no 全部自动 Y

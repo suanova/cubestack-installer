@@ -71,6 +71,19 @@ CEPH_DATA_DISKS="${CEPH_DATA_DISKS:-}"            # explicit 策略: "节点:/de
 # 平台 operator 及其组件的模块、chart、镜像清单都随版本树(--release)分发; 本仓不含它们。
 CUBESTACK_OPERATOR_ENABLED="${CUBESTACK_OPERATOR_ENABLED:-true}"  # 默认启用(chart 随版本树分发)
 
+# ---- Operator-managed 认证(Keycloak + SpiceDB + IAM; 默认关闭) ----
+# 需要版本树 operator 模块支持, 且目标 release 必须声明 modules/auth-contract version=1;
+# 启用时还必须保持 CERT_MANAGER_ENABLED=true, 并提供外部 Keycloak URL 与稳定的 Gateway
+# 代理来源网段。详见 docs/operator-auth.md。
+# 旧的 KEYCLOAK_ENABLED 是占位 addon 开关, 不要与本节同时启用。
+CUBESTACK_AUTH_ENABLED="${CUBESTACK_AUTH_ENABLED:-false}"
+# Keycloak 外部访问基地址(含 Gateway 子路径); 必须 https, 且不能是集群内 Service。
+CUBESTACK_AUTH_EXTERNAL_URL="${CUBESTACK_AUTH_EXTERNAL_URL:-}"
+# Keycloak realm; IAM issuer 会派生为 <URL>/realms/<realm>。
+CUBESTACK_AUTH_REALM="${CUBESTACK_AUTH_REALM:-cubestack}"
+# 公网 Gateway 代理的稳定来源 IP/CIDR(逗号分隔); 不接受 hostname、port 或 0.0.0.0/0。
+CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES="${CUBESTACK_AUTH_PROXY_TRUSTED_ADDRESSES:-}"
+
 # ---- Harbor(集群外仓库; HARBOR_ENABLED 为预留模块开关, HARBOR_MIRROR_* 为镜像源凭据) ----
 HARBOR_ENABLED="${HARBOR_ENABLED:-false}"               # Harbor 外部镜像仓库(预留, 见 defaults §1.7)
 HARBOR_MIRROR_USER="${HARBOR_MIRROR_USER:-}"            # Harbor mirrors 项目(公开只读可留空=匿名)

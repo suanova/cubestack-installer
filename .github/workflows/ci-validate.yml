@@ -167,6 +167,13 @@ jobs:
           bash deployments/scripts/tools/tests/test-platform-data-guard.sh
           bash deployments/scripts/tools/tests/test-ceph-cleanup-protect.sh
 
+      # Operator-managed auth 的 installer 输入契约: URL/realm/proxy-trusted 校验,
+      # cert-manager/operator 前置条件, 以及进入私有平台层前的 fail-fast。
+      - name: Operator-managed 认证输入校验回归
+        run: |
+          set -euo pipefail
+          bash deployments/scripts/tools/tests/test-auth-config.sh
+
       # 大镜像推送加速离线回归: config-digest 幂等 / 参数透传 / 有界并发
       - name: 大镜像推送加速离线回归(image push)
         run: |
